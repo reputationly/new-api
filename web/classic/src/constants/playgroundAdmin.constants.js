@@ -186,16 +186,22 @@ export const AUDIO_ENGINE_OPTIONS_INLINE = [
 ];
 
 // 音乐引擎族。同上，由 musicPlayground.constants.js 再导出。
-// 取值必须与后端 common.MusicEngineMinimaxMusic3 一致（后端比较前 lower+trim）。
+// 取值必须与后端 common.MusicEngineMinimaxMusic3 / common.MusicEngineYue2 一致
+// （后端比较前 lower+trim）。
 export const MUSIC_ENGINE_MINIMAX_MUSIC3 = 'minimax-music3';
+// YuE2 = GPUStack 内置后端（部署名习惯写 music2），与 ACE-Step 共用同一扇音乐门
+// （task_type t2m/cover），但参数面是它自己的：风格描述 + 歌词 + cot 曲式规划 + abc 乐谱。
+export const MUSIC_ENGINE_YUE2 = 'yue2';
 
-// 只列 MiniMax-Music3:AudioX/SoulX 下线后音乐页只剩 ACE-Step 与 Music3 两族，
-// 而三个玩法的默认引擎都是 ACE-Step，需要模型级覆盖的只有「与 ACE-Step 同挂文生音乐」
-// 的 MiniMax-Music3。多列几个只会让运营选到与玩法不匹配的引擎，而后果是静默的
-// （拿到该引擎不认的键、必需的键一个不发）。与视频侧同一取舍。
+// 三族，各有各的「同挂一个 tab 也说得通」的理由：
+//   - MiniMax-Music3：也是文生音乐，但描述位是 Structured Caption、歌词走 prompt 位；
+//   - YuE2：文生音乐 + 音乐改编，但没有时长/BPM/调式这些位，反过来多出 cot 与 abc。
+// 多列无关引擎只会让运营选到与玩法不匹配的那一个，后果是静默的（拿到该引擎不认的键、
+// 必需的键一个不发）。与视频侧同一取舍。
 export const MUSIC_ENGINE_OPTIONS_INLINE = [
   { value: '', label: '默认（ACE-Step）' },
   { value: MUSIC_ENGINE_MINIMAX_MUSIC3, label: 'MiniMax-Music3（vLLM-Omni）' },
+  { value: MUSIC_ENGINE_YUE2, label: 'YuE2（GPUStack 原生，含乐谱）' },
 ];
 
 // 图像引擎族。**与上面三个不是一回事,必须说清**:视频/语音/音乐的 engine 同时驱动后端
@@ -332,7 +338,7 @@ export const PLAYGROUND_MODEL_LEVEL_FIELDS = {
       label: '引擎族',
       type: 'select',
       options: MUSIC_ENGINE_OPTIONS_INLINE,
-      help: '玩法默认引擎是 ACE-Step，同一玩法挂了别的引擎的模型时必须在这里声明。MiniMax-Music3 也是文生音乐，不声明就会走 ACE-Step 分支：拿到 lyrics/thinking 这些它不认的键，而它必需的 instructions 一个都不下发，引擎直接 400。属模型能力，与 tab 无关。',
+      help: '玩法默认引擎是 ACE-Step，同一玩法挂了别的引擎的模型时必须在这里声明。MiniMax-Music3 也是文生音乐，不声明就会走 ACE-Step 分支：拿到 lyrics/thinking 这些它不认的键，而它必需的 instructions 一个都不下发，引擎直接 400。YuE2（GPUStack 内置，部署名常写 music2）相反：它与 ACE-Step 共用同一扇音乐门（不报错），但参数面是「风格描述 + 歌词 + cot 曲式规划 + abc 乐谱」，没有时长/BPM/调式/贴合度这些位 —— 声明成 YuE2 后体验区才会把这些假开关藏掉、露出 cot 与乐谱两个真正的控件，并且音乐重绘会被就地拒（它没有局部重绘）。属模型能力，与 tab 无关。',
     },
   ],
 };
@@ -563,7 +569,10 @@ export const PLAYGROUND_CATEGORIES = [
         //   MiniMax-Music3 → 通用优化 + 专用模板：它没有 BPM/调式/时长这些位，
         //              draftPlan 回填的字段无处可去；描述位是 instructions
         //              （官方 Structured Caption），正是优化模板能发力的地方。
-        //   分流在两处实现：draftAvailable 排除 Music3，优化模板按 engine 换；
+        //   YuE2 → 同样走通用优化 + 专用模板，理由与 Music3 同源但更硬：它没有 BPM /
+        //              调式 / 时长 / 贴合度任何一个位，draftPlan 那几项里只有 caption 与
+        //              lyrics 落得下；而它的风格描述**必须**自带速度与调性（没有独立字段）。
+        //   分流在两处实现：draftAvailable 排除 Music3 与 YuE2，优化模板按 engine 换；
         //   渲染侧用 !onDraftPlan 取反，保证两条实现不会同时出按钮。
         //
         // 没有 translation 字段：ACE-Step 的文本编码器认中文，本就不需要中译英；此前

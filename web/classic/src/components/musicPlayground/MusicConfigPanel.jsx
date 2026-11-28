@@ -46,7 +46,10 @@ import {
   musicDefaultStepsForEngine,
   musicDefaultGuidanceForEngine,
   MUSIC_ENGINE_MINIMAX_MUSIC3,
+  MUSIC_ENGINE_YUE2,
   MUSIC3_DURATIONS,
+  yue2CotModesForMode,
+  YUE2_ABC_MAX_CHARS,
 } from '../../constants/musicPlayground.constants';
 
 // 音乐模型配置面板:分组/模型(同视频/语音)+ 按 mode 的输入:
@@ -75,6 +78,11 @@ const MusicConfigPanel = ({
   // Music3 也当成 ACE-Step 渲染。
   const isAceStep = engine === 'acestep';
   const isMusic3 = engine === MUSIC_ENGINE_MINIMAX_MUSIC3;
+  // YuE2:描述 + 歌词 + cot + abc。没有时长/BPM/调式/贴合度/步数,所以下面每一处
+  // ACE-Step 专属控件都要按 isAceStep 收口,而不是按 tab 或「不是 Music3」判 ——
+  // 否则会同时踩两头:给 ACE-Step 的控制项套到 YuE2 上(假开关),或把 YuE2 的
+  // cot/abc 一起藏掉。
+  const isYue2 = engine === MUSIC_ENGINE_YUE2;
 
   const ensureOption = (options, value) => {
     if (!value) return options;
@@ -154,7 +162,7 @@ const MusicConfigPanel = ({
         </Typography.Title>
         {/* 该玩法的提示词写作建议，悬停向右展开（没配也没内置默认时整体不渲染） */}
         <div className='ml-auto flex-shrink-0 whitespace-nowrap'>
-          <PromptGuideTip category='music' tabKey={mode} />
+          <PromptGuideTip category='music' tabKey={mode} engine={engine} />
         </div>
       </div>
 
@@ -237,9 +245,15 @@ const MusicConfigPanel = ({
               </Typography.Text>
               <span className='text-red-500'>*</span>
               <Tooltip
-                content={t(
-                  '上传作为改编/重绘依据的音频(建议 30 秒内、清晰无杂音)。',
-                )}
+                content={
+                  isYue2
+                    ? t(
+                        'YuE2 会把这段音频扒成乐谱再按新描述重做,所以挑一段完整的主歌 + 副歌最不容易缺结构;最长约 5 分半,再长会被引擎直接拒。',
+                      )
+                    : t(
+                        '上传作为改编/重绘依据的音频(建议 30 秒内、清晰无杂音)。',
+                      )
+                }
                 position='top'
               >
                 <HelpCircle size={14} className='text-gray-400 cursor-help' />
@@ -311,8 +325,10 @@ const MusicConfigPanel = ({
 
         {/* 歌词。ACE-Step:可选,留空由模型按描述自动生成。
             MiniMax-Music3:**必填**,且它就是引擎的 input(描述另走 instructions);
-            门面对 task_type=tts 硬校验 prompt 非空,空着提交会被本地拦下。 */}
-        {(isAceStep || isMusic3) && (
+            门面对 task_type=tts 硬校验 prompt 非空,空着提交会被本地拦下。
+            YuE2:可选,但**留空 = 纯器乐** —— 它不会替你写词,"自动生成歌词"是 ACE-Step
+            独有的 sample_mode,别照那边的直觉理解。 */}
+        {(isAceStep || isMusic3 || isYue2) && (
           <div>
             <div className='flex items-center gap-2 mb-2'>
               <FileText size={16} className='text-gray-500' />
@@ -325,9 +341,13 @@ const MusicConfigPanel = ({
                     ? t(
                         '必填。这一栏就是模型要唱的内容,下方描述只决定编曲。可用 [Verse]/[Chorus]/[Bridge]/[Instrumental] 等段落标签,按官方要求每个标签单独占一行。留空无法提交。',
                       )
-                    : t(
-                        '可选。留空则由模型按描述自动生成歌词;填写则按此歌词演唱。支持 [verse]/[chorus]/[bridge] 等结构标签分段。',
-                      )
+                    : isYue2
+                      ? t(
+                          '可选,但留空就是纯器乐 —— 这台引擎不会替你写词(自动配词是 ACE-Step 的能力)。引擎会按段落标签把歌词排进曲式,篇幅过长会超出单曲上限被拒,写 300 字以内最稳。',
+                        )
+                      : t(
+                          '可选。留空则由模型按描述自动生成歌词;填写则按此歌词演唱。支持 [verse]/[chorus]/[bridge] 等结构标签分段。',
+                        )
                 }
                 position='top'
               >
@@ -343,13 +363,89 @@ const MusicConfigPanel = ({
                   ? t(
                       '必填,输入要演唱的歌词。段落标签单独占一行,如\n[Verse]\n...\n[Chorus]\n...',
                     )
-                  : t(
-                      '可选,输入歌词;留空则自动生成。可用 [verse] / [chorus] / [bridge] 分段',
-                    )
+                  : isYue2
+                    ? t(
+                        '输入要演唱的歌词;留空 = 纯器乐。段落标签单独占一行,如\n[Verse]\n...\n[Chorus]\n...',
+                      )
+                    : t(
+                        '可选,输入歌词;留空则自动生成。可用 [verse] / [chorus] / [bridge] 分段',
+                      )
               }
               value={inputs.lyrics}
               onChange={(value) => onInputChange('lyrics', value)}
               autosize={{ minRows: 5, maxRows: 14 }}
+              disabled={disabled}
+              className='!rounded-lg'
+            />
+          </div>
+        )}
+
+        {/* 曲式规划(仅 YuE2)。这台引擎的卖点就是这个开关:
+              full   → 先规划旋律 + 和弦并落成 ABC 谱,再据谱渲染
+              melody → 只留旋律(cover 的官方推荐:扒出来的和声会干扰新编曲)
+              off    → 不规划直接出(cover 不允许)
+            留空 = 不下发,由引擎按玩法取默认(t2m=full、cover=melody)。
+            重绘(tab)不显示:YuE2 没有局部重绘,后端会直接 400,这里不该再给控件。 */}
+        {isYue2 && mode !== 'repaint' && (
+          <div>
+            <div className='flex items-center gap-2 mb-2'>
+              <SlidersHorizontal size={16} className='text-gray-500' />
+              <Typography.Text strong className='text-sm'>
+                {t('曲式规划')}
+              </Typography.Text>
+              <Tooltip
+                content={t(
+                  '完整规划 = 引擎先把旋律与和弦写成一份 ABC 乐谱,再照着谱渲染(成品附在任务结果里,可改谱重渲);只留旋律 = 和声交给模型自由发挥,改编时更不容易被原曲带偏;不规划 = 直接出,质量略低。',
+                )}
+                position='top'
+              >
+                <HelpCircle size={14} className='text-gray-400 cursor-help' />
+              </Tooltip>
+            </div>
+            <Select
+              value={inputs.cot}
+              onChange={(v) => onInputChange('cot', v)}
+              optionList={yue2CotModesForMode(mode).map((o) => ({
+                label: t(o.label),
+                value: o.value,
+              }))}
+              disabled={disabled}
+              style={{ width: '100%' }}
+              dropdownStyle={{ width: '100%', maxWidth: '100%' }}
+              className='!rounded-lg'
+            />
+          </div>
+        )}
+
+        {/* ABC 乐谱(仅 YuE2 的文生音乐)。把上一首结果里附带的谱改一改贴回来,引擎就
+            按这份谱重渲染 —— 这是「改谱」这件事在界面上的唯一入口。
+            **不给 cover**:cover 的谱是引擎从参考音现场扒出来的,再塞一份 abc 会被
+            引擎直接 400(harness 明说 do not also send abc)。 */}
+        {isYue2 && mode === 't2m' && (
+          <div>
+            <div className='flex items-center gap-2 mb-2'>
+              <FileText size={16} className='text-gray-500' />
+              <Typography.Text strong className='text-sm'>
+                {t('ABC 乐谱')}
+              </Typography.Text>
+              <Typography.Text className='text-xs text-gray-400'>
+                {t('选填')}
+              </Typography.Text>
+              <Tooltip
+                content={t(
+                  '留空 = 由引擎自己规划乐谱。填了则按这份谱渲染:把任务结果里的 score_abc 改一改贴回来,就能只改谱、重出一版。同样的种子 + 同一份谱,重渲染结果逐字节一致。',
+                )}
+                position='top'
+              >
+                <HelpCircle size={14} className='text-gray-400 cursor-help' />
+              </Tooltip>
+            </div>
+            <TextArea
+              value={inputs.abc}
+              onChange={(value) => onInputChange('abc', value)}
+              placeholder={t('留空 = 引擎自己规划;或粘贴上一首的 ABC 谱')}
+              maxLength={YUE2_ABC_MAX_CHARS}
+              autosize={{ minRows: 3, maxRows: 10 }}
               disabled={disabled}
               className='!rounded-lg'
             />
@@ -433,7 +529,7 @@ const MusicConfigPanel = ({
 
         {/* 改编强度(仅 cover)。官方标为 cover 的 Key parameter:越高越贴原曲结构,
             越低越自由。原先没暴露,用户只能吃引擎默认的 1.0(最大保留),等于"改编"改不动。 */}
-        {mode === 'cover' && (
+        {mode === 'cover' && isAceStep && (
           <div>
             <div className='flex items-center gap-2 mb-2'>
               <SlidersHorizontal size={16} className='text-gray-500' />
@@ -662,9 +758,11 @@ const MusicConfigPanel = ({
               )}
 
               {/* Guidance / 采样步数:ACE-Step 专属。Music3 的这两个量固定在部署
-                  config 里(cfg_scale/top_k 见引擎 constants.py),请求侧没有对应字段,
-                  摆出来是假开关。 */}
-              {!isMusic3 && (
+                  config 里(cfg_scale/top_k 见引擎 constants.py),请求侧没有对应字段;
+                  YuE2 读的是 cfg_scale、也不收步数,发过去同样石沉大海。
+                  判据只能是**是 ACE-Step**(按 isAceStep),不能写成「不是 Music3」——
+                  那样 YuE2 会掉进来,又多两个假开关。 */}
+              {isAceStep && (
                 <>
                   <div>
                     <div className='flex items-center gap-2 mb-1'>

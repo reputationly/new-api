@@ -84,3 +84,42 @@ func TestUpdatePlaygroundAdminOptionAllowsSidebarModules(t *testing.T) {
 		})
 	}
 }
+
+// 保存「音乐模型配置」时的防呆要真的挂在**这条**写入路径上:声明成 YuE2 却挂了「音乐
+// 重绘」的配置必须存不进去,而且报错得点名是哪一行配错了 —— 前端只展示 message,
+// 一句通用错误等于让运营自己猜。
+//
+// 这里只测拒绝路径:它不碰 DB(model.UpdateOption 压根不会被调用),所以不需要起库。
+func TestUpdatePlaygroundAdminOptionRejectsYue2Repaint(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+
+	cfg := `{"models":{"music2":{"engine":"yue2","tabs":{"t2m":{},"repaint":{}}}}}`
+	payload, err := common.Marshal(map[string]any{
+		"key":   "MusicModelConfig",
+		"value": cfg,
+	})
+	if err != nil {
+		t.Fatalf("构造请求体失败：%v", err)
+	}
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPut, "/api/playground_admin/option", strings.NewReader(string(payload)))
+	c.Request.Header.Set("Content-Type", "application/json")
+	UpdatePlaygroundAdminOption(c)
+
+	// 200 + success:false:前端这条保存路径读的是 res.data.message,4xx 会被拦截器
+	// 换成一句通用错误。
+	if w.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200（body=%s）", w.Code, w.Body.String())
+	}
+	body := w.Body.String()
+	if !strings.Contains(body, `"success":false`) {
+		t.Fatalf("应当保存失败：%s", body)
+	}
+	for _, want := range []string{"music2", "YuE2", "音乐重绘"} {
+		if !strings.Contains(body, want) {
+			t.Errorf("报错缺 %q：%s", want, body)
+		}
+	}
+}

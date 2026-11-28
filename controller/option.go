@@ -595,6 +595,14 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	case "MusicModelConfig":
+		// 声明成 YuE2 的模型不能同时挂「音乐重绘」：引擎没有局部重绘，配上去不会报错，
+		// 只会让体验区给出控件、用户填完才吃 400。校验放在写入路径上，超管也绕不过去。
+		// 体验区管理页那条专属接口是同一个校验的第二道入口（controller/playground_admin.go）。
+		if err := common.ValidateMusicModelConfig(option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	case "watermark.templates":
 		if err := system_setting.ValidateWatermarkTemplatesJSON(option.Value.(string)); err != nil {
 			common.ApiError(c, err)

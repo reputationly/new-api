@@ -10,6 +10,7 @@
 // tab key 在全部分类里唯一（见 playgroundAdmin.constants.js），故不按分类再分一层，
 // 与 DEFAULT_OPTIMIZE_SYSTEM_PROMPTS 的索引方式一致。
 import {
+  MUSIC_ENGINE_YUE2,
   VIDEO_ENGINE_LTX25,
   VIDEO_ENGINE_MINIMAX_H3,
 } from './playgroundAdmin.constants';
@@ -224,6 +225,38 @@ const REPAINT_GUIDE = `音乐重绘 = 只重做原曲的某一段，其余原样
 · 别把整首歌重新描述一遍，描述只对着这一段写。
 · BPM、调式走左侧字段；时长不用管，跟随源音频。`;
 
+// ── YuE2 专用两份（文生音乐 / 音乐改编）────────────────────────────────
+// 上面三份是按 ACE-Step 的界面写的，而 YuE2 的字段面整块不同，照抄会逐条说错：
+//   · 速度、调性、人声类型与语种**必须**写进描述 —— YuE2 没有 BPM / 调式 / 演唱语言控件
+//     （ACE-Step 那份恰恰写着「别写进描述」）；
+//   · 时长不给选，长度由歌词篇幅与模型自己决定（ACE-Step 的「先填歌词时长才生效」在这里没意义）；
+//   · 歌词留空 = 纯器乐，不是自动配词；
+//   · 多出「曲式规划」与「ABC 乐谱」两个位 —— 后者是这台引擎独有的「改谱重出」闭环。
+const YUE2_T2M_GUIDE = `输入框写的是「风格描述」，歌词在左侧单独填。这台引擎（YuE2）不给你 BPM、调式、演唱语言这些独立字段，所以**它们必须写进描述里**，不写就等于没设。
+
+描述里讲清这几样：流派 + 乐器与编排 + 速度（建议直接写 BPM 数字）+ 调性 + 人声类型与语种 + 氛围
+例：Mandarin pop ballad, 72 BPM, C major. Warm piano and soft strings, brushed drums entering in the chorus, wide reverb. Intimate female lead, breathy and close.
+
+几条实用提醒：
+· 歌词留空就是**纯器乐** —— 这台引擎不会替你写词（自动配词是 ACE-Step 的能力）。
+· 歌词支持 [Verse] / [Chorus] / [Bridge] 这类段落标签，标签单独占一行；篇幅别太满，超长会被引擎按单曲上限直接拒。
+· 左侧「曲式规划」是这台引擎的特点：完整规划 = 先把旋律和和弦写成一份 ABC 乐谱再照着渲染；只留旋律 = 和声交给模型；不规划 = 直接出、质量略低。
+· 想「只改谱、重出一版」：任务结果里附了这首歌的乐谱（score_abc），改完贴进左侧「ABC 乐谱」再提交即可，同样的种子 + 同一份谱，重渲染结果逐字节一致。
+· 时长不用设也不用写 —— 它由歌词篇幅和模型自己定。`;
+
+const YUE2_COVER_GUIDE = `音乐改编 = 拿你上传的参考音频，按新的风格描述重做一版。YuE2 会把参考音**扒成乐谱**（旋律 + 和弦），再按你的描述重新配器与演唱。
+
+· 描述写「改成什么样」，并且要带上速度与调性 —— 这台引擎没有这两个独立字段
+  例：Acoustic folk cover, 84 BPM, G major. Fingerpicked guitar, upright bass and light brushes; male lead, soft and close, with a harmonica line between verses.
+· 想换词就在左侧填歌词；留空 = 纯器乐版（原曲的人声不会自己保留）
+· 左侧「曲式规划」：只留旋律（默认）= 和声按新编曲重写，最不容易被原曲带偏；完整规划 = 连原曲和弦也一起保留，更像原版的换器乐版
+
+几条实用提醒：
+· 参考音频越长，重做越慢，而且超过约 5 分半会被引擎直接拒 —— 挑一段完整主歌副歌就够。
+· 一次只换一个方向：又要换流派、又要换语种、又要换人声性别，容易哪个都不像。
+· 参考音要干净：底噪、糊在一起的混音会被一起扒进谱里。
+· 这个玩法不接受「交回乐谱」（谱是引擎从参考音扒的，你不能另给一份）。`;
+
 // ── 语音五份 ────────────────────────────────────────────────────────────
 // 情感合成 = IndexTTS-2，语音合成 = Qwen3-TTS，双人对话 = MOSS-TTSD，声音设计 =
 // MOSS-VoiceGen，视频配音 = LTX-2.3。
@@ -416,12 +449,20 @@ export const DEFAULT_PROMPT_GUIDES = {
   dub: DUB_GUIDE,
 };
 
-// engine 只有视频体验区传得出来（运营在「视频模型配置」里声明的引擎族）。选中的模型
-// 声明了引擎族、且该玩法有对应版本的建议时用专版，其余一律走通用版——包括专版引擎挂在
-// 没写专版建议的玩法上（如 LTX 挂到超分），那种时候通用版至少是对的。
+// engine 由各体验区传出来（所选模型在管理端声明的引擎族）。选中的模型声明了引擎族、且该
+// 玩法有对应版本的建议时用专版，其余一律走通用版——包括专版引擎挂在没写专版建议的玩法上
+// （如 LTX 挂到超分、YuE2 挂到音乐重绘），那种时候通用版至少是对的。
 const ENGINE_PROMPT_GUIDES = {
   [VIDEO_ENGINE_MINIMAX_H3]: h3Guide,
   [VIDEO_ENGINE_LTX25]: ltx25Guide,
+  // YuE2 只覆盖它真有的两个玩法：文生音乐与音乐改编。重绘不是它能力面里的东西
+  // （后端会就地 400），落到通用版即可 —— 不要给它编一份重绘建议。
+  [MUSIC_ENGINE_YUE2]: (tabKey) =>
+    tabKey === 't2m'
+      ? YUE2_T2M_GUIDE
+      : tabKey === 'cover'
+        ? YUE2_COVER_GUIDE
+        : '',
 };
 
 export const defaultPromptGuide = (tabKey, engine) =>

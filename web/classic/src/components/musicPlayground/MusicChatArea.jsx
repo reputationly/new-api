@@ -20,11 +20,12 @@ import {
   MUSIC_STATUS,
   musicExamplesForMode,
   MUSIC_ENGINE_MINIMAX_MUSIC3,
+  MUSIC_ENGINE_YUE2,
 } from '../../constants/musicPlayground.constants';
 
 // 音乐模型对话区:成品渲染 <audio> 播放器 + 下载。格式无关(ACE-Step .mp3 /
 // MiniMax-Music3 .wav)——下载文件名从返回的 content-url + 响应 media type 推断,
-// 不硬编码扩展名。预设/占位/欢迎语随引擎族(ACE-Step / Music3)变化。
+// 不硬编码扩展名。预设/占位/欢迎语随引擎族(ACE-Step / Music3 / YuE2)变化。
 
 const WELCOME_ID = '__welcome__';
 const MAX_PROMPT_LEN = 5000;
@@ -206,22 +207,35 @@ const MusicChatArea = ({
   // 歌词在左侧面板(→ 引擎 input)。文案必须说清,否则用户会把歌词写进这里,
   // 而那样只会得到一段"按歌词描述编出来的伴奏",不报错。
   const isMusic3 = engine === MUSIC_ENGINE_MINIMAX_MUSIC3;
+  // YuE2 的输入框与 ACE-Step 一样是「风格描述」,但描述里必须自带速度与调性(它没有
+  // 那几个独立字段),而歌词留空等于纯器乐 —— 两句文案都要说清,否则用户会照 ACE-Step
+  // 的习惯理解(以为留空会自动配词、以为 BPM 走左侧控件)。
+  const isYue2 = engine === MUSIC_ENGINE_YUE2;
   // 一键示例(按 mode + 引擎族):cover/repaint 带驱动音;t2m 两套引擎各一份。
   const presets = musicExamplesForMode(mode, engine);
   const showPresets = presets.length > 0;
 
   const defaultWelcome = isMusic3
     ? t('欢迎使用 AI 文生音乐,请在左侧填写歌词,并在下方描述曲风与编配')
-    : isAceStep
-      ? t('欢迎使用 AI 文生音乐,请在左侧选择模型,并在下方输入音乐风格描述')
-      : t('欢迎使用 AI 音频生成,请在左侧选择模型并配置输入');
+    : isYue2
+      ? t(
+          '欢迎使用 AI 文生音乐,请在左侧填写歌词(留空为纯器乐),并在下方描述曲风',
+        )
+      : isAceStep
+        ? t('欢迎使用 AI 文生音乐,请在左侧选择模型,并在下方输入音乐风格描述')
+        : t('欢迎使用 AI 音频生成,请在左侧选择模型并配置输入');
 
-  // 只剩 ACE-Step 与 Music3 两族;最后一档是兜底,防运营声明了未知引擎时输入框没占位。
+  // 三族各有各的说法(ACE-Step / Music3 / YuE2);最后一档是兜底,防运营声明了未知
+  // 引擎时输入框没占位。
   const placeholder = isMusic3
     ? t('描述曲风、乐器编配、速度与情绪(歌词写在左侧)')
-    : isAceStep
-      ? t('请输入音乐风格描述')
-      : t('请输入描述');
+    : isYue2
+      ? t(
+          '描述曲风与编配,并把速度(BPM)与调性也写进来(这台模型没有单独的这两个字段)',
+        )
+      : isAceStep
+        ? t('请输入音乐风格描述')
+        : t('请输入描述');
 
   const roleConfig = useMemo(
     () => ({

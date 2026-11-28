@@ -1,7 +1,9 @@
 // 音乐模型体验区常量。链路复用视频体验区的异步任务门面(POST /pg/videos),按 mode 映射
-// task_type。涵盖两类引擎:
+// task_type。涵盖三类引擎:
 //   - ACE-Step 文生音乐/音乐改编/音乐重绘(t2m/cover/repaint),结果为音频(.mp3);
-//   - MiniMax-Music3 文生音乐(与 ACE-Step 同挂 t2m,按引擎族分流),结果为音频(.wav)。
+//   - MiniMax-Music3 文生音乐(与 ACE-Step 同挂 t2m,按引擎族分流),结果为音频(.wav);
+//   - YuE2(引擎族 yue2,GPUStack 部署名常写 music2)文生音乐/音乐改编,与 ACE-Step
+//     **共用同一扇音乐门**(不经 tts 借道),结果为音频(.mp3),并多出 cot 与 abc 两个位。
 // 2026-08 下线:AudioX(文生音效 t2a、视频生音乐 v2m/tv2m)与 SoulX-Singer(歌声合成 svs)
 // —— 实例已收到 0,体验区入口、参数与模板一并摘除。任务日志仍保留这几个 task_type
 // 的中文标签,以免历史记录只显示原始值。
@@ -13,6 +15,7 @@ import {
   normalizeModelOptimizePrompt,
   tabScopedValue,
   MUSIC_ENGINE_MINIMAX_MUSIC3,
+  MUSIC_ENGINE_YUE2,
 } from './playgroundAdmin.constants';
 
 export {
@@ -49,6 +52,9 @@ export const MUSIC_CAPABILITIES = [
 
 // mode → 门面契约映射。engine 区分参数形态:
 //   - acestep:文本描述(prompt)+ 可选歌词/时长 +(cover/repaint)驱动音频。
+// 这里写的 engine 只是 **tab 的默认值**;模型在管理端声明了引擎族时以声明为准
+// (见 getEngineForMusicModel),所以同一个 t2m tab 下可以同时挂 ACE-Step、Music3
+// 与 YuE2 三种参数面完全不同的模型。
 // 字段说明:
 //   needsAudio:acestep 的驱动音频(单音频,audioMetaKey 透传)。
 //   needsText:文本是否必填。
@@ -132,6 +138,45 @@ export const music3FramesForSeconds = (seconds) => {
   const sec = parseInt(seconds, 10);
   if (!Number.isFinite(sec) || sec <= 0) return null;
   return Math.min(sec * MUSIC3_FRAMES_PER_SECOND, MUSIC3_MAX_FRAMES);
+};
+
+// ── YuE2 参数 ──────────────────────────────────────────────────
+// 与 ACE-Step 正好互补:
+//   它**没有** 时长 / BPM / 调式 / 演唱语言 / 贴合度 / 采样步数 —— 这些信息只能写进
+//   风格描述(所以 ACE-Step 那条「BPM 别写进描述」的规矩在这里是反的);
+//   它**多出** cot(曲式规划)与 abc(乐谱)两个位。
+//
+// cot:先规划还是只渲染。
+//   full   规划旋律 + 和弦并落成 ABC 谱,再据谱渲染(t2m 默认;同 seed + 同谱逐字节相同)
+//   melody 只留旋律,和声交给模型(cover 的默认 —— 扒出来的和声会干扰新编曲)
+//   off    不规划直接出(引擎的 torch 回退路径);cover 不允许,引擎会 400
+export const YUE2_COT_MODES = {
+  t2m: [
+    { value: '', label: '自动(引擎默认:规划乐谱)' },
+    { value: 'full', label: '完整规划(旋律 + 和弦)' },
+    { value: 'melody', label: '只留旋律' },
+    { value: 'off', label: '不规划(直接生成)' },
+  ],
+  cover: [
+    { value: '', label: '自动(引擎默认:只留旋律)' },
+    { value: 'melody', label: '只留旋律' },
+    { value: 'full', label: '完整规划(连原曲和弦一起保留)' },
+  ],
+};
+export const yue2CotModesForMode = (mode) =>
+  YUE2_COT_MODES[mode] || YUE2_COT_MODES.t2m;
+
+// ABC 乐谱(metadata.abc)。把上一首任务返回的 metadata.score_abc 改一改再交回来,
+// 引擎就按这份谱重渲染 —— 谱是它的输入,不再是它自己发挥的结果。引擎侧上限 16000 字符。
+//
+// **只有 t2m 能用**:cover 的谱由引擎从参考音现场扒出来,再塞一份 abc 会被引擎直接 400
+// (harness「a cover transcribes its score from reference_audio; do not also send abc」)。
+export const YUE2_ABC_MAX_CHARS = 16000;
+
+// cot 的有效取值(下发前按引擎硬约束兜一次;api 直连绕不过引擎,前端别先发错)。
+export const YUE2_COT_VALUES = {
+  t2m: ['full', 'melody', 'off'],
+  cover: ['melody', 'full'],
 };
 
 // 提示词预设(风格/描述 caption,点击填入输入框)。取自 ACE-Step 官方
@@ -222,11 +267,53 @@ const MUSIC3_T2M_EXAMPLES = [
   },
 ];
 
-// 示例按 mode 取;文生音乐这个 tab 挂着两个引擎,再按引擎族分一层。
-export const musicExamplesForMode = (mode, engine) =>
-  (mode === 't2m' && engine === MUSIC_ENGINE_MINIMAX_MUSIC3
-    ? MUSIC3_T2M_EXAMPLES
-    : MUSIC_EXAMPLES[mode]) || [];
+// YuE2 的文生音乐示例。与上两套的区别全在字段面:
+//   - 风格描述**要自带速度、调性、人声类型与语种** —— YuE2 没有 BPM/调式/演唱语言那几个
+//     独立字段,写进描述是它们唯一能到达引擎的方式(ACE-Step 那边的规矩正好相反);
+//   - 歌词一定要给:留空 = 纯器乐(YuE2 无人声就是没人声,不会替你补词);
+//   - 不带 vocalLanguage / duration —— 这两个键它不认,带上只是留死值;
+//   - 带 cot:默认走 full(先规划乐谱再渲染),把「乐谱」这件事在示例里露出来。
+//
+// 描述用英文:上游 YuE2 的示例与训练标签都是英文描述(风格/乐器/人声),歌词保持用户语言。
+const MUSIC_YUE2_T2M_EXAMPLES = [
+  {
+    label: '华语抒情',
+    prompt:
+      'Mandarin pop ballad, 72 BPM, C major. Warm piano and soft strings, brushed drums entering in the chorus, wide reverb. Intimate female lead, breathy and close, light harmonies on the chorus.',
+    params: {
+      cot: 'full',
+      lyrics:
+        '[Verse]\n晚风吹过安静的街\n路灯把影子拉得很长\n[Chorus]\n我还站在原地等你\n等一句没说出口的话',
+    },
+  },
+  {
+    label: '英伦摇滚',
+    prompt:
+      'British indie rock, 132 BPM, E minor. Jangling electric guitars, driving live drums, warm bass, analogue tape texture. Male lead, slightly rough, with stacked gang vocals on the chorus.',
+    params: {
+      cot: 'full',
+      lyrics:
+        '[Verse]\nThe last train left without a sound\nI counted streetlights on the way\n[Chorus]\nWe were never going home tonight\nWe were never going home',
+    },
+  },
+  {
+    label: '纯器乐',
+    // 没有歌词就是纯器乐 —— 这一条专门让人看到「不填词」在 YuE2 上的真实效果,
+    // 而不是像 ACE-Step 那样由引擎自动补词。
+    prompt:
+      'Cinematic instrumental score, 90 BPM, D minor. Low strings and timpani establish the pulse, brass answers in the second half, full orchestra with cymbal swells and a wide hall reverb. No vocals.',
+    params: { cot: 'full' },
+  },
+];
+
+// 示例按 mode 取;文生音乐这个 tab 挂着三个引擎,再按引擎族分一层。
+export const musicExamplesForMode = (mode, engine) => {
+  if (mode === 't2m' && engine === MUSIC_ENGINE_MINIMAX_MUSIC3)
+    return MUSIC3_T2M_EXAMPLES;
+  if (mode === 't2m' && engine === MUSIC_ENGINE_YUE2)
+    return MUSIC_YUE2_T2M_EXAMPLES;
+  return MUSIC_EXAMPLES[mode] || [];
+};
 
 // 演唱语言(metadata.vocal_language)。'' = 不指定(sample 模式自动检测);
 // unknown = 纯器乐。取自 ACE-Step constants.py VALID_LANGUAGES 的常用子集。
@@ -355,7 +442,7 @@ export const getEngineForMusicModel = (config, model) =>
 // 依赖方向保持单向 —— 与 VIDEO_ENGINE_MINIMAX_H3 / AUDIO_ENGINE_INDEXTTS25 同一处理。
 // 用「import 再 export」而不是 `export ... from`:后者不产生本地绑定,本文件下面的
 // musicExamplesForMode 就用不到它了。
-export { MUSIC_ENGINE_MINIMAX_MUSIC3 };
+export { MUSIC_ENGINE_MINIMAX_MUSIC3, MUSIC_ENGINE_YUE2 };
 
 // 解析 status 中的 MusicModelConfig(字符串或对象)。形如:
 //   { default: { maxChars, refAudioMaxMB, videoMaxMB },

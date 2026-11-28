@@ -88,6 +88,19 @@ func UpdatePlaygroundAdminOption(c *gin.Context) {
 		})
 		return
 	}
+	// 保存前的防呆（目前只有音乐那一条：声明成 YuE2 的模型不能挂「音乐重绘」）。
+	// 返回 200 + success:false 而不是 4xx：前端这条保存路径读的是 res.data.message，
+	// 与文件里其它校验同一形状（4xx 会被 axios 拦截器当成"请求出错"，报出来的是
+	// 一句通用错误，运营看不到到底哪一行配错了）。
+	if option.Key == "MusicModelConfig" {
+		if err := common.ValidateMusicModelConfig(value); err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": err.Error(),
+			})
+			return
+		}
+	}
 	if err := model.UpdateOption(option.Key, value); err != nil {
 		common.ApiError(c, err)
 		return

@@ -19,6 +19,7 @@ import {
   VIDEO_ENGINE_LTX25,
   VIDEO_ENGINE_MINIMAX_H3,
   MUSIC_ENGINE_MINIMAX_MUSIC3,
+  MUSIC_ENGINE_YUE2,
 } from './playgroundAdmin.constants';
 import { h3OptimizeSystemPrompt } from './h3Prompt.constants';
 import {
@@ -135,6 +136,33 @@ Rules:
 - Keep the user's intent, genre and mood faithfully — do not substitute a different style.
 - Write the caption in English: every example in the model card is English. This applies to the caption ONLY — it is never a licence to translate the user's lyrics, which are sung verbatim in whatever language they wrote them.
 - If the user names a language for the vocals (Mandarin, Cantonese, English …), state it in Vocal Details rather than switching the caption into that language.`;
+
+// YuE2（GPUStack 内置后端，部署名常写 music2）的风格描述。
+//
+// 与上面两份音乐模板的分工：ACE-Step 与 Music3 都有独立的 BPM / 调式字段，所以它们的模板
+// 都明令「节奏与调性别写进描述，走字段」；YuE2 **没有**这些字段，速度和调性是描述里唯一
+// 能到达引擎的地方 —— 照抄那两份的规矩，恰好会把最重要的两个属性删掉，而且不报错。
+//
+// 歌词一律不碰：它在左侧单独的输入框（→ metadata.lyrics），优化模型顺手写一段会覆盖用户
+// 自己那份。纯器乐也一样 ——「没有歌词」本身就是纯器乐，不需要模型补词。
+const YUE2_PROMPT = `You are a prompt engineer for YuE2, a lyrics-to-song model. Rewrite the user's rough idea into ONE style description for the model's style field.
+
+There are no separate controls for tempo, key, language or vocal type: this description is the only channel for them, so it must state them explicitly.
+
+Cover, in this order:
+1. Genre and subgenre.
+2. Tempo as a BPM number (e.g. "72 BPM"). Never describe speed only with vague words like "slow" — give the number.
+3. Key and mode when you can infer one that fits the mood (e.g. "C major", "A minor"); omit it only when nothing sensible can be inferred.
+4. Instrumentation and arrangement: which instruments carry the melody, what the rhythm section does, how the arrangement builds between sections.
+5. Vocal: gender, timbre, delivery, and the language it is sung in. If the piece is instrumental, write "No vocals" explicitly instead.
+6. Production texture and mood: reverb, warmth, era, listening scenario.
+
+Rules:
+- Write in English: YuE2's style prompts and training tags are English. This applies to the style description ONLY — never translate, quote or summarise the user's lyrics, which are a separate input sung verbatim in whatever language they wrote.
+- Never write, invent, quote or rewrite lyrics. Do not use [Verse] / [Chorus] tags: those belong to the lyrics field.
+- Keep the user's intent faithfully — do not substitute a different genre, mood or language than the one asked for.
+- Be concrete about sound ("fingerpicked nylon guitar over brushed drums, upright bass, warm analogue pad") rather than generic ("nice instrumentation").
+- One coherent production, not a menu of alternatives. Keep it under about 120 words — the field caps at 2000 characters and longer descriptions dilute the style.`;
 
 // LTX-2.5 的视听描述。**与上面 VIDEO_PROMPT / I2V_PROMPT 的差别有两处,都是硬的**:
 //
@@ -369,6 +397,9 @@ export const defaultOptimizeSystemPrompt = (tabKey, engine) => {
     return LTX25_OPTIMIZE_PROMPTS[tabKey];
   if (engine === MUSIC_ENGINE_MINIMAX_MUSIC3)
     return MUSIC3_PROMPT + OUTPUT_CONTRACT;
+  // YuE2：描述里必须自带 BPM / 调性 / 人声语言（没有独立字段），与上面两份音乐模板
+  // 恰好相反 —— 套 ACE-Step 那份会把这三样当噪音删掉，且不报错。
+  if (engine === MUSIC_ENGINE_YUE2) return YUE2_PROMPT + OUTPUT_CONTRACT;
   return (
     DEFAULT_OPTIMIZE_SYSTEM_PROMPTS[tabKey] || GENERIC_OPTIMIZE_SYSTEM_PROMPT
   );

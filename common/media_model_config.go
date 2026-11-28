@@ -858,6 +858,22 @@ func AudioRefAudioMaxBytesForModel(taskType string, candidates ...string) (maxBy
 // 引擎族必须跟模型走,不能跟 tab 走。
 const MusicEngineMinimaxMusic3 = "minimax-music3"
 
+// MusicEngineYue2 = "yue2" —— GPUStack 内置的 YuE2 后端(部署名习惯写 music2),
+// 与 ACE-Step 共用同一扇音乐门(task_type t2m/cover → kind "music"),但参数面是它自己的:
+//
+//	顶层 prompt        = 风格描述(流派/乐器/人声/氛围)
+//	metadata.lyrics    = 歌词(留空 = 纯器乐)
+//	metadata.cot       = 曲式规划 full(规划乐谱)/ melody(只留旋律)/ off;t2m 默认 full,
+//	                     cover 默认 melody
+//	metadata.abc       = 交回渲染的 ABC 乐谱(t2m 专用;cover 的谱由引擎从参考音扒出来)
+//	metadata.seed      = 可复现
+//
+// 它**没有** audio_duration / bpm / key_scale / vocal_language / guidance_scale /
+// inference_steps 这些 ACE-Step 字段 —— 引擎对未知键是"忽略"而不是报错,所以判错引擎族
+// 不会炸,只是那一排控件全成了假开关;反过来它真正的 cot/abc 两个位在 ACE-Step 那套
+// 控件里无处可放。这就是它必须是一代独立引擎族的理由。
+const MusicEngineYue2 = "yue2"
+
 // MusicEngineFamilyForModel 返回该音乐模型声明的引擎族
 // (MusicModelConfig.models[name].engine),未声明返回空串(= 沿用 tab 的默认引擎)。
 //
@@ -893,6 +909,65 @@ func MusicEngineFamilyForModel(candidates ...string) string {
 		}
 	}
 	return ""
+}
+
+// musicCapabilityRepaint 「音乐重绘」的能力标签名(= constant.MusicCapabilities 的第三项,
+// 中文即值)。起个名字是为了让下面那条校验读起来是"拒重绘",而不是一串魔法字符串。
+const musicCapabilityRepaint = "音乐重绘"
+
+// isYue2EngineFamily 引擎族标识是否指 YuE2。
+//
+// 运营可能写 yue2 / YuE2 / yu-e2 / yu_e2 —— 与 service 里判断 ACE-Step 那套同一容忍度:
+// 判错的代价是校验不生效(保存放行一个体验区根本提交不了的配置),而且不报错。
+func isYue2EngineFamily(family string) bool {
+	s := strings.ToLower(strings.TrimSpace(family))
+	s = strings.NewReplacer("-", "", "_", "", " ", "").Replace(s)
+	return s == "yue2"
+}
+
+// ValidateMusicModelConfig 保存「音乐模型配置」之前的防呆。
+//
+// 目前只有一条规则,但它是静默出错那类里最贵的一条:模型声明成 YuE2 却同时挂进
+// 「音乐重绘」时,体验区照常给出重绘控件(区间、模式、强度),用户填完点提交才拿到 400
+// —— 因为 YuE2 没有局部重绘(见 MusicEngineYue2)。在保存时拦住,比等用户踩到便宜得多。
+//
+// 判据同时看 tab 声明与 capabilities 两处:管理页会两边同步写,但直连 API 可以只写一处,
+// 而体验区的模型过滤读的是 capabilities、任务提交读的是 tab —— 只查一处就会漏掉另一条
+// 入口造出来的坏配置。
+//
+// 顺带拒绝非法 JSON:这份配置解析失败时,各处读取一律回落到默认值(模型从体验区消失、
+// 引擎族判定失效),而保存这一刻是唯一能把它变成一句人话报错的时候。
+func ValidateMusicModelConfig(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	var cfg struct {
+		Models map[string]struct {
+			Engine       string         `json:"engine"`
+			Capabilities []string       `json:"capabilities"`
+			Tabs         map[string]any `json:"tabs"`
+		} `json:"models"`
+	}
+	if err := UnmarshalJsonStr(raw, &cfg); err != nil {
+		return fmt.Errorf("音乐模型配置不是合法的 JSON:%v", err)
+	}
+	for name, m := range cfg.Models {
+		if !isYue2EngineFamily(m.Engine) {
+			continue
+		}
+		_, hasRepaintTab := m.Tabs["repaint"]
+		hasRepaintCap := false
+		for _, c := range m.Capabilities {
+			if strings.TrimSpace(c) == musicCapabilityRepaint {
+				hasRepaintCap = true
+				break
+			}
+		}
+		if hasRepaintTab || hasRepaintCap {
+			return fmt.Errorf("模型 %s 声明为 YuE2 引擎族，但 YuE2 没有音乐重绘能力：请把它从「音乐重绘」里摘掉（或取消勾选该能力）后再保存", name)
+		}
+	}
+	return nil
 }
 
 // MusicMaxCharsForModel 返回该音乐模型歌词/描述文本的字数上限(0=不限制)及是否配置了 MusicModelConfig。

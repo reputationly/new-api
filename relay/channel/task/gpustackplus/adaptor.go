@@ -342,8 +342,8 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	// /v1/audio/speech 的异步孪生),但**它不是语音模型** —— 下面几处 tts 专属逻辑
 	// 要按引擎族让开。判据是配置声明(MusicModelConfig.models[].engine)而不是模型名
 	// substring,与本仓其余引擎族判定同源。
-	isMusic3 := common.MusicEngineFamilyForModel(req.Model, info.OriginModelName, modelName) ==
-		common.MusicEngineMinimaxMusic3
+	musicEngineFamily := common.MusicEngineFamilyForModel(req.Model, info.OriginModelName, modelName)
+	isMusic3 := musicEngineFamily == common.MusicEngineMinimaxMusic3
 	// 对外的 t2m 在这里改写成 tts。Music3 的能力标签是「文生音乐」、门面词表里对应 t2m,
 	// 但 t2m → kind "music" → POST /v1/tasks/music/ 是 ACE-Step 的路由,vLLM-Omni 没有
 	// (它只有 audio/audiogen/image/video 四条),原样发过去是 405。引擎侧对得上的是
@@ -499,7 +499,10 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		// 任一字段超限即拒。
 		//
 		// Music3 到不了这里:上面的 t2m→tts 改写已经把它送进 tts 分支,它的
-		// 联合长度校验也在那里。
+		// 联合长度校验也在那里。YuE2 到得了这里 —— 它的能力闸就在下一行。
+		if err := musicTaskTypeRejection(musicEngineFamily, taskType, modelName); err != nil {
+			return nil, localBadRequest(err)
+		}
 		for _, txt := range []string{
 			req.Prompt,
 			metadataString(req.Metadata, "lyrics"),
@@ -1137,7 +1140,13 @@ func inferTaskType(modelName string) string {
 	case strings.Contains(m, "bernini"):
 		return "v2v"
 	// 音乐生成:acestep 系模型默认 t2m;cover/repaint 由 metadata.task_type 显式指定。
+	//
+	// YuE2 的两种命名都要认:引擎侧叫 yue2,GPUStack 的部署名习惯写 music2(实测线上
+	// 就是这个名字)。漏了不会报错 —— 会落到下面的 t2v 兜底,一个纯文本请求被当成
+	// 文生视频发上去。这条只在「模型没配进体验区」时才用得到(配了就走候选集那一级)。
 	case strings.Contains(m, "acestep"):
+		return "t2m"
+	case strings.Contains(m, "yue2") || strings.Contains(m, "music2"):
 		return "t2m"
 	case strings.Contains(m, "flf2v"):
 		return "flf2v"
@@ -1822,6 +1831,23 @@ func materializeOmniTTSInputs(c *gin.Context, info *relaycommon.RelayInfo, taskT
 		}
 	}
 	return m.Refs(), nil
+}
+
+// musicTaskTypeRejection 音乐引擎族的能力闸:某个引擎族不提供这个玩法时,在**物化之前**
+// 就地拒掉。
+//
+// 为什么必须前置而不是交给引擎:YuE2 的 harness 把 src_audio_path 声明出来只为拒
+// (harness/schemas.py「Declared only to be refused」),放过去会先拿一个英文 400,
+// 而源音频那时已经写进 NFS,留下一个只有 janitor 会收的孤儿输入;本地 400 还带
+// skip-retry,不会因为一次参数错误去跨渠道重试。
+//
+// 抽成函数是为了可测:调用点之后紧跟着 NFS 物化(要真读一次音频),那一段在单测里跑
+// 不起来,而这条判据恰恰是"漏了不报错、只有上游才暴露"的那类。
+func musicTaskTypeRejection(engineFamily, taskType, modelName string) error {
+	if engineFamily == common.MusicEngineYue2 && taskType == "repaint" {
+		return fmt.Errorf("模型 %s 不支持音乐重绘(repaint):YuE2 没有局部重绘能力,只能整曲改编(cover)", modelName)
+	}
+	return nil
 }
 
 // materializeMusicInputs 物化音乐生成(ACE-Step)的音频输入:t2m 无输入(纯 prompt);

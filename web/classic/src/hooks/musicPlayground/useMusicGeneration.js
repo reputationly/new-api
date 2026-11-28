@@ -57,6 +57,8 @@ import {
   getVideoMaxMBForModel,
   getTranslationForModel,
   MUSIC_ENGINE_MINIMAX_MUSIC3,
+  MUSIC_ENGINE_YUE2,
+  YUE2_COT_VALUES,
   MUSIC3_DEFAULT_DURATION,
   music3FramesForSeconds,
 } from '../../constants/musicPlayground.constants';
@@ -263,6 +265,9 @@ const PARAM_FIELDS = [
   'music3Duration',
   'guidanceScale',
   'inferenceSteps',
+  // YuE2 专属:曲式规划(cot)与交回的 ABC 乐谱(abc)
+  'cot',
+  'abc',
 ];
 
 const pickParams = (src) => {
@@ -319,6 +324,10 @@ export const useMusicGeneration = (mode = 't2m') => {
     music3Duration: MUSIC3_DEFAULT_DURATION,
     guidanceScale: '', // 贴合描述程度;空 = 引擎默认
     inferenceSteps: '', // 采样步数;空 = 引擎默认
+    // YuE2:曲式规划 full/melody/off;空 = 引擎按玩法取默认(t2m=full、cover=melody)
+    cot: '',
+    // YuE2:交回渲染的 ABC 乐谱(仅 t2m;cover 的谱由引擎从参考音扒出来)
+    abc: '',
   });
   const [groups, setGroups] = useState([]);
   const [models, setModels] = useState([]);
@@ -504,14 +513,16 @@ export const useMusicGeneration = (mode = 't2m') => {
   // 未开总开关 / 没配模型时按钮整体不渲染,与 PromptOptimizeButton 同一条规矩:
   // 与其给一个点了报「未配置」的按钮,不如让它不存在。
   //
-  // **Music3 不走这条实现**:draftPlan 产出的是 ACE-Step 那一套(caption +
-  // 歌词 + BPM + 调式 + 时长)并回填各控件,而 Music3 只有描述与歌词两个位、没有
-  // BPM/调式/时长。给它这个按钮等于回填一堆无处可去的字段。Music3 换成通用的
-  // 「AI 优化提示词」(模板已按引擎族换成编曲说明,见 promptOptimize.constants.js),
+  // **Music3 / YuE2 都不走这条实现**:draftPlan 产出的是 ACE-Step 那一套(caption +
+  // 歌词 + BPM + 调式 + 时长)并回填各控件,而 Music3 只有描述与歌词两个位;YuE2 更少
+  // ——描述、歌词、cot、abc,一个 BPM/调式/时长控件都没有。给它这个按钮等于回填一堆
+  // 无处可去的字段(时长会被引擎忽略,用户却以为设上了)。两者都换成通用的
+  // 「AI 优化提示词」(模板已按引擎族换,见 promptOptimize.constants.js),
   // 两个按钮仍是互斥的,不会并排出现两个。
   const draftAvailable =
     resolveTaskType(true) === 't2m' &&
     resolvedEngine !== MUSIC_ENGINE_MINIMAX_MUSIC3 &&
+    resolvedEngine !== MUSIC_ENGINE_YUE2 &&
     assistModelReady;
 
   // 「会自动帮你翻成英文」这句提示只有真翻得动才能说。运营关掉总开关或没配模型时,
@@ -1283,6 +1294,42 @@ export const useMusicGeneration = (mode = 't2m') => {
           if (seedStr !== '') {
             metadata.seed = seedStr;
             metadata.use_random_seed = false;
+          }
+        } else if (resolvedEngine === MUSIC_ENGINE_YUE2) {
+          // ── YuE2:风格描述(prompt)+ 歌词 + cot + abc + seed ──
+          //
+          // 与 ACE-Step 反过来:它没有 audio_duration / bpm / key_scale /
+          // vocal_language / guidance_scale / inference_steps —— 这些键发过去会被
+          // 引擎静默忽略,面板上也不会出现对应控件(风格里的速度、调性只能写进描述)。
+          // 所以这里一个 ACE-Step 键都不发,只发它真读的四个。
+          //
+          // 歌词留空 = 纯器乐。这与 ACE-Step 的 sample_mode(引擎自动配词)不是一回事,
+          // 不要照那边的直觉写「留空自动生成」。
+          const lyrics = (params.lyrics || '').trim();
+          if (lyrics) metadata.lyrics = lyrics;
+
+          // cot 只在取值域内下发:cover 不接受 off(谱是扒出来的,不规划就没得渲染),
+          // 发错会被引擎 400。留空表示不下发,由引擎按任务类型取默认。
+          const cot = String(params.cot || '')
+            .trim()
+            .toLowerCase();
+          const cotAllowed = YUE2_COT_VALUES[resolvedTaskType] || [];
+          if (cot && cotAllowed.includes(cot)) metadata.cot = cot;
+
+          // abc 只给 t2m:cover 的谱由引擎从参考音现场扒,再塞一份会被引擎直接拒
+          // (harness「do not also send abc」)。上限 16000 字符是引擎侧硬约束,
+          // 前端控件已限长,这里再兜一次防止直改 localStorage。
+          if (resolvedTaskType === 't2m') {
+            const abc = (params.abc || '').trim();
+            if (abc) metadata.abc = abc;
+          }
+
+          // 种子是整数。ACE-Step 那边发的是字符串(它的引擎收字符串),YuE2 的
+          // SongRequest 是 int —— 这里按数字发,少一次靠引擎做类型转换的机会。
+          const seedStr = String(params.seed ?? '').trim();
+          if (seedStr !== '') {
+            const n = parseInt(seedStr, 10);
+            if (Number.isFinite(n) && n >= 0) metadata.seed = n;
           }
         }
 
