@@ -147,7 +147,7 @@ export const music3FramesForSeconds = (seconds) => {
 //   它**多出** cot(曲式规划)与 abc(乐谱)两个位。
 //
 // cot:先规划还是只渲染。
-//   full   规划旋律 + 和弦并落成 ABC 谱,再据谱渲染(t2m 默认;同 seed + 同谱逐字节相同)
+//   full   规划旋律 + 和弦并落成 ABC 谱,再据谱渲染(t2m 默认;同 seed + 同谱重渲同一首歌,实测音频接近但非逐字节一致)
 //   melody 只留旋律,和声交给模型(cover 的默认 —— 扒出来的和声会干扰新编曲)
 //   off    不规划直接出(引擎的 torch 回退路径);cover 不允许,引擎会 400
 export const YUE2_COT_MODES = {

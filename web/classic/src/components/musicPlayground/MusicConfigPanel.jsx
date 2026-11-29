@@ -433,7 +433,7 @@ const MusicConfigPanel = ({
               </Typography.Text>
               <Tooltip
                 content={t(
-                  '留空 = 由引擎自己规划乐谱。填了则按这份谱渲染:把任务结果里的 score_abc 改一改贴回来,就能只改谱、重出一版。同样的种子 + 同一份谱,重渲染结果逐字节一致。',
+                  '留空 = 由引擎自己规划乐谱。填了则按这份谱渲染:把任务结果里的 score_abc 改一改贴回来,就能只改谱、重出一版。同一份谱 + 同样的种子会重渲同一首歌——实测音频很接近,但不是逐字节一致(时长可能差几十毫秒)。',
                 )}
                 position='top'
               >
@@ -454,8 +454,8 @@ const MusicConfigPanel = ({
 
         {/* 时长(仅 ACE-Step 的文生音乐)。改编/重绘不显示:引擎里
               if params.task_type in ("cover", "repaint", ...): audio_duration = None
-            (inference.py:819)——产出长度锁死为源音频长度,下发多少都被静默忽略。
-            摆出来就是个假开关,同视频页 s2v 的处理。
+            (inference.py:819)——cover 会忽略下发的 audio_duration,实际长度由引擎决定
+            (实测 41.8 秒的源出过 69 秒,所以那句"锁死为源音频长度"并不成立),摆出来就是个假开关,同视频页 s2v 的处理。
             Music3 不走这个控件,但**有它自己的时长控件**(见下),语义不同:
             ACE-Step 的 audio_duration 是参考锚点,Music3 的 max_new_tokens 是帧数上限。 */}
         {mode === 't2m' && isAceStep && (
