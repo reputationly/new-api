@@ -96,7 +96,7 @@ func isDeferredTaskUsageBilling(task *model.Task) bool {
 // 差额为 0 时不写结算日志、per_call 模式压根不走结算，那些情况下主消费记录是
 // 唯一的记录。缺了这组字段，前端 usage-log 的矩阵分支不会触发，会退回去显示一个
 // 没参与计算的 model_ratio。
-func fillVideoBillingOther(other map[string]interface{}, mode, resolution string, unitPrice float64, hasVideoInput bool, seconds int) {
+func fillVideoBillingOther(other map[string]interface{}, mode, resolution string, unitPrice float64, hasVideoInput bool, seconds int, deliveredSeconds float64) {
 	if mode == "" {
 		return
 	}
@@ -104,8 +104,16 @@ func fillVideoBillingOther(other map[string]interface{}, mode, resolution string
 	other["video_unit_price"] = unitPrice
 	other["video_resolution"] = resolution
 	other["video_has_input"] = hasVideoInput
-	if seconds > 0 {
-		other["video_seconds"] = seconds
+	// 写**计费乘数**而不是请求秒数：H3 的帧栅格(2 s → 2.333 s)与超分的探测时长
+	// (5.167 s)都与请求值不同，日志按请求值展示时，前端的「单价 × 秒数 × 倍率」
+	// 反算出来永远差一截——实测就是这么差了一成六。
+	billable := float64(seconds)
+	if deliveredSeconds > 0 {
+		billable = deliveredSeconds
+	}
+	billable = math.Round(billable*1000) / 1000
+	if billable > 0 {
+		other["video_seconds"] = billable
 	}
 }
 
@@ -163,7 +171,7 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	}
 	if info.TaskRelayInfo != nil && info.VideoBilling != nil {
 		vb := info.VideoBilling
-		fillVideoBillingOther(other, vb.Mode, vb.Resolution, vb.UnitPrice, vb.HasVideoInput, vb.Seconds)
+		fillVideoBillingOther(other, vb.Mode, vb.Resolution, vb.UnitPrice, vb.HasVideoInput, vb.Seconds, vb.DeliveredSeconds)
 		if info.PriceData.PricingCurrency == "USD" && vb.DeliveredSeconds > 0 {
 			other["video_billed_seconds"] = vb.DeliveredSeconds
 		}
@@ -416,7 +424,7 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 		// 此时**不能**写这组字段：前端只按 video_price_mode 是否存在就切到矩阵展示，
 		// 会渲染出一条算得 0 的算式，还把真正参与计算的 model_ratio 那行屏蔽掉。
 		if vb := bc.VideoBilling; vb != nil && vb.UnitPrice > 0 {
-			fillVideoBillingOther(other, vb.Mode, vb.Resolution, vb.UnitPrice, vb.HasVideoInput, vb.Seconds)
+			fillVideoBillingOther(other, vb.Mode, vb.Resolution, vb.UnitPrice, vb.HasVideoInput, vb.Seconds, vb.DeliveredSeconds)
 			if bc.PricingCurrency == "USD" && vb.DeliveredSeconds > 0 {
 				other["video_billed_seconds"] = vb.DeliveredSeconds
 			}
@@ -785,9 +793,14 @@ func recalculateImageTaskQuotaByUsage(ctx context.Context, task *model.Task, inf
 	}
 
 	actualQuota := int(math.Round(weightedTokens * bc.ModelRatio * groupRatio * otherMultiplier * common.QuotaPerMillionTokens))
-	reason := fmt.Sprintf(
-		"图片实测用量：输入 %d（图片 %d × %.4g）+ 输出 %d × %.4g，modelRatio %.4g，groupRatio %.4g",
-		info.PromptTokens, imageTokens, imageRatio, info.CompletionTokens, completionRatio, bc.ModelRatio, groupRatio)
+	// 日志的「计费过程」由前端的算式渲染（输入/输出单价 × tokens × 分组倍率），
+	// 这里是消费记录的「内容」列，只交代用量，不重复铺一遍倍率——同一行里两套数字
+	// 反而看不清哪个是钱。
+	reason := fmt.Sprintf("图片实测用量：输入 %d tokens、输出 %d tokens", info.PromptTokens, info.CompletionTokens)
+	if imageTokens > 0 {
+		reason = fmt.Sprintf("图片实测用量：输入 %d tokens（其中图片 %d）、输出 %d tokens",
+			info.PromptTokens, imageTokens, info.CompletionTokens)
+	}
 
 	// 查询端点要回真实 usage，而结算之后回执已不在，随任务存一份快照。
 	task.PrivateData.BilledUsage = &model.TaskBilledUsage{

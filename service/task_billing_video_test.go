@@ -242,7 +242,7 @@ func TestVideoMatrix_LogsDimensions(t *testing.T) {
 	require.Equal(t, "token", other["video_price_mode"])
 	require.Equal(t, "1080p", other["video_resolution"])
 	require.Equal(t, true, other["video_has_input"])
-	require.Equal(t, 10, other["video_seconds"])
+	require.Equal(t, 10.0, other["video_seconds"])
 	require.InDelta(t, 6.3, other["video_unit_price"].(float64), 1e-9)
 }
 
@@ -961,4 +961,23 @@ func TestVideoMatrix_NoStarRowStillMissesWithoutResolution(t *testing.T) {
 
 	require.False(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
 	require.Zero(t, task.PrivateData.BillingContext.VideoBilling.UnitPrice)
+}
+
+// 日志里的「秒数」必须是**计费乘数**，而不是请求值：H3 的帧栅格（2 s → 2.333 s）
+// 与超分的探测时长（5.167 s）都与请求/取整后的值不同。写请求值时，前端的
+// 「单价 × 秒数 × 倍率」永远反算不出实收金额——实测就这么差了一成六。
+func TestVideoMatrix_LogsBillableSecondsNotRequested(t *testing.T) {
+	truncate(t)
+	seedUser(t, 9011, 10_000_000)
+
+	task := makeVideoTask(t, 9011, 1, 0, &model.TaskVideoBilling{
+		Mode: "per_second", UnitPrice: 0.5, Resolution: "768p",
+		Seconds: 2, DeliveredSeconds: 2.333333,
+	})
+	other := taskBillingOther(task)
+	require.Equal(t, 2.333, other["video_seconds"], "按交付秒写进日志")
+
+	// 与实际扣费逐位一致：0.5 × 2.333 × 1
+	task.Quota = int(math.Round(0.5 * 2.333 * common.QuotaPerYuan))
+	require.InDelta(t, 0.5*2.333, quotaToCNY(task.Quota), 1e-6)
 }

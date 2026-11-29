@@ -1867,8 +1867,23 @@ function renderPriceSimpleCore({
   return result;
 }
 
-export function renderTaskBillingProcess(other, content) {
-  if (other?.task_id != null) {
+// 任务型消费日志的「计费过程」。
+//
+// 任务日志的金额由几套完全不同的口径算出（视频矩阵看 tokens/秒数、按量计费的图片看
+// 分量 tokens、按次价看一次调用），所以默认只回显后端写下的那一句 content。但**按量
+// 计费的任务**（图片、未配矩阵的旧视频）现在会把实测 tokens 与分量倍率一起写进 other，
+// 和同步/文本日志是同一套算式——那就该按同一套渲染：给运营一个能反算金额的算式，
+// 而不是一句「图片实测用量：…」。
+export function renderTaskBillingProcess(opts, content) {
+  const o = opts || {};
+  const promptTokens = Number(o.prompt_tokens) || 0;
+  const completionTokens = Number(o.completion_tokens) || 0;
+  // 判据只看「有没有可算的 token 用量 + 模型倍率」，不看 task_id：
+  // model_price === -1（按量计费）时 renderModelPrice 走的就是倍率分支。
+  if (Number(o.model_ratio) > 0 && (promptTokens > 0 || completionTokens > 0)) {
+    return renderModelPrice(o);
+  }
+  if (o.task_id != null) {
     return renderBillingArticle([content].filter(Boolean), {
       showReferenceNote: false,
     });

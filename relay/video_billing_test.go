@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"math"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -535,4 +536,32 @@ func TestApplyVideoPricing_SRPerSecondFromProbedInput(t *testing.T) {
 	require.Equal(t, 8, info.VideoBilling.Seconds)
 	require.InDelta(t, 0.2, info.VideoBilling.UnitPrice, 1e-9)
 	require.Equal(t, int(0.2*8*common.QuotaPerYuan), info.PriceData.Quota)
+}
+
+// 超分段按输入的**真实**时长计费，不能用向上取整后的秒数。
+//
+// 回归实测：H3 生成段 5 s 请求出来是 5.167 s 的片子，超分段的输入就是它；
+// 探测内部为列名取整成 6 s 后，按秒单价乘的就是 6 s —— 比交付的片子多收一成六。
+func TestApplyVideoPricing_SRPerSecondUsesExactProbedSeconds(t *testing.T) {
+	cfg := `{"relayvsr": {"mode": "per_second", "per_second": {"2k": 0.2, "*": 0.2}}}`
+	require.NoError(t, ratio_setting.UpdateVideoPricingByJSONString(cfg))
+	t.Cleanup(func() { _ = ratio_setting.UpdateVideoPricingByJSONString("") })
+
+	const userID = 42
+	root := withNFSRoot(t)
+	path := filepath.Join(root, "sr-x", "2026", "09", "06", "42", "src.mp4")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	// 124 帧 / 24 fps = 5.1667 s（H3 5 s 请求的交付时长）
+	require.NoError(t, os.WriteFile(path, mp4Bytes(24, 124), 0o644))
+
+	c := probeCtx(t, userID)
+	c.Set("task_request", *srReq(path))
+	info := &relaycommon.RelayInfo{OriginModelName: "relayvsr"}
+	info.TaskRelayInfo = &relaycommon.TaskRelayInfo{}
+	info.PriceData = types.PriceData{GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+
+	require.True(t, applyVideoPricing(c, info))
+	require.Equal(t, 6, info.VideoBilling.Seconds, "列名仍用取整值")
+	require.InDelta(t, 5.167, info.VideoBilling.DeliveredSeconds, 1e-9, "计费乘数是精确秒数")
+	require.Equal(t, int(math.Round(0.2*5.167*common.QuotaPerYuan)), info.PriceData.Quota)
 }

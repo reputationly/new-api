@@ -124,13 +124,30 @@ const videoDurationInputField = "video"
 const ctxKeyProbedVideoSeconds = "probed_video_seconds"
 
 // probeInputVideoSeconds 从请求的输入视频里探测计费秒数(向上取整)。
+//
+// 只给**按秒档位查列名**的 per_call 用。按秒计价的模型不要用它 —— 向上取整会把
+// 5.167 s 的源片算成 6 s（见 probeInputVideoSecondsExact 的注释）。
 func probeInputVideoSeconds(c *gin.Context, req *relaycommon.TaskSubmitReq) int {
+	d := probeInputVideoSecondsExact(c, req)
+	if d <= 0 {
+		return 0
+	}
+	// 向上取整:不足一秒按一秒,避免"0 秒 = 0 元"这种明显错误的账单。
+	return int(math.Ceil(d))
+}
+
+// probeInputVideoSecondsExact 探测输入的**真实**时长,不取整。
+//
+// 取整这件事只该影响"秒数档位"这种离散列名。按秒计价乘的就是秒数本身:超分段
+// 的输入是 H3 生成段(5 s 请求 → 5.167 s 交付),取整成 6 s 就是按 6 s 收 ——
+// 实测多收一成六,而视频本身只有 5.167 s。
+func probeInputVideoSecondsExact(c *gin.Context, req *relaycommon.TaskSubmitReq) float64 {
 	if req == nil {
 		return 0
 	}
 	if c != nil {
 		if v, ok := c.Get(ctxKeyProbedVideoSeconds); ok {
-			if cached, ok := v.(int); ok {
+			if cached, ok := v.(float64); ok {
 				return cached
 			}
 		}
@@ -142,7 +159,7 @@ func probeInputVideoSeconds(c *gin.Context, req *relaycommon.TaskSubmitReq) int 
 	return seconds
 }
 
-func probeInputVideoSecondsUncached(c *gin.Context, req *relaycommon.TaskSubmitReq) int {
+func probeInputVideoSecondsUncached(c *gin.Context, req *relaycommon.TaskSubmitReq) float64 {
 	if !probeTaskTypes[strings.TrimSpace(metadataStringValue(req.Metadata, "task_type"))] {
 		return 0
 	}
@@ -151,9 +168,8 @@ func probeInputVideoSecondsUncached(c *gin.Context, req *relaycommon.TaskSubmitR
 		return 0
 	}
 	d := probeVideoDurationFromInput(c, raw)
-	// 向上取整:不足一秒按一秒是计费惯例,也避免"0 秒 = 0 元"这种明显错误的账单。
 	if d > 0 && d <= probeSecondsCap {
-		return int(math.Ceil(d))
+		return d
 	}
 	return 0
 }

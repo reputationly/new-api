@@ -597,7 +597,9 @@ export const useLogsData = () => {
           };
           const isTaskLog = other?.is_task === true || other?.task_id != null;
           if (isTaskLog && other?.model_price === -1) {
-            content = renderTaskBillingProcess(other, logs[i].content);
+            // 传 logOpts 而不是 other：token 数在日志行上、不在 other 里，缺了它们
+            // 渲染不出「tokens × 单价 × 倍率」这条算式。
+            content = renderTaskBillingProcess(logOpts, logs[i].content);
           } else if (other?.ws || other?.audio) {
             content = renderAudioModelPrice(logOpts);
           } else if (other?.claude) {

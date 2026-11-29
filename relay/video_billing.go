@@ -163,13 +163,22 @@ func applyVideoPricing(c *gin.Context, info *relaycommon.RelayInfo) bool {
 	if err != nil {
 		return false
 	}
-	resolution, seconds, hasVideoInput := relaycommon.ResolveVideoDims(&req)
+	resolution, requestedSeconds, hasVideoInput := relaycommon.ResolveVideoDims(&req)
 	resolution = videoBillingResolution(&req, resolution)
-	seconds = videoBillingSeconds(c, &req, seconds)
+	// 取整后的秒数只用于 per_call 的列名(档位表是整秒的)。
+	seconds := videoBillingSeconds(c, &req, requestedSeconds)
 
 	// H3 这类有帧栅格的引擎:交付秒数与请求秒数不同(1 s → 1.625 s)。
 	// 冻结进上下文,供 per_second 计价与排障/对账使用。
 	deliveredSeconds := h3DeliveredBillingSeconds(info, seconds)
+	if deliveredSeconds <= 0 && requestedSeconds <= 0 {
+		// 秒数是从**输入视频探测**来的(sr / v2a:输出长度 = 输入长度)。
+		// 这里取精确值——探测内部为列名向上取整过,按它计钱会把 5.167 s 的源片
+		// 收成 6 s(超分段实测多收一成六),而交付的视频就是 5.167 s。
+		deliveredSeconds = probeInputVideoSecondsExact(c, &req)
+	}
+	// 统一取到毫秒:日志里的秒数与计费乘数是同一个数,算式才能反算出金额。
+	deliveredSeconds = math.Round(deliveredSeconds*1000) / 1000
 	effective := entry.ScalePrices(info.PriceData.ModelPriceFactor())
 	entry = &effective
 
@@ -248,7 +257,8 @@ func applyVideoPricing(c *gin.Context, info *relaycommon.RelayInfo) bool {
 		frozen.UnitPrice = unit
 		// 按交付秒计价:请求 1 s 的 H3 单实际出 1.625 s,按 1 s 收就是白送 0.625 s
 		// 的 GPU 时间。没有交付口径的引擎族(大多数)退回请求值,行为不变。
-		total := unit * effectiveVideoBillingSeconds(seconds, deliveredSeconds)
+		billableSeconds := math.Round(effectiveVideoBillingSeconds(seconds, deliveredSeconds)*1000) / 1000
+		total := unit * billableSeconds
 		// 结算口径与 per_call 完全一致:提交时定死,轮询期不差额结算。
 		// service/ 那 5 处 Mode 判断(task_billing.go:34/58/67/570、
 		// task_polling.go:641)全是判 token,per_second 天然落进 per_call 这条路。
