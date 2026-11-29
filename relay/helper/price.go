@@ -257,6 +257,17 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (types
 	priceData.ModelPrice = modelPrice * factor
 	priceData.ModelRatio = modelRatio * factor
 	priceData.UsePrice = usePrice
+	// 分量倍率一并在提交时解析，随 BillingContext 冻结：
+	//   - 结算侧按它们把引擎实测的输入/输出/图片 token 折成金额（图片模型按量计费）；
+	//   - 日志侧靠它们显示「输出价格」，缺了会渲染成 ¥0 / 1M tokens。
+	// 与 ModelPriceHelper 同一折算（分时价按分量各自折），否则同时段价时两处对不上。
+	tf := groupRatioInfo.TimeFactors
+	if !usePrice {
+		priceData.CompletionRatio = ratio_setting.GetCompletionRatio(info.OriginModelName) *
+			types.ScaleComponent("output", tf)
+		imageRatio, _ := ratio_setting.GetImageRatio(info.OriginModelName)
+		priceData.ImageRatio = imageRatio * types.ScaleComponent("image", tf)
+	}
 	return priceTaskWithGroup(priceData), nil
 }
 

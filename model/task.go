@@ -179,6 +179,12 @@ type Properties struct {
 	// ArkV3 是火山方舟 v3 协议兼容层的提交快照，仅经 /api/v3/contents/generations/tasks
 	// 提交的任务写入（其存在本身就是「这是一个方舟任务」的判据）。
 	ArkV3 *ArkV3Properties `json:"ark_v3,omitempty"`
+	// RequestPath 提交时的请求路径（如 /pg/images/generations）。
+	//
+	// 延迟记账的任务提交时不写消费日志，结算那条在轮询期生成、没有 gin context，
+	// 冻结在这里才让最终日志仍能显示「请求路径」——否则同一单的日志比同步请求
+	// 少一列，排障时看不出它是从哪个入口进来的。
+	RequestPath string `json:"request_path,omitempty"`
 	// SyncMode 标记这条记录来自同步端点（出生即终态，不经轮询）。
 	// 只为排查留档，不参与任何筛选、也不在任务日志里展示——对用户来说
 	// 「我调 API 出了图，日志里有一条已完成的图片任务」，走同步还是异步是网关内部的事。
@@ -344,6 +350,10 @@ type TaskPrivateData struct {
 	// ClientUserAgent 同 ClientIp：提交时客户端的 User-Agent。
 	ClientUserAgent string              `json:"client_user_agent,omitempty"`
 	BillingContext  *TaskBillingContext `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
+	// BilledUsage 异步图片任务结算时落下的引擎实测用量快照。对外查询端点
+	// （GET /v1/images/generations/{id}）要回真实 usage；结算发生在轮询期，
+	// 那时回执早已不在，只能随任务存。旧任务没有这项，回显退化为占位值。
+	BilledUsage *TaskBilledUsage `json:"billed_usage,omitempty"`
 	// PersistRetryCount 上游已完成但成品落 OBS 失败的重试次数（轮询阶段递增，
 	// 超限才判失败退款，避免瞬时 OBS 抖动丢弃已渲染成品）。见 task_polling.go。
 	PersistRetryCount int `json:"persist_retry_count,omitempty"`
@@ -531,6 +541,13 @@ const (
 	TaskPipelineSourcePlayground = "playground"
 )
 
+// TaskBilledUsage 异步图片任务结算时保留的引擎实测用量（对外回显用，不参与计算）。
+type TaskBilledUsage struct {
+	PromptTokens     int `json:"prompt_tokens,omitempty"`
+	CompletionTokens int `json:"completion_tokens,omitempty"`
+	ImageTokens      int `json:"image_tokens,omitempty"`
+}
+
 // TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
 type TaskBillingContext struct {
 	PricingCurrency string             `json:"pricing_currency,omitempty"`
@@ -541,6 +558,23 @@ type TaskBillingContext struct {
 	OtherRatios     map[string]float64 `json:"other_ratios,omitempty"`      // 附加倍率（时长、分辨率等）
 	OriginModelName string             `json:"origin_model_name,omitempty"` // 模型名称，必须为OriginModelName
 	PerCallBilling  bool               `json:"per_call_billing,omitempty"`  // 按次计费：跳过轮询阶段的差额结算
+
+	// CompletionRatio / ImageRatio 是提交时冻结的分量倍率（¥/1M 口径的价目系数，
+	// 相对 ModelRatio）。按量计费的异步图片任务用它把引擎实测的输入/输出/图片
+	// token 折成同一口径的金额，同时供日志显示「输出价格」。
+	//
+	// 必须冻结而不是结算时重查：任务可能跑几分钟，期间运营改价会让同一单的
+	// 提交侧（预扣）与结算侧（实收）用两个价。
+	CompletionRatio float64 `json:"completion_ratio,omitempty"`
+	ImageRatio      float64 `json:"image_ratio,omitempty"`
+
+	// DeferredUsage 标记「提交时不记账、拿到实测用量后记一条终值」。
+	//
+	// 与 VideoBilling.Mode=token 那条判据并存：token 模式的视频矩阵按用量结算，
+	// 按量计费的异步图片任务同样如此（引擎报 4096/16384 tokens，而提交时只有
+	// 25 万 token 这个粗锚点）。冻结成标记而不是结算时重新判断，是为了让存量
+	// 任务在发布后仍按提交时那套口径走完，不出现「提交记了账、结算又记一次」。
+	DeferredUsage bool `json:"deferred_usage,omitempty"`
 
 	// PriceUnit 标记这份冻结价的口径："cny" = 人民币（新任务）。
 	// 空值表示历史美元口径（1 quota = ¥1e-9 之前的任务），迁移会补齐为 "cny"。

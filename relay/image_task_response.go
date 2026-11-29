@@ -71,9 +71,21 @@ func BuildImageJob(ctx context.Context, task *model.Task) *dto.ImageJob {
 		if url := service.ResolveResultURL(ctx, task.GetResultURL()); url != "" {
 			job.Data = []dto.ImageData{{Url: url}}
 		}
-		// 图片按次计费，没有真实 token 用量；给一个占位值与同步链路保持一致
-		// （同步的 gpustackplus DoResponse 也是回 PromptTokens/TotalTokens = 1）。
-		job.Usage = &dto.Usage{PromptTokens: 1, TotalTokens: 1}
+		// 用量回显：按量计费的图片模型（如 minimax-h3-image）报的是引擎实测 token，
+		// 结算时已随任务存下快照。旧任务/按次计费的任务没有快照，退回占位值——
+		// 按次计费没有 token 语义，占位值不会误导对账。
+		if bu := task.PrivateData.BilledUsage; bu != nil {
+			job.Usage = &dto.Usage{
+				PromptTokens:     bu.PromptTokens,
+				CompletionTokens: bu.CompletionTokens,
+				TotalTokens:      bu.PromptTokens + bu.CompletionTokens,
+				InputTokens:      bu.PromptTokens,
+				OutputTokens:     bu.CompletionTokens,
+			}
+			job.Usage.PromptTokensDetails.ImageTokens = bu.ImageTokens
+		} else {
+			job.Usage = &dto.Usage{PromptTokens: 1, TotalTokens: 1}
+		}
 	case dto.ImageJobStatusFailed, dto.ImageJobStatusCancelled:
 		job.Error = &dto.ImageJobError{
 			Message: task.FailReason,

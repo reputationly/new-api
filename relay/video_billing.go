@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"math"
 	"strconv"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -83,6 +84,25 @@ func warnVideoMatrixMiss(c *gin.Context, info *relaycommon.RelayInfo, mode, reso
 		info.OriginModelName, mode, resolution, seconds, ratio_setting.VideoPriceRowFallback))
 }
 
+// matrixLookupRow 决定按分辨率取价时用的行名：客户端没给画幅时用配置的 "*" 兜底行。
+//
+// 此前空行名直接判未命中、整单回退固定价，实测代价是：h3-fl2va 配了
+// per_second {"*":0.5,"768p":0.5}，同一单 2 s 的请求不带 size 时被按默认 8.7 s 档的
+// 固定价收 ¥1.2，而按秒应是 ¥0.4667——秒数这个维度整个丢了。
+//
+// 边界（重要）：只在运营**真的声明了** "*" 行时生效，没声明照旧未命中、照旧回退。
+// 声明 "*" 就等于接受「未指定画幅的请求按这一档计价」，所以它应当配在引擎的默认档，
+// 而不是最便宜那档——配在便宜档会让「不传 size」变成一条少收的口子。
+//
+// token 模式**不走这里**：它的单价要等上游回执，提交时若按兜底行冻结单价，
+// 结算侧就不会再按回执里的真实档位补查了（见 resolveUnitPriceFromUpstream）。
+func matrixLookupRow(resolution string) string {
+	if strings.TrimSpace(resolution) == "" {
+		return ratio_setting.VideoPriceRowFallback
+	}
+	return resolution
+}
+
 // videoPerCallPriceable 判断「按次矩阵能否独立给这次请求定价」。
 //
 // per_call 与 per_second 能脱离 legacy 价格:两者的矩阵里都是终价(后者乘上秒数),
@@ -105,9 +125,12 @@ func videoPerCallPriceable(c *gin.Context, info *relaycommon.RelayInfo) bool {
 	resolution, seconds, _ := relaycommon.ResolveVideoDims(&req)
 	resolution = videoBillingResolution(&req, resolution)
 	seconds = videoBillingSeconds(c, &req, seconds)
+	// 行名口径必须与 applyVideoPricing 完全一致，否则会出现「放行时按兜底行命中、
+	// 计价时又按原行名未命中」这种自相矛盾的组合。
+	lookupRow := matrixLookupRow(resolution)
 	switch entry.Mode {
 	case ratio_setting.VideoPriceModePerCall:
-		_, hit := entry.LookupPerCall(resolution, seconds)
+		_, hit := entry.LookupPerCall(lookupRow, seconds)
 		return hit
 	case ratio_setting.VideoPriceModePerSecond:
 		// 秒数必须在这里也判:LookupPerSecond 只查分辨率,秒数缺失时它照样命中,
@@ -115,7 +138,7 @@ func videoPerCallPriceable(c *gin.Context, info *relaycommon.RelayInfo) bool {
 		if seconds <= 0 {
 			return false
 		}
-		_, hit := entry.LookupPerSecond(resolution)
+		_, hit := entry.LookupPerSecond(lookupRow)
 		return hit
 	default:
 		return false
@@ -186,12 +209,17 @@ func applyVideoPricing(c *gin.Context, info *relaycommon.RelayInfo) bool {
 		info.PriceData.UsePrice = false
 
 	case ratio_setting.VideoPriceModePerCall:
-		price, hit := entry.LookupPerCall(resolution, seconds)
+		lookupRow := matrixLookupRow(resolution)
+		price, hit := entry.LookupPerCall(lookupRow, seconds)
 		if !hit {
 			warnVideoMatrixMiss(c, info, entry.Mode, resolution, seconds)
 			return false
 		}
 		frozen.UnitPrice = price
+		if lookupRow != resolution {
+			// 日志与对账要能看出这一单取的是兜底档,而不是某个具体分辨率。
+			frozen.Resolution = lookupRow
+		}
 		// 按次:提交时即定死终价,轮询期不再差额结算。
 		info.PriceData.UsePrice = true
 		info.PriceData.ModelPrice = price
@@ -204,10 +232,15 @@ func applyVideoPricing(c *gin.Context, info *relaycommon.RelayInfo) bool {
 			warnVideoMatrixMiss(c, info, entry.Mode, resolution, seconds)
 			return false
 		}
-		unit, hit := entry.LookupPerSecond(resolution)
+		lookupRow := matrixLookupRow(resolution)
+		unit, hit := entry.LookupPerSecond(lookupRow)
 		if !hit {
 			warnVideoMatrixMiss(c, info, entry.Mode, resolution, seconds)
 			return false
+		}
+		if lookupRow != resolution {
+			// 日志与对账要能看出这一单取的是兜底档,而不是某个具体分辨率。
+			frozen.Resolution = lookupRow
 		}
 		// 冻结的 UnitPrice 是**每秒单价**而非总价:日志的 video_unit_price 与
 		// video_seconds 一起下发,前端与对账靠 unit × seconds 反算,存总价就丢了

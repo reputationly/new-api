@@ -2,6 +2,8 @@ package relay
 
 import (
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -446,4 +448,91 @@ func TestApplyVideoPricing_PerCallRoundsUp(t *testing.T) {
 
 	require.True(t, applyVideoPricing(c, info))
 	require.Equal(t, 10_000_000, info.PriceData.Quota, "¥0.0099999999 应四舍五入为 10,000,000 quota")
+}
+
+// 客户端不传 size/分辨率时，per_second 要用配置的 "*" 兜底行，而不是整单退回固定价。
+//
+// 回归的是实测账：h3-fl2va 配了 per_second（"*": 0.5/s），但请求不带分辨率时
+// LookupPerSecond 直接判未命中 → 退回 model_price 3/次 → 同一单 2 s 被按默认
+// 8.7 s 档的固定价收 ¥1.2，而按秒应是 0.5 × 2 × 0.4 = ¥0.4。
+func TestApplyVideoPricing_PerSecondFallsBackToStarRow(t *testing.T) {
+	cfg := `{"h3-test": {"mode": "per_second", "per_second": {"*": 0.5, "1080p": 0.8}}}`
+	require.NoError(t, ratio_setting.UpdateVideoPricingByJSONString(cfg))
+	t.Cleanup(func() { _ = ratio_setting.UpdateVideoPricingByJSONString("") })
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("task_request", relaycommon.TaskSubmitReq{Prompt: "a cat", Duration: 2})
+
+	info := &relaycommon.RelayInfo{OriginModelName: "h3-test"}
+	info.TaskRelayInfo = &relaycommon.TaskRelayInfo{}
+	info.PriceData = types.PriceData{GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.4}}
+
+	require.True(t, applyVideoPricing(c, info))
+	require.Equal(t, ratio_setting.VideoPriceModePerSecond, info.VideoBilling.Mode)
+	require.Equal(t, ratio_setting.VideoPriceRowFallback, info.VideoBilling.Resolution,
+		"取的是兜底档，日志要能看出来")
+	require.InDelta(t, 0.5, info.VideoBilling.UnitPrice, 1e-9)
+	require.Equal(t, int(0.5*2*common.QuotaPerYuan*0.4), info.PriceData.Quota)
+}
+
+// 没配 "*" 行时仍要未命中并回退旧路径——兜底不是「猜一个价」。
+func TestApplyVideoPricing_PerSecondWithoutStarRowStillMisses(t *testing.T) {
+	c, info := videoPricingCtx(t, "ltx2.5",
+		relaycommon.TaskSubmitReq{Prompt: "a cat", Duration: 2})
+
+	require.False(t, applyVideoPricing(c, info))
+	require.Zero(t, info.PriceData.Quota)
+}
+
+// per_call 表配了 "*" 行时，客户端不传 size 也要按该行 × 秒数计价。
+//
+// 与 per_second 同一个缺口：空行名此前直接判未命中，整单退回固定价——按次表里
+// 「分辨率 × 秒数」两个维度一起丢掉。
+func TestApplyVideoPricing_PerCallFallsBackToStarRow(t *testing.T) {
+	cfg := `{"kling-star": {"mode": "per_call", "per_call": {"*": {"5": 0.2, "10": 0.4}}}}`
+	require.NoError(t, ratio_setting.UpdateVideoPricingByJSONString(cfg))
+	t.Cleanup(func() { _ = ratio_setting.UpdateVideoPricingByJSONString("") })
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("task_request", relaycommon.TaskSubmitReq{Prompt: "a cat", Duration: 10})
+
+	info := &relaycommon.RelayInfo{OriginModelName: "kling-star"}
+	info.TaskRelayInfo = &relaycommon.TaskRelayInfo{}
+	info.PriceData = types.PriceData{GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 0.5}}
+
+	require.True(t, applyVideoPricing(c, info))
+	require.Equal(t, ratio_setting.VideoPriceModePerCall, info.VideoBilling.Mode)
+	require.Equal(t, ratio_setting.VideoPriceRowFallback, info.VideoBilling.Resolution)
+	require.InDelta(t, 0.4, info.VideoBilling.UnitPrice, 1e-9)
+	require.Equal(t, int(0.4*common.QuotaPerYuan*0.5), info.PriceData.Quota)
+}
+
+// 超分（relayvsr 那种「输出时长 = 输入时长、画幅非入参」的玩法）：只要运营配了
+// per_second 行，秒数由输入文件探测、行名走兜底行，提交时就能按秒定价。
+//
+// 这条测试是「配置一填就生效」的证据：此前 relayvsr 只能按次收 ¥3，60 秒的片子与
+// 2 秒同价，长片必亏。
+func TestApplyVideoPricing_SRPerSecondFromProbedInput(t *testing.T) {
+	cfg := `{"relayvsr": {"mode": "per_second", "per_second": {"*": 0.2}}}`
+	require.NoError(t, ratio_setting.UpdateVideoPricingByJSONString(cfg))
+	t.Cleanup(func() { _ = ratio_setting.UpdateVideoPricingByJSONString("") })
+
+	const userID = 42
+	root := withNFSRoot(t)
+	path := filepath.Join(root, "sr-x", "2026", "09", "06", "42", "src.mp4")
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, mp4Bytes(25, 200), 0o644)) // 8 秒
+
+	c := probeCtx(t, userID)
+	c.Set("task_request", *srReq(path))
+	info := &relaycommon.RelayInfo{OriginModelName: "relayvsr"}
+	info.TaskRelayInfo = &relaycommon.TaskRelayInfo{}
+	info.PriceData = types.PriceData{GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+
+	require.True(t, applyVideoPricing(c, info), "超分必须能按探测到的输入时长定价")
+	require.Equal(t, 8, info.VideoBilling.Seconds)
+	require.InDelta(t, 0.2, info.VideoBilling.UnitPrice, 1e-9)
+	require.Equal(t, int(0.2*8*common.QuotaPerYuan), info.PriceData.Quota)
 }

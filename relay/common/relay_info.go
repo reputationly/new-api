@@ -870,6 +870,11 @@ type TaskInfo struct {
 	Progress         string `json:"progress,omitempty"`
 	CompletionTokens int    `json:"completion_tokens,omitempty"` // 用于按倍率计费
 	TotalTokens      int    `json:"total_tokens,omitempty"`      // 用于按倍率计费
+	// PromptTokens / ImageTokens 让「按量计费的异步图片任务」也能按分量倍率结算：
+	// 输入文本走 model_ratio、输入图片（i2i）走 image_ratio、输出走 completion_ratio，
+	// 与同步链路 service.calculateTextQuotaSummary 同一口径。视频任务不填这两项。
+	PromptTokens int `json:"prompt_tokens,omitempty"`
+	ImageTokens  int `json:"image_tokens,omitempty"`
 	// Resolution 上游回执里的**实际**出片档位（如 720p）。视频计费矩阵在提交时
 	// 定不出分辨率（图生视频不下发 size、ratio=adaptive 画幅跟随输入、draft 强制 480p）
 	// 时用它补查单价，见 service.RecalculateTaskQuotaByVideoMatrix。

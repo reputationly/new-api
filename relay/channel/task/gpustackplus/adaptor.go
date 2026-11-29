@@ -149,6 +149,33 @@ type statusResponse struct {
 	// 用值类型会把 null 折成 0,等于对用户承诺「马上开始」。
 	QueueAhead            *int `json:"queue_ahead"`
 	EstimatedStartSeconds *int `json:"estimated_start_seconds"`
+	// Usage 引擎实测用量(vllm-omni usage 契约,门面原样转发)。终端态才有;
+	// 按量计费的图片模型(如 minimax-h3-image)靠它结算,缺了就只能按提交时的
+	// 25 万 token 锚点收费——4K 一单 ¥1.5,实收应是 ¥0.16。见 engineTaskUsage。
+	Usage json.RawMessage `json:"usage"`
+}
+
+// engineTaskUsage 解析门面回执里的引擎用量。字段缺失/为零一律视为「引擎没报」:
+// 不填的后果是结算落回预扣锚点,而把零值当实测会把一单真实消耗记成免费。
+//
+// 与同步链路(relay/channel/gpustackplus.engineUsageToDTO)同源,但两处包不能互引
+// (那条走 Adaptor,这条走 TaskAdaptor),故各自只取自己要用到的字段。
+func engineTaskUsage(raw json.RawMessage) (prompt, completion, imageTokens int) {
+	if len(raw) == 0 {
+		return 0, 0, 0
+	}
+	var payload struct {
+		TotalTokens  int `json:"total_tokens"`
+		InputTokens  int `json:"input_tokens"`
+		OutputTokens int `json:"output_tokens"`
+		InputDetails struct {
+			ImageTokens int `json:"image_tokens"`
+		} `json:"input_tokens_details"`
+	}
+	if err := common.Unmarshal(raw, &payload); err != nil {
+		return 0, 0, 0
+	}
+	return payload.InputTokens, payload.OutputTokens, payload.InputDetails.ImageTokens
 }
 
 // progressInProgressFloor/Ceil 把门面的 0-100 映射到 new-api 的进度语义。
@@ -2049,6 +2076,10 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		ti.QueueAhead, ti.EstimatedStartSeconds = nil, nil
 		// 关键:把成品在 SFS 上的绝对路径交给落盘钩子(显式 nfs_path,非启发式)。
 		ti.NFSPath = sr.NFSPath
+		// 引擎实测用量:按量计费的任务靠它结算(见 service.recalculateImageTaskQuotaByUsage)。
+		// 必须在这里带出来——结算发生在轮询期,那时回执已经丢了。
+		ti.PromptTokens, ti.CompletionTokens, ti.ImageTokens = engineTaskUsage(sr.Usage)
+		ti.TotalTokens = ti.PromptTokens + ti.CompletionTokens
 	case "failed", "cancelled", "canceled", "error":
 		ti.Status = model.TaskStatusFailure
 		ti.QueueAhead, ti.EstimatedStartSeconds = nil, nil

@@ -918,3 +918,47 @@ func TestQuotaRoundingBoundIsNegligible(t *testing.T) {
 	require.Less(t, perOrder, 0.00002)
 	require.Less(t, math.Abs(perOrder*10000), 0.2)
 }
+
+// 回执没带分辨率时按配置的 "*" 兜底行取价。
+//
+// 图生视频 / 参考生视频的画幅由输入图决定，供应商本来就不回分辨率；提交时也定不出
+// 档位。此前这种单会退到预扣锚点——一个与矩阵单价毫无关系的数，是「矩阵配了却没
+// 生效」里最难发现的一种。
+func TestVideoMatrix_FallsBackToStarRowWithoutUpstreamResolution(t *testing.T) {
+	truncate(t)
+	const starCNY = 40.0
+	cfg := fmt.Sprintf(
+		`{"doubao-seedance-2-0-260128":{"mode":"token","token":{"720p":{"with_video":%v,"without_video":%v},"*":{"with_video":%v,"without_video":%v}}}}`,
+		seedanceWithVideoCNY, seedanceCNYRate, seedanceWithVideoCNY, starCNY)
+	require.NoError(t, ratio_setting.UpdateVideoPricingByJSONString(cfg))
+	t.Cleanup(func() { _ = ratio_setting.UpdateVideoPricingByJSONString("") })
+
+	const uid = 9511
+	seedUser(t, uid, 10_000_000)
+	task := makeVideoTask(t, uid, uid, 873287, &model.TaskVideoBilling{Mode: "token"})
+	task.PrivateData.BillingContext.GroupRatio = 1.0
+
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+
+	expected := int(math.Round(float64(seedanceTokens) / 1e6 * starCNY * common.QuotaPerYuan))
+	require.Equal(t, expected, task.Quota)
+
+	// 取的是兜底档，日志要写明，否则运营对着金额看不出是哪一格。
+	other := taskBillingOther(task)
+	require.Equal(t, ratio_setting.VideoPriceRowFallback, other["video_resolution"])
+	require.InDelta(t, starCNY, other["video_unit_price"].(float64), 1e-9)
+}
+
+// 没配 "*" 行时保持未命中：兜底不是猜价，调用方继续找别的结算路径。
+func TestVideoMatrix_NoStarRowStillMissesWithoutResolution(t *testing.T) {
+	truncate(t)
+	seedVideoMatrix(t) // 只有 720p，没有 "*"
+	const uid = 9512
+	seedUser(t, uid, 10_000_000)
+
+	task := makeVideoTask(t, uid, uid, 873287, &model.TaskVideoBilling{Mode: "token"})
+	task.PrivateData.BillingContext.GroupRatio = 1.0
+
+	require.False(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+	require.Zero(t, task.PrivateData.BillingContext.VideoBilling.UnitPrice)
+}

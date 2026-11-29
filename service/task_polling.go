@@ -809,6 +809,12 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 	if RecalculateTaskQuotaByVideoMatrix(ctx, task, videoBillableTokens(taskResult), videoUpstreamResolution(taskResult)) {
 		return
 	}
+	// 1.6 按量计费的异步图片：分量口径（输入 / 输入图片 / 输出）与同步链路一致。
+	//     必须排在通用 token 重算之前——那条只用 total_tokens × model_ratio，会把
+	//     输出按输入价结算（4K 一单算成 ¥0.098，实收 ¥0.164）。
+	if recalculateImageTaskQuotaByUsage(ctx, task, taskResult) {
+		return
+	}
 	// 2. 回退到 token 重算
 	if RecalculateTaskQuotaByTokens(ctx, task, taskResult.TotalTokens) {
 		warnVideoMatrixSkipped(ctx, task, "落到了通用 token 重算")

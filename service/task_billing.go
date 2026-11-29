@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 )
@@ -42,29 +43,50 @@ func IsTaskPerCallBilling(info *relaycommon.RelayInfo) bool {
 // IsDeferredUsageBilling 判定该任务是否走「上游返回用量计费」——提交时不记账，
 // 完成拿到真实用量后记一次终值。
 //
-// 只对命中 token 矩阵的任务启用。那类任务的实收由上游返回的 token 数决定，提交时
+// 只对命中 token 计费的任务启用：那类任务的实收由上游返回的 token 数决定，提交时
 // 只能按锚点预扣一个偏保守的数（实测预扣 ¥12.75 / 实收 ¥2.33）。若照常在提交时记账，
 // 使用日志会出现「一条 ¥12.75 消费 + 一条 ¥10.42 退款」这种要做减法才看得懂的组合，
 // 而供应商侧同一单只有一条 ¥2.33。
 //
-// **预扣本身照做**——它是唯一的余额闸门，拆掉它余额为 0 的用户能无限提交，
+// 覆盖两类：
+//   - token 模式的视频矩阵；
+//   - 按量计费的异步图片（引擎按画幅报 token：2K 4096、4K 16384，差 4 倍，而预扣
+//     锚点是写死的 25 万 tokens，4K 一单预扣 ¥1.5 而实收 ¥0.16）。按次计费的图片
+//     （dall-e 那类）不受影响：它们的价在提交时就定死了。
+//
+// **预扣本身照做**——它是唯一的余额闸门，拆掉的话余额为 0 的用户能无限提交，
 // 几百秒后才发现收不到钱。这里改的只是记账时机，不是资金动作。
 //
 // 不覆盖 midjourney / suno / sora 等既有 task：它们的预扣与实收本就接近，
 // 且改动会波及既有对账口径。
 func IsDeferredUsageBilling(info *relaycommon.RelayInfo) bool {
-	if info == nil || info.TaskRelayInfo == nil || info.VideoBilling == nil {
+	if info == nil || info.TaskRelayInfo == nil {
 		return false
 	}
-	return info.VideoBilling.Mode == ratio_setting.VideoPriceModeToken
+	if info.VideoBilling != nil && info.VideoBilling.Mode == ratio_setting.VideoPriceModeToken {
+		return true
+	}
+	return info.RelayMode == relayconstant.RelayModeImageSubmit &&
+		!info.PriceData.UsePrice &&
+		info.PriceData.ModelRatio > 0
 }
 
 // isDeferredTaskUsageBilling 是 IsDeferredUsageBilling 的结算侧版本。
 // 判据必须与它严格一致——提交时按哪个口径跳过记账，完成时就得按哪个口径补记，
 // 两边不一致会造成「记两次」或「一次都不记」。
+//
+// 优先读提交时冻结的标记：存量任务（本次改动前提交）没有这个字段，必须继续沿用
+// 原来的视频矩阵判据，否则它们会在结算侧被当成「提交时已记账」而只补差额——
+// 而那些任务提交时压根没记过账，用户账上会凭空少一单。
 func isDeferredTaskUsageBilling(task *model.Task) bool {
 	bc := task.PrivateData.BillingContext
-	return bc != nil && bc.VideoBilling != nil &&
+	if bc == nil {
+		return false
+	}
+	if bc.DeferredUsage {
+		return true
+	}
+	return bc.VideoBilling != nil &&
 		bc.VideoBilling.Mode == ratio_setting.VideoPriceModeToken
 }
 
@@ -359,6 +381,23 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 			other["model_ratio"] = bc.ModelRatio
 		}
 		other["group_ratio"] = bc.GroupRatio
+		// 按量计费的图片任务：把结算真正用到的分量倍率与图片用量一并写进日志。
+		//
+		// 只在结算确实走了「图片实测用量」那条路（BilledUsage 非空）时才写：前端
+		// 按 completion_ratio 是否存在渲染「输出价格」，而视频 token 重算并不按
+		// completion_ratio 折算用量，无条件写会让日志的算式与实收对不上。
+		if bu := task.PrivateData.BilledUsage; bu != nil {
+			if bc.CompletionRatio > 0 {
+				other["completion_ratio"] = bc.CompletionRatio
+			}
+			if bc.ImageRatio > 0 {
+				other["image_ratio"] = bc.ImageRatio
+			}
+			if bu.ImageTokens > 0 {
+				other["image"] = true
+				other["image_output"] = bu.ImageTokens
+			}
+		}
 		// 时段折扣用提交时冻结的串，不重新解析：group_ratio 冻的是提交时刻的终值，
 		// 标签要与它同源，否则 07:59 提交、08:01 出片的任务会标成没打折而钱按打折扣。
 		if bc.TimeRule != "" {
@@ -384,6 +423,9 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 		}
 	}
 	props := task.Properties
+	if props.RequestPath != "" {
+		other["request_path"] = props.RequestPath
+	}
 	if props.UpstreamModelName != "" && props.UpstreamModelName != props.OriginModelName {
 		other["is_model_mapped"] = true
 		other["upstream_model_name"] = props.UpstreamModelName
@@ -474,19 +516,23 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) {
 // actualQuota 是任务完成后的实际应扣额度，与预扣额度 (task.Quota) 做差额结算。
 // reason 用于日志记录（例如 "token重算" 或 "adaptor调整"）。
 func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int, reason string) {
-	recalculateTaskQuota(ctx, task, actualQuota, 0, reason)
+	recalculateTaskQuota(ctx, task, actualQuota, taskSettledUsage{}, reason)
+}
+
+// taskSettledUsage 结算时要一并写进日志的用量。零值表示不适用（按次计费）。
+//
+// 按 token 计费的任务必须传：不传的话日志里只有一个孤零零的金额，前端拼不出
+// 「tokens × 单价 × 倍率 = 金额」这条算式，对账时无法与供应商明细逐项核对。
+type taskSettledUsage struct {
+	PromptTokens     int
+	CompletionTokens int
 }
 
 // recalculateTaskQuota 带用量的版本。
 //
-// completionTokens 是上游返回的用量，会写进日志的「输出」列。按 token 计费的任务
-// 必须传：不传的话日志里只有一个孤零零的金额，前端拼不出
-// 「tokens × 单价 × 倍率 = 金额」这条算式，对账时无法与供应商明细逐项核对。
-// 0 表示不适用（按次计费等）。
-//
 // 返回是否真的结算了。返回 false 时调用方须继续找别的结算路径或走兜底——
 // 静默失败会让「上游返回用量计费」的任务既不退预扣也不记账。
-func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota, completionTokens int, reason string) bool {
+func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int, usage taskSettledUsage, reason string) bool {
 	deferred := isDeferredTaskUsageBilling(task)
 
 	// actualQuota == 0 对延迟记账是**合法结果**：免费分组（groupRatio=0），
@@ -620,7 +666,8 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota, co
 		TokenId:          task.PrivateData.TokenId,
 		TokenName:        task.PrivateData.TokenName,
 		Group:            task.Group,
-		CompletionTokens: completionTokens,
+		CompletionTokens: usage.CompletionTokens,
+		PromptTokens:     usage.PromptTokens,
 		PointsConsumed:   logPoints,
 		CreditConsumed:   logCredit,
 		Other:            other,
@@ -679,7 +726,79 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	actualQuota := int(math.Round(float64(totalTokens) * modelRatio * finalGroupRatio * otherMultiplier * common.QuotaPerMillionTokens))
 
 	reason := fmt.Sprintf("token重算：tokens=%d, modelRatio=%.2f, groupRatio=%.2f, otherMultiplier=%.4f", totalTokens, modelRatio, finalGroupRatio, otherMultiplier)
-	return recalculateTaskQuota(ctx, task, actualQuota, totalTokens, reason)
+	return recalculateTaskQuota(ctx, task, actualQuota, taskSettledUsage{CompletionTokens: totalTokens}, reason)
+}
+
+// recalculateImageTaskQuotaByUsage 用引擎实测的分量用量给「按量计费的异步图片任务」记账。
+//
+// 分量口径与同步链路（service.calculateTextQuotaSummary）逐项对齐：
+//
+//	(输入文本 + 输入图片×image_ratio + 输出×completion_ratio) × model_ratio × group_ratio
+//
+// 少了这一步，minimax-h3-image 这类按 token 计价的图片模型只能按提交时的 25 万 token
+// 锚点收费：4K 一单 ¥1.5（实收应是 0.16），2K 更是贵 36 倍，且 1K/2K/4K 同价——
+// 引擎报的 token 数（4096 / 16384）与画幅直接相关，锚点却与画幅无关。
+//
+// 只认异步图片任务（task.APIProtocol）：视频任务也冻结了 completion_ratio，但它们的
+// 用量没有输入/图片分量之分，分别走 RecalculateTaskQuotaByTokens 与视频计费矩阵。
+func recalculateImageTaskQuotaByUsage(ctx context.Context, task *model.Task, info *relaycommon.TaskInfo) bool {
+	if info == nil || task.APIProtocol != model.TaskAPIProtocolImage {
+		return false
+	}
+	bc := task.PrivateData.BillingContext
+	if bc == nil || bc.PerCallBilling || bc.ModelRatio <= 0 {
+		return false
+	}
+	if info.PromptTokens <= 0 && info.CompletionTokens <= 0 {
+		return false
+	}
+	groupRatio, ok := taskGroupRatio(task)
+	if !ok {
+		return false
+	}
+
+	// 分量倍率即同步链路会用的那两个值，0 是合法配置（该项免费），不能当缺省补成 1——
+	// 补了会把「运营把输出配成 0」的模型按原价收一遍。
+	//
+	// 存量任务（本次改动前提交）压根没冻结这两项，只能退回配置解析：它们的 0
+	// 表示「没数据」，与「显式配 0」不是一回事。
+	completionRatio, imageRatio := bc.CompletionRatio, bc.ImageRatio
+	if !bc.DeferredUsage {
+		modelName := taskModelName(task)
+		completionRatio = ratio_setting.GetCompletionRatio(modelName)
+		imageRatio, _ = ratio_setting.GetImageRatio(modelName)
+	}
+	imageTokens := info.ImageTokens
+	if imageTokens > info.PromptTokens {
+		imageTokens = info.PromptTokens
+	}
+
+	weightedTokens := float64(info.PromptTokens-imageTokens) +
+		float64(imageTokens)*imageRatio +
+		float64(info.CompletionTokens)*completionRatio
+
+	otherMultiplier := 1.0
+	for _, r := range bc.OtherRatios {
+		if r != 1.0 && r > 0 {
+			otherMultiplier *= r
+		}
+	}
+
+	actualQuota := int(math.Round(weightedTokens * bc.ModelRatio * groupRatio * otherMultiplier * common.QuotaPerMillionTokens))
+	reason := fmt.Sprintf(
+		"图片实测用量：输入 %d（图片 %d × %.4g）+ 输出 %d × %.4g，modelRatio %.4g，groupRatio %.4g",
+		info.PromptTokens, imageTokens, imageRatio, info.CompletionTokens, completionRatio, bc.ModelRatio, groupRatio)
+
+	// 查询端点要回真实 usage，而结算之后回执已不在，随任务存一份快照。
+	task.PrivateData.BilledUsage = &model.TaskBilledUsage{
+		PromptTokens:     info.PromptTokens,
+		CompletionTokens: info.CompletionTokens,
+		ImageTokens:      imageTokens,
+	}
+	return recalculateTaskQuota(ctx, task, actualQuota, taskSettledUsage{
+		PromptTokens:     info.PromptTokens,
+		CompletionTokens: info.CompletionTokens,
+	}, reason)
 }
 
 // DeferredBillingFallback 「上游返回用量计费」的兜底：结算没走到任何记账分支时，
@@ -782,7 +901,7 @@ func RecalculateTaskQuotaByVideoMatrix(ctx context.Context, task *model.Task, to
 		totalTokens, vb.Resolution, videoInputLabel(vb.HasVideoInput), vb.UnitPrice, finalGroupRatio)
 	// 透传是否真的结算了：算出 0 且非延迟记账时 recalculateTaskQuota 会拒绝，
 	// 无条件 return true 会让调用方误以为结算完了，跳过兜底。
-	return recalculateTaskQuota(ctx, task, actualQuota, totalTokens, reason)
+	return recalculateTaskQuota(ctx, task, actualQuota, taskSettledUsage{CompletionTokens: totalTokens}, reason)
 }
 
 // resolveUnitPriceFromUpstream 用上游回执里的实际分辨率补查矩阵单价，命中则就地
@@ -796,9 +915,6 @@ func RecalculateTaskQuotaByVideoMatrix(ctx context.Context, task *model.Task, to
 // 日志，不回写的话日志里会是一个空分辨率 + 0 单价，前端算式拼不出来、对账也追不到
 // 是哪一格。资金动作用的也是同一份值，两者因此自洽。
 func resolveUnitPriceFromUpstream(ctx context.Context, task *model.Task, vb *model.TaskVideoBilling, upstreamResolution string) bool {
-	if strings.TrimSpace(upstreamResolution) == "" {
-		return false
-	}
 	entry := vb.TokenPrices
 	if entry == nil {
 		legacyEntry, ok := ratio_setting.GetVideoPricing(taskModelName(task))
@@ -807,16 +923,24 @@ func resolveUnitPriceFromUpstream(ctx context.Context, task *model.Task, vb *mod
 		}
 		entry = &legacyEntry
 	}
-	price, hit := entry.LookupToken(upstreamResolution, vb.HasVideoInput)
+	// 回执没带分辨率时按配置的 "*" 兜底行取价。图生视频 / 参考生视频的画幅由输入图
+	// 决定，供应商本来就不回这个字段；不兜的话这一单会退到预扣锚点——一个与矩阵单价
+	// 毫无关系的数，正是「矩阵配了却没生效」最隐蔽的一种。没配 "*" 行的矩阵照旧
+	// 未命中、照旧喊 WARN，行为不变。
+	lookup := strings.TrimSpace(upstreamResolution)
+	if lookup == "" {
+		lookup = ratio_setting.VideoPriceRowFallback
+	}
+	price, hit := entry.LookupToken(lookup, vb.HasVideoInput)
 	if !hit {
 		// 最常见的成因是矩阵里 with_video 那一列没配：lookupCell 对 0 一律当「未配置」，
 		// 于是同一个模型不传参考视频时正常结算、一传就掉队。喊出来，别静默按预扣收费。
 		logger.LogWarn(ctx, fmt.Sprintf(
 			"任务 %s 按上游回执分辨率 %s/%s 仍查不到矩阵单价，请检查该模型这一格是否配价。",
-			task.TaskID, upstreamResolution, videoInputLabel(vb.HasVideoInput)))
+			task.TaskID, lookup, videoInputLabel(vb.HasVideoInput)))
 		return false
 	}
-	vb.Resolution = upstreamResolution
+	vb.Resolution = lookup
 	vb.UnitPrice = price
 	return true
 }

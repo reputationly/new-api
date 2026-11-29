@@ -736,6 +736,9 @@ func RelayTask(c *gin.Context) {
 		if relay.IsAsyncImageSubmit(relayInfo) {
 			task.APIProtocol = model.TaskAPIProtocolImage
 		}
+		// 延迟记账的任务（异步图片 / token 模式的视频矩阵）提交时不写消费日志，
+		// 结算发生在轮询期、没有 gin context，请求路径只能在这里冻结。
+		task.Properties.RequestPath = c.Request.URL.Path
 		task.PrivateData.UpstreamTaskID = result.UpstreamTaskID
 		task.PrivateData.BillingSource = relayInfo.BillingSource
 		task.PrivateData.SubscriptionId = relayInfo.SubscriptionId
@@ -765,11 +768,16 @@ func RelayTask(c *gin.Context) {
 			ModelPrice:      relayInfo.PriceData.ModelPrice,
 			GroupRatio:      relayInfo.PriceData.GroupRatioInfo.GroupRatio,
 			ModelRatio:      relayInfo.PriceData.ModelRatio,
+			// 分量倍率要冻结：按量计费的异步图片任务结算时按输入/输出/图片分量折价，
+			// 结算发生在几分钟后，重查会拿到**结算时刻**的价。与 count_billing 同源。
+			CompletionRatio: relayInfo.PriceData.CompletionRatio,
+			ImageRatio:      relayInfo.PriceData.ImageRatio,
 			OtherRatios:     relayInfo.PriceData.OtherRatios,
 			OriginModelName: relayInfo.OriginModelName,
 			// 与消费日志的 count_billing 同源，见 service.IsTaskPerCallBilling
 			PriceUnit:      common.PriceUnitCNY,
 			PerCallBilling: service.IsTaskPerCallBilling(relayInfo),
+			DeferredUsage:  service.IsDeferredUsageBilling(relayInfo),
 			VideoBilling:   freezeVideoBilling(relayInfo),
 			TimeRule:       relayInfo.PriceData.GroupRatioInfo.TimeRuleLog(),
 		}

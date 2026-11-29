@@ -392,6 +392,9 @@ type RecordTaskBillingLogParams struct {
 	// 必须记，否则日志的「输出」列恒为 0，前端也拼不出「tokens × 单价 = 金额」
 	// 这条算式——对账时只能拿一个孤零零的金额去和供应商明细比。
 	CompletionTokens int
+	// PromptTokens 同上，对应日志的「输入」列。按量计费的图片模型（如
+	// minimax-h3-image）输入侧是真实计费分量，不记的话日志里输入恒为 0。
+	PromptTokens int
 	// TokenName 提交时冻结的令牌名。给了就用它，不再按 TokenId 回查——体验区的临时令牌
 	// 没有库里的行（见 TaskPrivateData.TokenName）。留空才退回回查，兼容存量任务。
 	TokenName string
@@ -440,6 +443,7 @@ func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
 		TokenId:          params.TokenId,
 		Group:            params.Group,
 		CompletionTokens: params.CompletionTokens,
+		PromptTokens:     params.PromptTokens,
 		PointsConsumed:   params.PointsConsumed,
 		CreditConsumed:   params.CreditConsumed,
 		Ip:               params.Ip,
