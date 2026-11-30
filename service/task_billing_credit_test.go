@@ -22,7 +22,7 @@ func TestPostConsumeQuota_LegacyWalletCredit(t *testing.T) {
 	}{
 		{"split", 700, 5000, 1000, 0, 300},
 		{"only_new_overdraft", -200, 5000, 1000, -200, 1000},
-		{"no_credit_line", 700, 0, 1000, -300, 0},
+		{"no_credit_line", 1000, 0, 1000, 0, 0},
 		{"refund", -200, 5000, -100, -100, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

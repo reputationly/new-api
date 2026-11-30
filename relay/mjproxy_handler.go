@@ -3,6 +3,7 @@ package relay
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -188,14 +189,17 @@ func midjourneyAvailableQuota(userID int) (int64, error) {
 	return int64(user.Quota) + max(0, user.CreditLimit-user.CreditUsed), nil
 }
 
-func chargeMidjourneyQuota(c *gin.Context, info *relaycommon.RelayInfo, price types.PriceData, modelName, content string) (charged, credit int) {
+func chargeMidjourneyQuota(c *gin.Context, info *relaycommon.RelayInfo, price types.PriceData, modelName, content string) (charged, credit int, reject *dto.MidjourneyResponse) {
 	creditBefore := info.CreditConsumed
 	funded, err := service.PostConsumeQuota(info, price.Quota, 0, true)
+	if errors.Is(err, model.ErrLegacyQuotaInsufficient) {
+		return 0, 0, &dto.MidjourneyResponse{Code: 4, Description: "quota_not_enough"}
+	}
 	if err != nil {
 		common.SysLog("error consuming token remain quota: " + err.Error())
 	}
 	if !funded {
-		return 0, 0
+		return 0, 0, nil
 	}
 	credit = info.CreditConsumed - creditBefore
 	model.RecordConsumeLog(c, info.UserId, model.RecordConsumeLogParams{
@@ -213,7 +217,7 @@ func chargeMidjourneyQuota(c *gin.Context, info *relaycommon.RelayInfo, price ty
 	})
 	model.UpdateUserUsedQuotaAndRequestCount(info.UserId, price.Quota)
 	model.UpdateChannelUsedQuota(info.ChannelId, price.Quota)
-	return price.Quota, credit
+	return price.Quota, credit, nil
 }
 
 func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyResponse {
@@ -280,7 +284,11 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 	}
 	if mjResp.StatusCode == 200 && midjResponse.Code == 1 {
 		content := fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, constant.MjActionSwapFace)
-		midjourneyTask.Quota, midjourneyTask.CreditConsumed = chargeMidjourneyQuota(c, info, priceData, modelName, content)
+		charged, credit, reject := chargeMidjourneyQuota(c, info, priceData, modelName, content)
+		if reject != nil {
+			return reject
+		}
+		midjourneyTask.Quota, midjourneyTask.CreditConsumed = charged, credit
 	}
 	err = midjourneyTask.Insert()
 	if err != nil {
@@ -615,7 +623,11 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 	}
 	if consumeQuota && midjResponseWithStatus.StatusCode == 200 {
 		content := fmt.Sprintf("模型固定价格 %.2f，分组倍率 %.2f，操作 %s，ID %s", priceData.ModelPrice, priceData.GroupRatioInfo.GroupRatio, midjRequest.Action, midjResponse.Result)
-		midjourneyTask.Quota, midjourneyTask.CreditConsumed = chargeMidjourneyQuota(c, relayInfo, priceData, modelName, content)
+		charged, credit, reject := chargeMidjourneyQuota(c, relayInfo, priceData, modelName, content)
+		if reject != nil {
+			return reject
+		}
+		midjourneyTask.Quota, midjourneyTask.CreditConsumed = charged, credit
 	}
 	err = midjourneyTask.Insert()
 	if err != nil {

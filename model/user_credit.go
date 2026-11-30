@@ -24,8 +24,9 @@ import (
 //	CreditUsed >= CreditLimit 即欠款阻断
 
 var (
-	ErrCreditLimitBelowUsed = errors.New("授信上限不得低于已用未结")
-	ErrCreditSettleExceeds  = errors.New("核销额度超过已用未结或已被并发核销")
+	ErrCreditLimitBelowUsed    = errors.New("授信上限不得低于已用未结")
+	ErrCreditSettleExceeds     = errors.New("核销额度超过已用未结或已被并发核销")
+	ErrLegacyQuotaInsufficient = errors.New("用户额度不足")
 )
 
 // SetUserCreditLimit 设置授信上限（绝对值语义：运营填的是「这个客户的额度是多少」）。
@@ -222,8 +223,8 @@ func settleOverdraftToCreditTx(user *gorm.DB, amount int64) *gorm.DB {
 
 // ChargeLegacyWallet records only the overdraft created by this charge.
 func ChargeLegacyWallet(id, amount int) (int, error) {
-	if !hasCreditLine(id) {
-		return 0, DecreaseUserQuota(id, amount, false)
+	if amount <= 0 {
+		return 0, nil
 	}
 	var credit int
 	err := DB.Transaction(func(tx *gorm.DB) error {
@@ -233,8 +234,11 @@ func ChargeLegacyWallet(id, amount int) (int, error) {
 		}
 		var row User
 		if err := user.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("quota", "credit_limit").Take(&row).Error; err != nil {
+			Select("quota", "credit_limit", "credit_used").Take(&row).Error; err != nil {
 			return err
+		}
+		if int64(row.Quota)-int64(amount) < -(row.CreditLimit - row.CreditUsed) {
+			return ErrLegacyQuotaInsufficient
 		}
 		if row.CreditLimit > 0 {
 			credit = amount - min(amount, max(0, row.Quota))

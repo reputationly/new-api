@@ -357,6 +357,56 @@ func TestReduceUserCreditUsed_ConcurrentSQLiteConnections(t *testing.T) {
 
 // 授信感知的条件扣减：允许透支，但透支后的负余额不得超过可用授信。
 // 这是授信上限在扣费侧的唯一执行点——写在 WHERE 里，并发下也越不过去。
+func TestChargeLegacyWallet_ConcurrentChargesRespectCreditLimit(t *testing.T) {
+	truncateTables(t)
+	const id = 646
+	seedCreditUser(t, id, 5000, 0, 0)
+
+	type result struct {
+		credit int
+		err    error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for range 2 {
+		go func() {
+			<-start
+			credit, err := ChargeLegacyWallet(id, 3000)
+			results <- result{credit: credit, err: err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil {
+		first, second = second, first
+	}
+	require.NoError(t, first.err)
+	require.Equal(t, 3000, first.credit)
+	require.ErrorIs(t, second.err, ErrLegacyQuotaInsufficient)
+	require.Zero(t, second.credit)
+	credit, err := ChargeLegacyWallet(id, 2000)
+	require.NoError(t, err)
+	require.Equal(t, 2000, credit)
+	var user User
+	require.NoError(t, DB.First(&user, id).Error)
+	require.Zero(t, user.Quota)
+	require.EqualValues(t, 5000, user.CreditUsed)
+}
+
+func TestChargeLegacyWallet_CountsPendingOverdraft(t *testing.T) {
+	truncateTables(t)
+	const id = 647
+	seedCreditUser(t, id, 5000, 2000, 0)
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", id).Update("quota", -1000).Error)
+	credit, err := ChargeLegacyWallet(id, 2001)
+	require.ErrorIs(t, err, ErrLegacyQuotaInsufficient)
+	require.Zero(t, credit)
+	var user User
+	require.NoError(t, DB.First(&user, id).Error)
+	require.Equal(t, -1000, user.Quota)
+	require.EqualValues(t, 2000, user.CreditUsed)
+}
+
 func TestTryDecreaseUserQuotaWithinCredit(t *testing.T) {
 	truncateTables(t)
 	seedCreditUser(t, 631, 5000, 0, 0) // 授信 5000
