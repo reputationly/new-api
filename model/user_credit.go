@@ -117,7 +117,7 @@ func GetUserCreditState(id int) (limit, used, settled int64, err error) {
 //
 // 这是「授信接入扣费链路」的核心一步，也是唯一一步。扣费侧一行未改——照常扣
 // User.Quota、照常允许短暂透支为负（DecreaseUserQuota 本就是无条件递减）；结算完成后
-// 由本函数把负的那部分挪进 CreditUsed 并让 quota 归零。
+// 由本函数在剩余授信内把负余额挪进 CreditUsed，超出的部分留在 quota。
 //
 // 为什么不在扣费时按「先现金后信用」分流：那需要在扣费热路径上做两步条件更新，
 // 且要改 HybridFunding 里那段被多轮 review 打磨过的分支。而结转方案同时避开了
@@ -129,8 +129,7 @@ func GetUserCreditState(id int) (limit, used, settled int64, err error) {
 // 用事务内「行锁读 + 条件更新」而非单条 UPDATE：单条语句写得出
 // （SET credit_used = credit_used - quota, quota = 0）但拿不到结转额，
 // 而日志要记 CreditConsumed。PG/MySQL 下 FOR UPDATE 让并发结算排队，条件更新必然命中——
-// 纯乐观锁在单用户高 QPS 下会三次重试耗尽、整笔漏结转。SQLite 驱动忽略行锁子句
-// （写本就整库串行），由 WHERE quota = ? 与重试兜底。
+// 纯乐观锁在单用户高 QPS 下会三次重试耗尽、整笔漏结转。SQLite 在读之前取得写锁。
 //
 // 读到的 quota 必须是最新值：授信用户的 quota 写入不走批量队列（见 hasCreditLine），
 // 否则队列里未落库的补扣会让这里读到旧值而少结转。
@@ -147,26 +146,29 @@ func SettleOverdraftToCredit(id int, maxAmount int64) (settled int64, err error)
 	}
 	// 无锁预检：每个钱包/混扣请求都会走到这里，未开授信或没有透支的（绝大多数）
 	// 不该为此开事务、拿行锁——行锁会挡住同一用户并发的预扣 UPDATE。
-	var probe struct {
+	type overdraft struct {
 		Quota       int
 		CreditLimit int64
+		CreditUsed  int64
 	}
+	var probe overdraft
 	if err = DB.Model(&User{}).Where("id = ?", id).
-		Select("quota", "credit_limit").Scan(&probe).Error; err != nil {
+		Select("quota", "credit_limit", "credit_used").Scan(&probe).Error; err != nil {
 		return 0, err
 	}
-	if probe.CreditLimit <= 0 || probe.Quota >= 0 {
+	if probe.CreditLimit <= 0 || probe.CreditLimit <= probe.CreditUsed || probe.Quota >= 0 {
 		return 0, nil
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		var done bool
 		err = DB.Transaction(func(tx *gorm.DB) error {
-			var row struct {
-				Quota       int
-				CreditLimit int64
+			user, err := creditUserForUpdate(tx, id)
+			if err != nil {
+				return err
 			}
-			if err := tx.Model(&User{}).Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("id = ?", id).Select("quota", "credit_limit").Scan(&row).Error; err != nil {
+			var row overdraft
+			if err := user.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("quota", "credit_limit", "credit_used").Scan(&row).Error; err != nil {
 				return err
 			}
 			// 未开授信的用户不结转。他们的负余额来自结算补扣（服务已交付、允许欠费，
@@ -174,13 +176,12 @@ func SettleOverdraftToCredit(id int, maxAmount int64) (settled int64, err error)
 			// 把它记成应收账款没有依据，还会让「授信敞口」= limit − used 变成负数。
 			// 保持为负 quota 即改动前的既有语义：下次充值自然填平，现金账照样自洽
 			// （那笔超支已计入现金消耗，期初 − 消耗 == 负余额，等式成立）。
-			if row.CreditLimit <= 0 || row.Quota >= 0 {
+			amount := min(max(0, -int64(row.Quota)), maxAmount, max(0, row.CreditLimit-row.CreditUsed))
+			if row.CreditLimit <= 0 || amount == 0 {
 				done = true
 				return nil
 			}
-			amount := min(int64(-row.Quota), maxAmount)
-			res := settleOverdraftToCreditTx(tx.Model(&User{}).
-				Where("id = ? AND quota = ?", id, row.Quota), amount)
+			res := settleOverdraftToCreditTx(user.Where("quota = ?", row.Quota), amount)
 			if res.Error != nil {
 				return res.Error
 			}

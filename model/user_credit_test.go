@@ -216,6 +216,30 @@ func TestSettleOverdraftToCredit_ThenSettleCredit(t *testing.T) {
 	require.Equal(t, int64(100000), limit-used, "授信额度完全恢复")
 }
 
+func TestSettleOverdraftToCredit_CapsAtRemainingCredit(t *testing.T) {
+	truncateTables(t)
+	const id, yuan = 626, common.QuotaPerYuan
+	seedCreditUser(t, id, 5*yuan, 3*yuan, 0)
+	require.NoError(t, DecreaseUserQuota(id, 4*yuan, true))
+
+	for _, tc := range []struct {
+		charge, settled, used, quota int
+	}{
+		{yuan, yuan, 4 * yuan, -4 * yuan},
+		{2 * yuan, yuan, 5 * yuan, -5 * yuan},
+		{yuan, 0, 5 * yuan, -6 * yuan},
+	} {
+		require.NoError(t, DecreaseUserQuota(id, tc.charge, true))
+		settled, err := SettleOverdraftToCredit(id, int64(tc.charge))
+		require.NoError(t, err)
+		require.EqualValues(t, tc.settled, settled)
+		var user User
+		require.NoError(t, DB.First(&user, id).Error)
+		require.EqualValues(t, tc.used, user.CreditUsed)
+		require.Equal(t, tc.quota, user.Quota)
+	}
+}
+
 // 并发归因：结转必须以「本次请求的消费额」封顶。
 //
 // 同一客户两个请求都透支、都还没结算时，先结算的那个若不封顶就会把两笔透支一起

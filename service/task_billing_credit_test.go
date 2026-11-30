@@ -187,6 +187,64 @@ func TestChargeViolationFee_SkipsChargeWhenRefundFails(t *testing.T) {
 	require.False(t, ChargeViolationFeeIfNeeded(ctx, info, apiErr))
 }
 
+func TestOverdraftSettlement_CreditCapReconciles(t *testing.T) {
+	const uid, yuan = 9754, common.QuotaPerYuan
+	for _, tc := range []struct {
+		name   string
+		async  bool
+		points int
+		credit int
+	}{
+		{"sync_wallet", false, 0, 2 * yuan},
+		{"async_wallet", true, 0, 2 * yuan},
+		{"sync_hybrid", false, 2 * yuan, yuan},
+		{"async_hybrid", true, 2 * yuan, yuan},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			seedUser(t, uid, -4*yuan)
+			require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", uid).
+				Updates(map[string]interface{}{"credit_limit": 5 * yuan, "credit_used": 3 * yuan, "points_balance": tc.points}).Error)
+			_, err := model.InitFundBaseline(1)
+			require.NoError(t, err)
+
+			const amount = 3 * yuan
+			var funding FundingSource = &WalletFunding{userId: uid}
+			if tc.points > 0 {
+				funding = &HybridFunding{userId: uid}
+			}
+			if tc.async {
+				task := makeVideoTask(t, uid, uid, 0, nil)
+				task.PrivateData.BillingSource = funding.Source()
+				require.True(t, recalculateTaskQuota(context.Background(), task, amount, taskSettledUsage{}, "测试授信结转上限"))
+				require.Equal(t, tc.credit, task.PrivateData.CreditConsumed)
+			} else {
+				info := &relaycommon.RelayInfo{UserId: uid, IsPlayground: true, BillingSource: funding.Source(), ChannelMeta: &relaycommon.ChannelMeta{}}
+				info.TaskRelayInfo = &relaycommon.TaskRelayInfo{}
+				info.PriceData.Quota = amount
+				session := &BillingSession{relayInfo: info, funding: funding}
+				require.NoError(t, session.Settle(amount))
+				require.Equal(t, tc.credit, info.CreditConsumed)
+				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+				ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+				LogTaskConsumption(ctx, info)
+			}
+
+			quota, used := userQuotaAndCreditUsed(t, uid)
+			require.Equal(t, -4*yuan-(amount-tc.points-tc.credit), quota)
+			require.EqualValues(t, 3*yuan+tc.credit, used)
+			var log model.Log
+			require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", uid, model.LogTypeConsume).Take(&log).Error)
+			require.Equal(t, amount, log.Quota)
+			require.Equal(t, tc.points, log.PointsConsumed)
+			require.Equal(t, tc.credit, log.CreditConsumed)
+			report, err := model.CheckFundConsistency()
+			require.NoError(t, err)
+			require.True(t, report.AllOK, "%+v", report.Items)
+		})
+	}
+}
+
 // 异步轮询期的差额补扣必须也结转透支。
 //
 // 同步路径由 BillingSession.syncCreditConsumed 做，这条差额结算是另一条入口。

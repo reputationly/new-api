@@ -697,8 +697,8 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 
 // syncCreditConsumed 结算收尾：把本次消费造成的透支结转为信用欠款。
 //
-// 扣费侧照常扣 User.Quota、允许短暂透支为负；这里把负的那部分挪进 CreditUsed 并让
-// quota 归零，欠款从此有独立科目（应收账款），不与预付余额混在一个数字里。
+// 扣费侧照常扣 User.Quota、允许透支为负；这里只在剩余授信内把负余额挪进
+// CreditUsed，记入独立的应收账款科目。
 // 仅在 Settle 的 settled 闸门内执行一次，与 syncPointsConsumed 同构。
 //
 // 失败只记日志：服务已交付、钱已扣，不该因记账失败而报错给用户。漏结转的后果是
@@ -714,12 +714,15 @@ func (s *BillingSession) syncCreditConsumed(actualQuota int) {
 	//
 	// 用白名单（只有真正扣 quota 的来源才结转）而不是黑名单列出例外：再加资金来源时
 	// 漏改这里的默认结果是「不结转」，比「误结转别人的透支」安全得多。
+	walletQuota := actualQuota
 	switch s.funding.Source() {
-	case BillingSourceWallet, BillingSourceHybrid:
+	case BillingSourceWallet:
+	case BillingSourceHybrid:
+		walletQuota -= s.relayInfo.PointsConsumed
 	default:
 		return
 	}
-	settled, err := model.SettleOverdraftToCredit(s.relayInfo.UserId, int64(actualQuota))
+	settled, err := model.SettleOverdraftToCredit(s.relayInfo.UserId, int64(walletQuota))
 	if err != nil {
 		common.SysLog(fmt.Sprintf("failed to settle overdraft to credit (userId=%d): %s",
 			s.relayInfo.UserId, err.Error()))

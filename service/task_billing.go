@@ -633,8 +633,9 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	// 时漏改的默认结果是「不结转」，比「误结转别人的透支」安全得多。
 	//
 	// 退款方向（quotaDelta < 0）由 taskRefundWallet 走冲销路径，不在此处。
+	pointsDelta := task.PrivateData.PointsConsumed - pointsBefore
 	if quotaDelta > 0 && taskTouchesWallet(task) {
-		if settled, serr := model.SettleOverdraftToCredit(task.UserId, int64(quotaDelta)); serr != nil {
+		if settled, serr := model.SettleOverdraftToCredit(task.UserId, int64(quotaDelta-pointsDelta)); serr != nil {
 			common.SysLog(fmt.Sprintf("failed to settle overdraft for task %s: %s", task.TaskID, serr.Error()))
 		} else if settled > 0 {
 			task.PrivateData.CreditConsumed += int(settled)
@@ -656,7 +657,6 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	// 封顶原路退、补扣走积分优先），这里要的是调整**之后**的实付额。
 	var logPoints int
 	var logCredit int
-	pointsDelta := task.PrivateData.PointsConsumed - pointsBefore
 	creditDelta := task.PrivateData.CreditConsumed - creditBefore
 	creditReturnedToWallet := quotaDelta < 0 && -creditDelta < min(creditBefore, -quotaDelta+pointsDelta)
 	if deferred {
