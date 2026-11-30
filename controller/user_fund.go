@@ -134,7 +134,7 @@ func handleFundOperation(c *gin.Context, user *model.User, req ManageRequest) {
 
 	case FundOpCreditGrant:
 		// 授信上限是绝对值设定而非增量：运营填的是「这个客户的额度是多少」。
-		// 不得低于已用未结，否则客户立刻处于超限停服状态，且应收口径会错乱。
+		// 已用未结和在途透支由模型层加锁校验。
 		if req.Value < 0 {
 			common.ApiErrorMsg(c, "授信上限不能为负")
 			return
@@ -144,11 +144,6 @@ func handleFundOperation(c *gin.Context, user *model.User, req ManageRequest) {
 			return
 		}
 		newLimit := int64(req.Value)
-		if newLimit < user.CreditUsed {
-			common.ApiErrorMsg(c, fmt.Sprintf("授信上限不得低于已用未结 %s",
-				logger.LogQuotaShort(int(user.CreditUsed))))
-			return
-		}
 		oldLimit := user.CreditLimit
 		if err := model.SetUserCreditLimit(user.Id, newLimit); err != nil {
 			common.ApiError(c, err)

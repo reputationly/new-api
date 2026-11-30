@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -53,6 +54,38 @@ func TestSetUserCreditLimit_RejectsBelowUsed(t *testing.T) {
 
 	// 恰好等于已用未结是允许的：额度用尽但不违反不变量
 	require.NoError(t, SetUserCreditLimit(602, 80000))
+}
+
+func TestSetUserCreditLimit_AccountsForPendingOverdraft(t *testing.T) {
+	truncateTables(t)
+	const id, used, pending = 641, 3000, 2000
+	seedCreditUser(t, id, 10000, used, 0)
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", id).Update("quota", -pending).Error)
+
+	check := func(wantLimit, wantUsed int64, wantQuota int) {
+		t.Helper()
+		var user User
+		require.NoError(t, DB.First(&user, id).Error)
+		require.Equal(t, wantLimit, user.CreditLimit)
+		require.Equal(t, wantUsed, user.CreditUsed)
+		require.Equal(t, wantQuota, user.Quota)
+	}
+	for _, limit := range []int64{4999, 0} {
+		err := SetUserCreditLimit(id, limit)
+		require.ErrorIs(t, err, ErrCreditLimitBelowUsed)
+		require.ErrorContains(t, err, "已用未结 "+logger.FormatQuota(used))
+		require.ErrorContains(t, err, "在途透支 "+logger.FormatQuota(pending))
+		check(10000, used, -pending)
+	}
+	require.NoError(t, SetUserCreditLimit(id, used+pending))
+	check(used+pending, used, -pending)
+	settled, err := SettleOverdraftToCredit(id, pending)
+	require.NoError(t, err)
+	require.EqualValues(t, pending, settled)
+	require.ErrorIs(t, SetUserCreditLimit(id, 0), ErrCreditLimitBelowUsed)
+	require.NoError(t, SettleUserCredit(id, used+pending))
+	require.NoError(t, SetUserCreditLimit(id, 0))
+	check(0, 0, 0)
 }
 
 func TestSettleUserCredit(t *testing.T) {

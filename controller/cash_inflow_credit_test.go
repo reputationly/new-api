@@ -102,6 +102,26 @@ func TestHandleFundOperation_PrepayAppliesCreditAndRoundsCashSplit(t *testing.T)
 	require.Contains(t, log.Content, "抵扣授信欠款")
 }
 
+func TestHandleFundOperation_CreditGrantRejectsInFlightOverdraft(t *testing.T) {
+	db := setupCreditControllerDB(t)
+	const uid = 7
+	const yuan = common.QuotaPerYuan
+	seedManagedUser(t, uid, 0)
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", uid).
+		Updates(map[string]interface{}{"quota": -2 * yuan, "credit_limit": 8 * yuan, "credit_used": 3 * yuan}).Error)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	handleFundOperation(c, &model.User{Id: uid}, ManageRequest{
+		Action: "fund_op", Op: FundOpCreditGrant, Value: 4 * yuan, Ref: "AGREEMENT-1",
+	})
+	require.Contains(t, w.Body.String(), `"success":false`)
+	require.Contains(t, w.Body.String(), "已用未结")
+	require.Contains(t, w.Body.String(), "在途透支")
+	var entries int64
+	require.NoError(t, db.Model(&model.FundEntry{}).Count(&entries).Error)
+	require.Zero(t, entries)
+}
+
 func TestEpayNotify_CreditRepaymentIsIdempotent(t *testing.T) {
 	db := setupCreditControllerDB(t)
 	require.NoError(t, db.AutoMigrate(&model.TopUp{}))
