@@ -220,6 +220,42 @@ func settleOverdraftToCreditTx(user *gorm.DB, amount int64) *gorm.DB {
 	})
 }
 
+// ChargeLegacyWallet records only the overdraft created by this charge.
+func ChargeLegacyWallet(id, amount int) (int, error) {
+	if !hasCreditLine(id) {
+		return 0, DecreaseUserQuota(id, amount, false)
+	}
+	var credit int
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		user, err := creditUserForUpdate(tx, id)
+		if err != nil {
+			return err
+		}
+		var row User
+		if err := user.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("quota", "credit_limit").Take(&row).Error; err != nil {
+			return err
+		}
+		if row.CreditLimit > 0 {
+			credit = amount - min(amount, max(0, row.Quota))
+		}
+		if err := user.Update("quota", gorm.Expr("quota - ?", amount)).Error; err != nil {
+			return err
+		}
+		if credit > 0 {
+			return settleOverdraftToCreditTx(user, int64(credit)).Error
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if err := invalidateUserCache(id); err != nil {
+		common.SysLog(fmt.Sprintf("legacy wallet charged but cache invalidation failed: user=%d err=%s", id, err))
+	}
+	return credit, nil
+}
+
 func creditUserForUpdate(tx *gorm.DB, id int) (*gorm.DB, error) {
 	user := tx.Model(&User{}).Where("id = ?", id).Session(&gorm.Session{})
 	// SQLite 不支持 FOR UPDATE，先用空操作 UPDATE 取得写锁，避免读后升级锁失败。

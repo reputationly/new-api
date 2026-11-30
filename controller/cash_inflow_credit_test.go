@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -51,7 +52,7 @@ func setupCreditControllerDB(t *testing.T) *gorm.DB {
 	common.UsingPostgreSQL, common.UsingMySQL, common.UsingSQLite = isPostgres, !isPostgres, false
 	common.RedisEnabled = false
 
-	tables := []interface{}{&model.User{}, &model.PointsLot{}, &model.FundEntry{}, &model.Log{}, &model.TopUp{}}
+	tables := []interface{}{&model.User{}, &model.PointsLot{}, &model.FundEntry{}, &model.Log{}, &model.TopUp{}, &model.Midjourney{}}
 	require.NoError(t, db.AutoMigrate(tables...))
 	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(tables...)) })
 	return db
@@ -120,6 +121,31 @@ func TestHandleFundOperation_CreditGrantRejectsInFlightOverdraft(t *testing.T) {
 	var entries int64
 	require.NoError(t, db.Model(&model.FundEntry{}).Count(&entries).Error)
 	require.Zero(t, entries)
+}
+
+func TestRefundMidjourneyQuota_SplitsCreditAndCash(t *testing.T) {
+	db := setupCreditControllerDB(t)
+	require.NoError(t, db.AutoMigrate(&model.Midjourney{}))
+	const uid = 7
+	const yuan = common.QuotaPerYuan
+	seedManagedUser(t, uid, 0)
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", uid).
+		Updates(map[string]interface{}{"credit_limit": 5 * yuan, "credit_used": yuan}).Error)
+	task := &model.Midjourney{
+		UserId: uid, MjId: "mj-1", Quota: 4 * yuan, CreditConsumed: 3 * yuan,
+	}
+	require.NoError(t, task.Insert())
+	var persisted model.Midjourney
+	require.NoError(t, db.First(&persisted, task.Id).Error)
+	refundMidjourneyQuota(context.Background(), &persisted)
+	var user model.User
+	require.NoError(t, db.First(&user, uid).Error)
+	require.Equal(t, 3*yuan, user.Quota)
+	require.Zero(t, user.CreditUsed)
+	var log model.Log
+	require.NoError(t, db.Where("user_id = ? AND type = ?", uid, model.LogTypeRefund).Take(&log).Error)
+	require.Equal(t, 4*yuan, log.Quota)
+	require.Equal(t, yuan, log.CreditConsumed)
 }
 
 func TestEpayNotify_CreditRepaymentIsIdempotent(t *testing.T) {

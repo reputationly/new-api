@@ -275,22 +275,27 @@ func taskAdjustFunding(task *model.Task, delta int) error {
 //
 // 以持久化的 CreditConsumed 封顶，全额退款自然还原为精确拆分。
 func taskRefundWallet(task *model.Task, refund int) error {
+	reduced, err := RefundWalletQuotaWithCredit(task.UserId, refund, task.PrivateData.CreditConsumed)
+	task.PrivateData.CreditConsumed -= reduced
+	return err
+}
+
+func RefundWalletQuotaWithCredit(userID, refund, creditConsumed int) (int, error) {
 	if refund <= 0 {
-		return nil
+		return 0, nil
 	}
-	creditRefund := min(refund, task.PrivateData.CreditConsumed)
+	creditRefund := min(refund, max(0, creditConsumed))
 	if creditRefund > 0 {
-		reduced, err := model.ReduceUserCreditUsed(task.UserId, int64(creditRefund))
+		reduced, err := model.ReduceUserCreditUsed(userID, int64(creditRefund))
 		if err != nil {
-			return err
+			return 0, err
 		}
 		creditRefund = int(reduced)
-		task.PrivateData.CreditConsumed -= creditRefund
 	}
 	if cash := refund - creditRefund; cash > 0 {
-		return model.IncreaseUserQuota(task.UserId, cash, false)
+		return creditRefund, model.IncreaseUserQuota(userID, cash, false)
 	}
-	return nil
+	return creditRefund, nil
 }
 
 // taskAdjustHybridFunding 混扣任务的轮询期资金调整，语义与同步路径 HybridFunding 对齐：

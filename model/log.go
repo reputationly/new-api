@@ -244,6 +244,8 @@ type RecordConsumeLogParams struct {
 	IsStream         bool                   `json:"is_stream"`
 	Group            string                 `json:"group"`
 	Other            map[string]interface{} `json:"other"`
+
+	RequiredForReconciliation bool `json:"-"`
 }
 
 // appendUpstreamCost 把本次请求的上游成本写进日志 other。
@@ -281,7 +283,7 @@ func appendUpstreamCost(other map[string]interface{}, quota int, channelId int, 
 }
 
 func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams) {
-	if !common.LogConsumeEnabled {
+	if !common.LogConsumeEnabled && !params.RequiredForReconciliation {
 		return
 	}
 	logger.LogInfo(c, fmt.Sprintf("record consume log: userId=%d, params=%s", userId, common.GetJsonString(params)))

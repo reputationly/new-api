@@ -2,12 +2,91 @@ package service
 
 import (
 	"context"
+	"errors"
+	"net/http/httptest"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/types"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestPostConsumeQuota_LegacyWalletCredit(t *testing.T) {
+	for _, tc := range []struct {
+		name                                 string
+		start, limit, amount, wallet, credit int
+	}{
+		{"split", 700, 5000, 1000, 0, 300},
+		{"only_new_overdraft", -200, 5000, 1000, -200, 1000},
+		{"no_credit_line", 700, 0, 1000, -300, 0},
+		{"refund", -200, 5000, -100, -100, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			const uid = 9750
+			seedUser(t, uid, tc.start)
+			require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", uid).
+				Update("credit_limit", tc.limit).Error)
+			info := &relaycommon.RelayInfo{UserId: uid, IsPlayground: true}
+			funded, err := PostConsumeQuota(info, tc.amount, 0, false)
+			require.NoError(t, err)
+			require.True(t, funded)
+			var user model.User
+			require.NoError(t, model.DB.First(&user, uid).Error)
+			require.Equal(t, tc.wallet, user.Quota)
+			require.EqualValues(t, tc.credit, user.CreditUsed)
+			require.Equal(t, tc.credit, info.CreditConsumed)
+		})
+	}
+}
+
+func TestPostConsumeQuota_RejectsMissingSubscription(t *testing.T) {
+	info := &relaycommon.RelayInfo{BillingSource: BillingSourceSubscription}
+	funded, err := PostConsumeQuota(info, 1000, 0, false)
+	require.ErrorContains(t, err, "subscription id is missing")
+	require.False(t, funded)
+	require.Zero(t, info.CreditConsumed)
+}
+
+func TestChargeViolationFee_LegacyWalletCreditReconciles(t *testing.T) {
+	truncate(t)
+	const uid = 9751
+	const yuan = common.QuotaPerYuan
+	seedUser(t, uid, 7*yuan)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", uid).
+		Update("credit_limit", 5*yuan).Error)
+	_, err := model.InitFundBaseline(1)
+	require.NoError(t, err)
+	settings := model_setting.GetGrokSettings()
+	original := *settings
+	t.Cleanup(func() { *settings = original })
+	settings.ViolationDeductionEnabled = true
+	settings.ViolationDeductionAmount = 10
+	wasEnabled := common.LogConsumeEnabled
+	common.LogConsumeEnabled = false
+	t.Cleanup(func() { common.LogConsumeEnabled = wasEnabled })
+
+	info := &relaycommon.RelayInfo{
+		UserId: uid, IsPlayground: true, CreditConsumed: 123,
+		ChannelMeta: &relaycommon.ChannelMeta{},
+	}
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	apiErr := types.NewError(errors.New("usage policy"), types.ErrorCodeViolationFeeGrokCSAM)
+	require.True(t, ChargeViolationFeeIfNeeded(ctx, info, apiErr))
+	var log model.Log
+	require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", uid, model.LogTypeConsume).Take(&log).Error)
+	require.Equal(t, 10*yuan, log.Quota)
+	require.Equal(t, 3*yuan, log.CreditConsumed)
+	report, err := model.CheckFundConsistency()
+	require.NoError(t, err)
+	require.True(t, report.AllOK, "%+v", report.Items)
+}
 
 // 异步轮询期的差额补扣必须也结转透支。
 //
