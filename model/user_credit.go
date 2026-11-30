@@ -204,25 +204,34 @@ func SettleOverdraftToCredit(id int, maxAmount int64) (settled int64, err error)
 // 这个是服务没交付所以欠款本就不该存在，只减 CreditUsed、不动 CreditSettled、不计营收。
 // 混用会让「累计已回款」虚高，对账时看到一笔并不存在的回款。
 //
-// 条件更新保证不减成负数：并发下若欠款已被回款核销掉，这里就什么都不做——
-// 宁可少冲一笔（客户仍欠着、可人工核）也不要把应收做成负数。
-func ReduceUserCreditUsed(id int, amount int64) error {
+// 返回实际冲销额；并发回款改变欠款时，重新按最新余额计算。
+func ReduceUserCreditUsed(id int, amount int64) (int64, error) {
 	if amount <= 0 {
-		return nil
+		return 0, nil
 	}
-	result := DB.Model(&User{}).
-		Where("id = ? AND credit_used >= ?", id, amount).
-		Update("credit_used", gorm.Expr("credit_used - ?", amount))
-	if result.Error != nil {
-		return result.Error
+	for attempt := 0; attempt < 3; attempt++ {
+		var row struct{ CreditUsed int64 }
+		if err := DB.Model(&User{}).Where("id = ?", id).Select("credit_used").Scan(&row).Error; err != nil {
+			return 0, err
+		}
+		reduced := min(amount, row.CreditUsed)
+		if reduced <= 0 {
+			return 0, nil
+		}
+		result := DB.Model(&User{}).
+			Where("id = ? AND credit_used = ?", id, row.CreditUsed).
+			Update("credit_used", gorm.Expr("credit_used - ?", reduced))
+		if result.Error != nil {
+			return 0, result.Error
+		}
+		if result.RowsAffected == 1 {
+			if err := invalidateUserCache(id); err != nil {
+				common.SysLog(fmt.Sprintf("credit reduced but cache invalidation failed: user=%d amount=%d err=%s", id, reduced, err))
+			}
+			return reduced, nil
+		}
 	}
-	if result.RowsAffected == 0 {
-		// 欠款已不足以冲销（被回款核销或并发冲销过），不视为错误：
-		// 退款主流程不该因此中断，差额由每日自洽校验暴露。
-		common.SysLog(fmt.Sprintf("credit reduce skipped: user=%d amount=%d (insufficient credit_used)", id, amount))
-		return nil
-	}
-	return invalidateUserCache(id)
+	return 0, errors.New("授信欠款已被并发修改，冲销失败")
 }
 
 // TryDecreaseUserQuotaWithinCredit 条件扣减：允许透支，但透支后的负余额不得超过

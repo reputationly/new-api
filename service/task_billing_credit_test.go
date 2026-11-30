@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/stretchr/testify/require"
 )
@@ -99,4 +100,89 @@ func TestTaskAdjustFunding_WalletRefundSplitsCreditAndCash(t *testing.T) {
 		Where("id = ?", uid).First(&u).Error)
 	require.Equal(t, int64(0), u.CreditUsed, "先冲欠款")
 	require.Equal(t, 700, u.Quota, "其余才退现金")
+}
+
+func TestTaskRefund_AfterCreditSettlement(t *testing.T) {
+	const uid = 9704
+	const yuan = common.QuotaPerYuan
+	const credit = 3 * yuan
+	for _, tc := range []struct {
+		name                     string
+		settled, points, actual  int
+		cashRefund, creditRefund int
+		deferred                 bool
+	}{
+		{name: "fully settled", settled: 3, cashRefund: 3},
+		{name: "partly settled", settled: 2, cashRefund: 2, creditRefund: 1},
+		{name: "unsettled", creditRefund: 3},
+		{name: "hybrid", settled: 2, points: 1, cashRefund: 2, creditRefund: 1},
+		{name: "downward recalculation", settled: 2, actual: 1, cashRefund: 1, creditRefund: 1},
+		{name: "deferred failure", settled: 2, cashRefund: 2, creditRefund: 1, deferred: true},
+		{name: "deferred downward recalculation", settled: 2, actual: 1, cashRefund: 1, creditRefund: 1, deferred: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			seedUser(t, uid, 0)
+			seedChannel(t, uid)
+			require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", uid).
+				Updates(map[string]interface{}{"credit_limit": 5 * yuan, "credit_used": credit}).Error)
+
+			points := tc.points * yuan
+			quota := credit + points
+			task := makeVideoTask(t, uid, uid, quota, nil)
+			task.PrivateData.CreditConsumed = credit
+			task.PrivateData.PointsConsumed = points
+			task.PrivateData.BillingContext.DeferredUsage = tc.deferred
+			if points > 0 {
+				task.PrivateData.BillingSource = BillingSourceHybrid
+			}
+			require.NoError(t, task.Update())
+			if !tc.deferred {
+				model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
+					UserId: uid, LogType: model.LogTypeConsume, Quota: quota,
+					PointsConsumed: points, CreditConsumed: credit,
+				})
+				model.UpdateUserUsedQuotaAndRequestCount(uid, quota)
+				model.UpdateChannelUsedQuota(uid, quota)
+			}
+			if tc.settled > 0 {
+				require.NoError(t, model.SettleUserCredit(uid, int64(tc.settled)*yuan))
+			}
+
+			actual := tc.actual * yuan
+			if actual == 0 {
+				RefundTaskQuota(context.Background(), task, "上游返回失败")
+			} else {
+				usage := taskSettledUsage{CompletionTokens: 123}
+				require.True(t, recalculateTaskQuota(context.Background(), task, actual, usage, "实际用量结算"))
+			}
+
+			var user model.User
+			require.NoError(t, model.DB.First(&user, uid).Error)
+			require.Equal(t, tc.cashRefund*yuan, user.Quota)
+			require.Zero(t, user.CreditUsed)
+			require.Equal(t, int64(tc.settled)*yuan, user.CreditSettled)
+			require.Equal(t, points, user.PointsBalance)
+			require.Equal(t, actual, user.UsedQuota)
+			require.Equal(t, credit-tc.creditRefund*yuan, task.PrivateData.CreditConsumed)
+			log := getLastLog(t)
+			require.NotNil(t, log)
+			require.Equal(t, model.LogTypeRefund, log.Type)
+			require.Equal(t, quota-actual, log.Quota)
+			require.Equal(t, points, log.PointsConsumed)
+			require.Equal(t, tc.creditRefund*yuan, log.CreditConsumed)
+			if tc.deferred && actual > 0 {
+				var precharge model.Log
+				require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).First(&precharge).Error)
+				require.Equal(t, 123, precharge.CompletionTokens)
+				require.Zero(t, log.CompletionTokens)
+			}
+
+			summary, err := model.GetFundSummary(0, common.GetTimestamp())
+			require.NoError(t, err)
+			require.Equal(t, int64(actual), summary.Consume.TotalQuota)
+			require.Equal(t, int64(tc.cashRefund)*-yuan, summary.Consume.CashConsumed)
+			require.Equal(t, user.CreditUsed, summary.Consume.CreditConsumed-user.CreditSettled)
+		})
+	}
 }

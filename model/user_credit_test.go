@@ -220,7 +220,9 @@ func TestReduceUserCreditUsed(t *testing.T) {
 	truncateTables(t)
 	seedCreditUser(t, 626, 100000, 3000, 0)
 
-	require.NoError(t, ReduceUserCreditUsed(626, 1200))
+	reduced, err := ReduceUserCreditUsed(626, 1200)
+	require.NoError(t, err)
+	require.Equal(t, int64(1200), reduced)
 
 	limit, used, settled, err := GetUserCreditState(626)
 	require.NoError(t, err)
@@ -230,16 +232,48 @@ func TestReduceUserCreditUsed(t *testing.T) {
 	require.Equal(t, int64(100000), limit)
 }
 
-// 欠款不足以冲销时静默跳过，不把应收做成负数，也不中断退款主流程。
-func TestReduceUserCreditUsed_InsufficientIsNoOp(t *testing.T) {
+func TestReduceUserCreditUsed_CapsAtOutstandingDebt(t *testing.T) {
 	truncateTables(t)
 	seedCreditUser(t, 627, 100000, 500, 0)
 
-	require.NoError(t, ReduceUserCreditUsed(627, 2000), "退款主流程不该因此中断")
+	reduced, err := ReduceUserCreditUsed(627, 2000)
+	require.NoError(t, err, "退款主流程不该因此中断")
+	require.Equal(t, int64(500), reduced)
 
 	_, used, _, err := GetUserCreditState(627)
 	require.NoError(t, err)
-	require.Equal(t, int64(500), used, "宁可少冲一笔也不要把应收做成负数")
+	require.Zero(t, used, "多退的部分不会把应收做成负数")
+
+	reduced, err = ReduceUserCreditUsed(627, 2000)
+	require.NoError(t, err)
+	require.Zero(t, reduced)
+}
+
+func TestReduceUserCreditUsed_ConcurrentRefunds(t *testing.T) {
+	truncateTables(t)
+	seedCreditUser(t, 628, 100000, 500, 0)
+
+	type result struct {
+		amount int64
+		err    error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for range 2 {
+		go func() {
+			<-start
+			amount, err := ReduceUserCreditUsed(628, 400)
+			results <- result{amount, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	require.NoError(t, first.err)
+	require.NoError(t, second.err)
+	require.ElementsMatch(t, []int64{400, 100}, []int64{first.amount, second.amount})
+	_, used, _, err := GetUserCreditState(628)
+	require.NoError(t, err)
+	require.Zero(t, used)
 }
 
 // 授信感知的条件扣减：允许透支，但透支后的负余额不得超过可用授信。

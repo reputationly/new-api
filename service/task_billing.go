@@ -280,9 +280,11 @@ func taskRefundWallet(task *model.Task, refund int) error {
 	}
 	creditRefund := min(refund, task.PrivateData.CreditConsumed)
 	if creditRefund > 0 {
-		if err := model.ReduceUserCreditUsed(task.UserId, int64(creditRefund)); err != nil {
+		reduced, err := model.ReduceUserCreditUsed(task.UserId, int64(creditRefund))
+		if err != nil {
 			return err
 		}
+		creditRefund = int(reduced)
 		task.PrivateData.CreditConsumed -= creditRefund
 	}
 	if cash := refund - creditRefund; cash > 0 {
@@ -469,33 +471,31 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) {
 	// 不记的话退款日志的 points_consumed 恒为 0，资金对账在积分侧减不掉这笔退还，
 	// 每次混扣任务失败都会报一次假的「赠送积分账不平」。
 	pointsRefunded := task.PrivateData.PointsConsumed
-	// 同理取调整前的授信实付：taskRefundWalletAndCredit 会把它减掉。
-	// 不记的话对账在信用侧减不掉这笔冲销，credit 那本账会长期不平。
-	creditRefunded := task.PrivateData.CreditConsumed
+	creditBefore := task.PrivateData.CreditConsumed
 
 	// 1. 退还资金来源（钱包或订阅）
 	if err := taskAdjustFunding(task, -quota); err != nil {
 		logger.LogWarn(ctx, fmt.Sprintf("退还资金来源失败 task %s: %s", task.TaskID, err.Error()))
 		return
 	}
+	creditRefunded := creditBefore - task.PrivateData.CreditConsumed
 
 	// 2. 退还令牌额度
 	taskAdjustTokenQuota(ctx, task, -quota)
 
-	// 3. 「上游返回用量计费」的任务提交时没记过账，全额退款后净消费为 0——
-	//    既不用回冲统计，也不该写日志。写了就是一条没有对应消费行的孤儿退款，
-	//    比这次要消除的「两行」还难懂。任务本身的失败状态在 tasks 表里有记录。
 	if isDeferredTaskUsageBilling(task) {
-		logger.LogInfo(ctx, fmt.Sprintf("任务 %s 失败退款 %s（延迟记账，未产生消费记录）：%s",
-			task.TaskID, logger.LogQuota(quota), reason))
-		return
+		if creditRefunded >= min(creditBefore, quota-pointsRefunded) {
+			logger.LogInfo(ctx, fmt.Sprintf("任务 %s 失败退款 %s（延迟记账，未产生消费记录）：%s",
+				task.TaskID, logger.LogQuota(quota), reason))
+			return
+		}
+		// 已收回的授信退到了钱包，净消费为零也不能省略这次账户变动。
+		recordTaskPrecharge(task, quota, pointsRefunded, creditBefore, taskSettledUsage{})
+	} else {
+		// 失败全额退款只回冲已用额度；请求次数不回冲。
+		model.UpdateUserUsedQuotaOnly(task.UserId, -quota)
+		model.UpdateChannelUsedQuota(task.ChannelId, -quota)
 	}
-
-	// 4. 回冲已用额度统计。提交时 LogTaskConsumption 按预扣额记过一次，任务失败全额
-	//    退款后这笔消费实际为 0，不冲的话用户看到的「已用额度」会把失败的单也算进去。
-	//    次数不回冲——请求确实发生过。
-	model.UpdateUserUsedQuotaOnly(task.UserId, -quota)
-	model.UpdateChannelUsedQuota(task.ChannelId, -quota)
 
 	// 5. 记录日志
 	other := taskBillingOther(task)
@@ -517,6 +517,29 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) {
 		CreditConsumed: creditRefunded,
 		Ip:             task.PrivateData.ClientIp,
 		UserAgent:      task.PrivateData.ClientUserAgent,
+	})
+}
+
+func recordTaskPrecharge(task *model.Task, quota, points, credit int, usage taskSettledUsage) {
+	other := taskBillingOther(task)
+	other["task_id"] = task.TaskID
+	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
+		UserId:           task.UserId,
+		LogType:          model.LogTypeConsume,
+		Content:          "预扣费用",
+		ChannelId:        task.ChannelId,
+		ModelName:        taskModelName(task),
+		Quota:            quota,
+		TokenId:          task.PrivateData.TokenId,
+		TokenName:        task.PrivateData.TokenName,
+		Group:            task.Group,
+		Other:            other,
+		PromptTokens:     usage.PromptTokens,
+		CompletionTokens: usage.CompletionTokens,
+		PointsConsumed:   points,
+		CreditConsumed:   credit,
+		Ip:               task.PrivateData.ClientIp,
+		UserAgent:        task.PrivateData.ClientUserAgent,
 	})
 }
 
@@ -597,7 +620,7 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	// 镜像，上一轮只改了同步侧、漏了这里。用白名单而不是继续列黑名单：再加资金来源
 	// 时漏改的默认结果是「不结转」，比「误结转别人的透支」安全得多。
 	//
-	// 退款方向（quotaDelta < 0）由 taskRefundWalletAndCredit 走冲销路径，不在此处。
+	// 退款方向（quotaDelta < 0）由 taskRefundWallet 走冲销路径，不在此处。
 	if quotaDelta > 0 && taskTouchesWallet(task) {
 		if settled, serr := model.SettleOverdraftToCredit(task.UserId, int64(quotaDelta)); serr != nil {
 			common.SysLog(fmt.Sprintf("failed to settle overdraft for task %s: %s", task.TaskID, serr.Error()))
@@ -621,33 +644,34 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	// 封顶原路退、补扣走积分优先），这里要的是调整**之后**的实付额。
 	var logPoints int
 	var logCredit int
+	pointsDelta := task.PrivateData.PointsConsumed - pointsBefore
+	creditDelta := task.PrivateData.CreditConsumed - creditBefore
+	creditReturnedToWallet := quotaDelta < 0 && -creditDelta < min(creditBefore, -quotaDelta+pointsDelta)
 	if deferred {
-		// 「上游返回用量计费」：提交时既没记 used_quota 也没记次数，这里一次记终值。
-		// 使用日志里这一单因此只有一条、金额就是实收，与供应商账单同形。
 		model.UpdateUserUsedQuotaAndRequestCount(task.UserId, actualQuota)
 		model.UpdateChannelUsedQuota(task.ChannelId, actualQuota)
+		if creditReturnedToWallet {
+			// 净消费行无法同时表达留在授信的消费和退入钱包的现金。
+			recordTaskPrecharge(task, preConsumedQuota, pointsBefore, creditBefore, usage)
+			usage = taskSettledUsage{}
+		}
+	} else {
+		// 非延迟记账在提交时已计过次数，只调整已用额度。
+		model.UpdateUserUsedQuotaOnly(task.UserId, quotaDelta)
+		model.UpdateChannelUsedQuota(task.ChannelId, quotaDelta)
+	}
+	if deferred && !creditReturnedToWallet {
 		logType = model.LogTypeConsume
 		logQuota = actualQuota
 		logPoints = task.PrivateData.PointsConsumed
 		logCredit = task.PrivateData.CreditConsumed
 	} else {
-		// 差额结算只调整**额度**，不碰请求次数——那一次请求在提交时（LogTaskConsumption）
-		// 已经计过数了。用 UpdateUserUsedQuotaAndRequestCount 会把同一次请求计成两次。
-		//
-		// 回冲同样必须做：提交时按**预扣额**记的 used_quota，实收更低不冲的话，
-		// 用户/渠道的「已用额度」永远停在预扣值上。余额本身由 taskAdjustFunding 调过了，
-		// 这里修的是统计口径。
-		model.UpdateUserUsedQuotaOnly(task.UserId, quotaDelta)
-		model.UpdateChannelUsedQuota(task.ChannelId, quotaDelta)
-
 		// 本次差额里的积分部分，取资金调整前后的实付差。恒取正值：消费日志记
 		// 「这次又扣了多少积分」，退款日志记「这次退回多少积分」，由对账侧按
 		// 日志类型决定正负（getFundConsumeStats 把退款整条取负）。
 		//
 		// 不记的话混扣任务的部分退款会让积分被多算、现金被少算
 		// （CashConsumed = TotalQuota - PointsConsumed），两侧同时报假不平。
-		pointsDelta := task.PrivateData.PointsConsumed - pointsBefore
-		creditDelta := task.PrivateData.CreditConsumed - creditBefore
 		if quotaDelta > 0 {
 			logType = model.LogTypeConsume
 			logQuota = quotaDelta
