@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestRechargeAlipay_ApplyCashToCredit(t *testing.T) {
@@ -136,4 +137,43 @@ func TestApproveBankTransferOrder_AppliesConfirmedCashToCredit(t *testing.T) {
 	require.Equal(t, FundSourceBankTransfer, entries[1].Source)
 	require.Equal(t, 9001, entries[1].OperatorId)
 	require.Equal(t, "已确认", entries[1].Remark)
+}
+
+// 欠款为负（历史脏数据/手工改库）时不能把负数当成可核销额度：
+// settled 取负数会让 prepay.QuotaDelta = Q - settled 反过来**放大**入账额度，
+// 并写出一条负数金额的授信冲销流水。夹 0 之后，这笔入账全额进钱包。
+func TestApplyCashInflow_NegativeCreditUsedDoesNotInflate(t *testing.T) {
+	truncateTables(t)
+	const uid = 982
+	const yuan = common.QuotaPerYuan
+	seedCreditUser(t, uid, 0, 0, 0)
+	_, err := InitFundBaseline(1)
+	require.NoError(t, err)
+	// 直接写一个负欠款，模拟迁移/手工操作留下的脏数据。
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", uid).
+		UpdateColumn("credit_used", -3*yuan).Error)
+
+	settled, err := func() (int64, error) {
+		var out int64
+		err := DB.Transaction(func(tx *gorm.DB) error {
+			var txErr error
+			out, txErr = ApplyCashInflowTx(tx, FundEntry{
+				UserId: uid, QuotaDelta: 10 * yuan, CashFen: 1000,
+				Source: FundSourceAdminCash, RefType: FundRefAdminOp, RefId: "neg-credit",
+			}, nil)
+			return txErr
+		})
+		return out, err
+	}()
+	require.NoError(t, err)
+	require.Zero(t, settled, "负欠款不参与核销")
+
+	var user User
+	require.NoError(t, DB.First(&user, uid).Error)
+	require.EqualValues(t, 10*yuan, user.Quota, "入账额度不得被放大")
+	require.EqualValues(t, 0, user.CreditSettled)
+
+	var entries []FundEntry
+	require.NoError(t, DB.Where("ref_type = ?", FundRefAdminOp).Find(&entries).Error)
+	require.Len(t, entries, 1, "没有核销就不该有 AR 流水")
 }

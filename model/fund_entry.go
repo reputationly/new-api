@@ -155,11 +155,22 @@ func ApplyCashInflowTx(tx *gorm.DB, entry FundEntry, userUpdates map[string]inte
 	if entry.QuotaDelta <= 0 {
 		return 0, errors.New("无效的充值额度")
 	}
-	var user User
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("credit_used").First(&user, entry.UserId).Error; err != nil {
+	// 行锁：MySQL/PG 靠 FOR UPDATE 排队；SQLite 驱动会**静默丢掉**这个子句，必须先按
+	// 项目约定用空操作 UPDATE 取得库级写锁（见 creditUserForUpdate 的注释）。后台预存入账
+	// 这条路径的事务以本函数开头，没有它就是一个「先读后写」的事务——SQLite 下有锁升级
+	// 冲突，两个回调并发时还可能读到同一份欠款而重复抵扣。
+	lockedUser, err := creditUserForUpdate(tx, entry.UserId)
+	if err != nil {
 		return 0, err
 	}
-	settled := min(entry.QuotaDelta, user.CreditUsed)
+	var user User
+	if err := lockedUser.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("credit_used").Take(&user).Error; err != nil {
+		return 0, err
+	}
+	// 夹 0：欠款为负（历史脏数据/手工改库）时不能当成可核销额度，否则 settled 变负数，
+	// prepay.QuotaDelta = Q - settled 反而**放大**入账额度，AR 流水也会变成负数冲销。
+	settled := min(entry.QuotaDelta, max(user.CreditUsed, 0))
 	settledFen := decimal.NewFromInt(entry.CashFen).Mul(decimal.NewFromInt(settled)).
 		DivRound(decimal.NewFromInt(entry.QuotaDelta), 0).IntPart()
 	prepay := entry
@@ -193,8 +204,19 @@ func ApplyCashInflowTx(tx *gorm.DB, entry FundEntry, userUpdates map[string]inte
 	updates["quota"] = gorm.Expr("quota + ?", prepay.QuotaDelta)
 	updates["credit_used"] = gorm.Expr("credit_used - ?", settled)
 	updates["credit_settled"] = gorm.Expr("credit_settled + ?", settled)
-	if err := tx.Model(&User{}).Where("id = ?", entry.UserId).Updates(updates).Error; err != nil {
-		return 0, err
+	// 核销那一侧带条件，与 SettleUserCredit 同口径：欠款不允许被核销成负数。
+	update := tx.Model(&User{}).Where("id = ?", entry.UserId)
+	if settled > 0 {
+		update = tx.Model(&User{}).Where("id = ? AND credit_used >= ?", entry.UserId, settled)
+	}
+	res := update.Updates(updates)
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	if settled > 0 && res.RowsAffected == 0 {
+		// 锁虽然拿到了，但欠款在同一事务里已被别处核销掉。整笔回滚，让调用方按幂等键重试，
+		// 而不是把流水记成「核销了 X」实际一分没核销。
+		return 0, ErrCreditSettleExceeds
 	}
 	return settled, nil
 }
