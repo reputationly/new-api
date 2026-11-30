@@ -123,6 +123,13 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		return false
 	}
 
+	if relayInfo.Billing != nil {
+		if err := relayInfo.Billing.RefundAndWait(ctx); err != nil {
+			logger.LogError(ctx, fmt.Sprintf("skipping violation fee after failed refund: %s", err.Error()))
+			return false
+		}
+	}
+
 	creditBefore := relayInfo.CreditConsumed
 	_, err := PostConsumeQuota(relayInfo, feeQuota, 0, true)
 	credit := relayInfo.CreditConsumed - creditBefore

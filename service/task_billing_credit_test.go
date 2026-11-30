@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -86,6 +87,59 @@ func TestChargeViolationFee_LegacyWalletCreditReconciles(t *testing.T) {
 	report, err := model.CheckFundConsistency()
 	require.NoError(t, err)
 	require.True(t, report.AllOK, "%+v", report.Items)
+}
+
+func TestChargeViolationFee_RefundsPrechargeBeforeChargingWallet(t *testing.T) {
+	truncate(t)
+	const uid = 9752
+	const yuan = common.QuotaPerYuan
+	seedUser(t, uid, 7*yuan)
+	require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", uid).
+		Update("credit_limit", 5*yuan).Error)
+	settings := model_setting.GetGrokSettings()
+	original := *settings
+	t.Cleanup(func() { *settings = original })
+	settings.ViolationDeductionEnabled = true
+	settings.ViolationDeductionAmount = 3
+
+	info := &relaycommon.RelayInfo{
+		UserId: uid, IsPlayground: true, ForcePreConsume: true,
+		UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
+		ChannelMeta: &relaycommon.ChannelMeta{},
+	}
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+	apiErr := PreConsumeBilling(ctx, 6*yuan, info)
+	require.Nil(t, apiErr)
+	var user model.User
+	require.NoError(t, model.DB.First(&user, uid).Error)
+	require.Equal(t, yuan, user.Quota)
+
+	apiErr = types.NewError(errors.New("usage policy"), types.ErrorCodeViolationFeeGrokCSAM)
+	require.True(t, ChargeViolationFeeIfNeeded(ctx, info, apiErr))
+	require.NoError(t, info.Billing.RefundAndWait(ctx))
+	require.NoError(t, model.DB.First(&user, uid).Error)
+	require.Equal(t, 4*yuan, user.Quota)
+	require.Zero(t, user.CreditUsed)
+	var log model.Log
+	require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", uid, model.LogTypeConsume).Take(&log).Error)
+	require.Equal(t, 3*yuan, log.Quota)
+	require.Zero(t, log.CreditConsumed)
+}
+
+type failingViolationFeeRefund struct{ relaycommon.BillingSettler }
+
+func (failingViolationFeeRefund) RefundAndWait(*gin.Context) error {
+	return errors.New("refund failed")
+}
+
+func TestChargeViolationFee_SkipsChargeWhenRefundFails(t *testing.T) {
+	info := &relaycommon.RelayInfo{Billing: failingViolationFeeRefund{}}
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	apiErr := types.NewError(errors.New("usage policy"), types.ErrorCodeViolationFeeGrokCSAM)
+	require.False(t, ChargeViolationFeeIfNeeded(ctx, info, apiErr))
 }
 
 // 异步轮询期的差额补扣必须也结转透支。
