@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -14,10 +16,49 @@ import (
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
+	"gorm.io/gorm"
 )
 
+func setupCreditControllerDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	// CREDIT_TEST_CONTROLLER_DSN must target a disposable database.
+	dsn := os.Getenv("CREDIT_TEST_CONTROLLER_DSN")
+	if dsn == "" {
+		return setupPointsAdminControllerDB(t)
+	}
+	isPostgres := strings.HasPrefix(dsn, "postgres://") || strings.HasPrefix(dsn, "postgresql://")
+	dialector := mysql.Open(dsn)
+	if isPostgres {
+		dialector = postgres.Open(dsn)
+	}
+	db, err := gorm.Open(dialector, &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+
+	oldDB, oldLog := model.DB, model.LOG_DB
+	oldPG, oldMySQL, oldSQLite := common.UsingPostgreSQL, common.UsingMySQL, common.UsingSQLite
+	oldRedis := common.RedisEnabled
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB = oldDB, oldLog
+		common.UsingPostgreSQL, common.UsingMySQL, common.UsingSQLite = oldPG, oldMySQL, oldSQLite
+		common.RedisEnabled = oldRedis
+	})
+	model.DB, model.LOG_DB = db, db
+	common.UsingPostgreSQL, common.UsingMySQL, common.UsingSQLite = isPostgres, !isPostgres, false
+	common.RedisEnabled = false
+
+	tables := []interface{}{&model.User{}, &model.PointsLot{}, &model.FundEntry{}, &model.Log{}, &model.TopUp{}}
+	require.NoError(t, db.AutoMigrate(tables...))
+	t.Cleanup(func() { require.NoError(t, db.Migrator().DropTable(tables...)) })
+	return db
+}
+
 func TestHandleFundOperation_PrepayAppliesCreditAndRoundsCashSplit(t *testing.T) {
-	db := setupPointsAdminControllerDB(t)
+	db := setupCreditControllerDB(t)
 	const uid, adminID = 7, 9999
 	const yuan = common.QuotaPerYuan
 	seedManagedUser(t, uid, 0)
@@ -62,7 +103,7 @@ func TestHandleFundOperation_PrepayAppliesCreditAndRoundsCashSplit(t *testing.T)
 }
 
 func TestEpayNotify_CreditRepaymentIsIdempotent(t *testing.T) {
-	db := setupPointsAdminControllerDB(t)
+	db := setupCreditControllerDB(t)
 	require.NoError(t, db.AutoMigrate(&model.TopUp{}))
 	const uid = 7
 	const yuan = common.QuotaPerYuan

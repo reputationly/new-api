@@ -16,7 +16,12 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	if err := os.Setenv("SQL_DSN", "local"); err != nil {
+	// CREDIT_TEST_SERVICE_DSN must target a disposable database.
+	dsn := os.Getenv("CREDIT_TEST_SERVICE_DSN")
+	if dsn == "" {
+		dsn = "local"
+	}
+	if err := os.Setenv("SQL_DSN", dsn); err != nil {
 		panic(err)
 	}
 	common.SQLitePath = ":memory:"
@@ -35,7 +40,6 @@ func TestMain(m *testing.M) {
 
 	model.LOG_DB = db
 
-	common.UsingSQLite = true
 	common.RedisEnabled = false
 	common.BatchUpdateEnabled = false
 	common.LogConsumeEnabled = true

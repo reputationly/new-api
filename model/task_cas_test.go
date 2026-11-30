@@ -15,14 +15,22 @@ import (
 )
 
 func TestMain(m *testing.M) {
-	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	// CREDIT_TEST_MODEL_DSN must target a disposable database.
+	var db *gorm.DB
+	var err error
+	external := os.Getenv("CREDIT_TEST_MODEL_DSN") != ""
+	if external {
+		db, err = chooseDB("CREDIT_TEST_MODEL_DSN", false)
+	} else {
+		db, err = gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+		common.UsingSQLite = true
+	}
 	if err != nil {
 		panic("failed to open test db: " + err.Error())
 	}
 	DB = db
 	LOG_DB = db
 
-	common.UsingSQLite = true
 	common.RedisEnabled = false
 	common.BatchUpdateEnabled = false
 	common.LogConsumeEnabled = true
@@ -31,7 +39,11 @@ func TestMain(m *testing.M) {
 	if err != nil {
 		panic("failed to get sql.DB: " + err.Error())
 	}
-	sqlDB.SetMaxOpenConns(1)
+	if external {
+		sqlDB.SetMaxOpenConns(8)
+	} else {
+		sqlDB.SetMaxOpenConns(1)
+	}
 
 	// 生产走 InitDB 时会调它。测试里不调的话 commonGroupCol 是空串，
 	// 任何用它拼保留字列名的查询（users/tokens/channels/abilities 的 group 列）
@@ -65,6 +77,7 @@ func TestMain(m *testing.M) {
 		&UserKYCImage{},
 		&UserEnterprise{},
 		&UserEnterpriseImage{},
+		&SubAccountTokenBinding{},
 		&GroupStatsHourly{},
 		&GroupStatsMeta{},
 	); err != nil {
@@ -105,6 +118,7 @@ func truncateTables(t *testing.T) {
 		DB.Exec("DELETE FROM user_kyc_images")
 		DB.Exec("DELETE FROM user_enterprises")
 		DB.Exec("DELETE FROM user_enterprise_images")
+		DB.Exec("DELETE FROM sub_account_token_bindings")
 	})
 }
 
