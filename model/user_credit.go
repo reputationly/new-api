@@ -230,11 +230,27 @@ func ChargeLegacyWalletForced(id, amount int) (int, error) {
 	return chargeLegacyWallet(id, amount, true)
 }
 
+func GetLegacyWalletAvailableQuota(id int) (int64, error) {
+	if !hasCreditLine(id) {
+		quota, err := GetUserQuota(id, false)
+		return int64(quota), err
+	}
+	user, err := GetUserCache(id)
+	if err != nil {
+		return 0, err
+	}
+	return int64(user.Quota) + max(0, user.CreditLimit-user.CreditUsed), nil
+}
+
 func chargeLegacyWallet(id, amount int, force bool) (int, error) {
 	if amount <= 0 {
 		return 0, nil
 	}
+	if !hasCreditLine(id) {
+		return 0, DecreaseUserQuota(id, amount, false)
+	}
 	var credit int
+	var walletOnly bool
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		user, err := creditUserForUpdate(tx, id)
 		if err != nil {
@@ -245,15 +261,17 @@ func chargeLegacyWallet(id, amount int, force bool) (int, error) {
 			Select("quota", "credit_limit", "credit_used").Take(&row).Error; err != nil {
 			return err
 		}
+		if row.CreditLimit <= 0 {
+			walletOnly = true
+			return nil
+		}
 		pending := max(0, -int64(row.Quota))
 		remaining := row.CreditLimit - row.CreditUsed
 		if !force && int64(row.Quota)-int64(amount) < -remaining {
 			return ErrLegacyQuotaInsufficient
 		}
-		if row.CreditLimit > 0 {
-			overdraft := int64(amount - min(amount, max(0, row.Quota)))
-			credit = int(min(overdraft, max(0, remaining-pending)))
-		}
+		overdraft := int64(amount - min(amount, max(0, row.Quota)))
+		credit = int(min(overdraft, max(0, remaining-pending)))
 		if err := user.Update("quota", gorm.Expr("quota - ?", amount)).Error; err != nil {
 			return err
 		}
@@ -264,6 +282,9 @@ func chargeLegacyWallet(id, amount int, force bool) (int, error) {
 	})
 	if err != nil {
 		return 0, err
+	}
+	if walletOnly {
+		return 0, DecreaseUserQuota(id, amount, false)
 	}
 	if err := invalidateUserCache(id); err != nil {
 		common.SysLog(fmt.Sprintf("legacy wallet charged but cache invalidation failed: user=%d err=%s", id, err))

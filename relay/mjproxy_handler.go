@@ -181,14 +181,6 @@ func coverMidjourneyTaskDto(c *gin.Context, originTask *model.Midjourney) (midjo
 	return
 }
 
-func midjourneyAvailableQuota(userID int) (int64, error) {
-	user, err := model.GetUserCache(userID)
-	if err != nil {
-		return 0, err
-	}
-	return int64(user.Quota) + max(0, user.CreditLimit-user.CreditUsed), nil
-}
-
 func chargeMidjourneyQuota(c *gin.Context, info *relaycommon.RelayInfo, price types.PriceData, modelName, content string) (charged, credit int, reject *dto.MidjourneyResponse) {
 	creditBefore := info.CreditConsumed
 	funded, err := service.PostConsumeQuota(info, price.Quota, 0, true)
@@ -242,7 +234,7 @@ func RelaySwapFace(c *gin.Context, info *relaycommon.RelayInfo) *dto.MidjourneyR
 		}
 	}
 
-	userQuota, err := midjourneyAvailableQuota(info.UserId)
+	userQuota, err := model.GetLegacyWalletAvailableQuota(info.UserId)
 	if err != nil {
 		return &dto.MidjourneyResponse{
 			Code:        4,
@@ -532,7 +524,7 @@ func RelayMidjourneySubmit(c *gin.Context, relayInfo *relaycommon.RelayInfo) *dt
 		}
 	}
 
-	userQuota, err := midjourneyAvailableQuota(relayInfo.UserId)
+	userQuota, err := model.GetLegacyWalletAvailableQuota(relayInfo.UserId)
 	if err != nil {
 		return &dto.MidjourneyResponse{
 			Code:        4,

@@ -407,6 +407,43 @@ func TestChargeLegacyWallet_CountsPendingOverdraft(t *testing.T) {
 	require.EqualValues(t, 2000, user.CreditUsed)
 }
 
+func TestChargeLegacyWallet_NoCreditKeepsBatchQuotaUpdates(t *testing.T) {
+	wasEnabled := common.BatchUpdateEnabled
+	common.BatchUpdateEnabled = true
+	t.Cleanup(func() {
+		FlushBatchUpdate()
+		common.BatchUpdateEnabled = wasEnabled
+	})
+	for _, tc := range []struct {
+		name   string
+		id     int
+		charge func(int, int) (int, error)
+	}{
+		{"regular", 648, ChargeLegacyWallet},
+		{"forced", 649, ChargeLegacyWalletForced},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncateTables(t)
+			id := tc.id
+			seedCreditUser(t, id, 0, 0, 0)
+			require.NoError(t, IncreaseUserQuota(id, 3000, false))
+			credit, err := tc.charge(id, 2500)
+			require.NoError(t, err)
+			require.Zero(t, credit)
+			quota, err := GetUserQuota(id, true)
+			require.NoError(t, err)
+			require.Zero(t, quota)
+			FlushBatchUpdate()
+			quota, err = GetUserQuota(id, true)
+			require.NoError(t, err)
+			require.Equal(t, 500, quota)
+			available, err := GetLegacyWalletAvailableQuota(id)
+			require.NoError(t, err)
+			require.EqualValues(t, quota, available)
+		})
+	}
+}
+
 func TestTryDecreaseUserQuotaWithinCredit(t *testing.T) {
 	truncateTables(t)
 	seedCreditUser(t, 631, 5000, 0, 0) // 授信 5000
