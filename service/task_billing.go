@@ -483,6 +483,9 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) {
 	// 2. 退还令牌额度
 	taskAdjustTokenQuota(ctx, task, -quota)
 
+	// 3. 「上游返回用量计费」的任务提交时没记过账，全额退款后净消费为 0——
+	//    既不用回冲统计，也不该写日志。写了就是一条没有对应消费行的孤儿退款，
+	//    比这次要消除的「两行」还难懂。任务本身的失败状态在 tasks 表里有记录。
 	if isDeferredTaskUsageBilling(task) {
 		if creditRefunded >= min(creditBefore, quota-pointsRefunded) {
 			logger.LogInfo(ctx, fmt.Sprintf("任务 %s 失败退款 %s（延迟记账，未产生消费记录）：%s",
@@ -492,7 +495,9 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) {
 		// 已收回的授信退到了钱包，净消费为零也不能省略这次账户变动。
 		recordTaskPrecharge(task, quota, pointsRefunded, creditBefore, taskSettledUsage{})
 	} else {
-		// 失败全额退款只回冲已用额度；请求次数不回冲。
+		// 4. 回冲已用额度统计。提交时 LogTaskConsumption 按预扣额记过一次，任务失败全额
+		//    退款后这笔消费实际为 0，不冲的话用户看到的「已用额度」会把失败的单也算进去。
+		//    次数不回冲——请求确实发生过。
 		model.UpdateUserUsedQuotaOnly(task.UserId, -quota)
 		model.UpdateChannelUsedQuota(task.ChannelId, -quota)
 	}
@@ -648,6 +653,8 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	creditDelta := task.PrivateData.CreditConsumed - creditBefore
 	creditReturnedToWallet := quotaDelta < 0 && -creditDelta < min(creditBefore, -quotaDelta+pointsDelta)
 	if deferred {
+		// 「上游返回用量计费」：提交时既没记 used_quota 也没记次数，这里一次记终值。
+		// 使用日志里这一单因此只有一条、金额就是实收，与供应商账单同形。
 		model.UpdateUserUsedQuotaAndRequestCount(task.UserId, actualQuota)
 		model.UpdateChannelUsedQuota(task.ChannelId, actualQuota)
 		if creditReturnedToWallet {
@@ -656,7 +663,12 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 			usage = taskSettledUsage{}
 		}
 	} else {
-		// 非延迟记账在提交时已计过次数，只调整已用额度。
+		// 差额结算只调整**额度**，不碰请求次数——那一次请求在提交时（LogTaskConsumption）
+		// 已经计过数了。用 UpdateUserUsedQuotaAndRequestCount 会把同一次请求计成两次。
+		//
+		// 回冲同样必须做：提交时按**预扣额**记的 used_quota，实收更低不冲的话，
+		// 用户/渠道的「已用额度」永远停在预扣值上。余额本身由 taskAdjustFunding 调过了，
+		// 这里修的是统计口径。
 		model.UpdateUserUsedQuotaOnly(task.UserId, quotaDelta)
 		model.UpdateChannelUsedQuota(task.ChannelId, quotaDelta)
 	}
