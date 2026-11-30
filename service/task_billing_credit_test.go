@@ -89,6 +89,51 @@ func TestChargeViolationFee_LegacyWalletCreditReconciles(t *testing.T) {
 	require.True(t, report.AllOK, "%+v", report.Items)
 }
 
+func TestChargeViolationFee_WhenAvailableFundsAreInsufficient(t *testing.T) {
+	settings := model_setting.GetGrokSettings()
+	original := *settings
+	t.Cleanup(func() { *settings = original })
+	settings.ViolationDeductionEnabled = true
+	settings.ViolationDeductionAmount = 10
+
+	const yuan = common.QuotaPerYuan
+	for _, tc := range []struct {
+		name                             string
+		wallet, limit, credit, remaining int
+	}{
+		{"with_credit", 2 * yuan, 3 * yuan, 3 * yuan, -5 * yuan},
+		{"no_credit", 2 * yuan, 0, 0, -8 * yuan},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			const uid = 9753
+			seedUser(t, uid, tc.wallet)
+			require.NoError(t, model.DB.Model(&model.User{}).Where("id = ?", uid).
+				Update("credit_limit", tc.limit).Error)
+			_, err := model.InitFundBaseline(1)
+			require.NoError(t, err)
+			info := &relaycommon.RelayInfo{UserId: uid, IsPlayground: true, ChannelMeta: &relaycommon.ChannelMeta{}}
+			info.PriceData.GroupRatioInfo.GroupRatio = 1
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions", nil)
+			apiErr := types.NewError(errors.New("usage policy"), types.ErrorCodeViolationFeeGrokCSAM)
+			require.True(t, ChargeViolationFeeIfNeeded(ctx, info, apiErr))
+
+			var user model.User
+			require.NoError(t, model.DB.First(&user, uid).Error)
+			require.Equal(t, tc.remaining, user.Quota)
+			require.EqualValues(t, tc.credit, user.CreditUsed)
+			var log model.Log
+			require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", uid, model.LogTypeConsume).Take(&log).Error)
+			require.Equal(t, 10*yuan, log.Quota)
+			require.Equal(t, tc.credit, log.CreditConsumed)
+			report, err := model.CheckFundConsistency()
+			require.NoError(t, err)
+			require.True(t, report.AllOK, "%+v", report.Items)
+		})
+	}
+}
+
 func TestChargeViolationFee_RefundsPrechargeBeforeChargingWallet(t *testing.T) {
 	truncate(t)
 	const uid = 9752

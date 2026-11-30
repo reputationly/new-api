@@ -131,7 +131,7 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 	}
 
 	creditBefore := relayInfo.CreditConsumed
-	_, err := PostConsumeQuota(relayInfo, feeQuota, 0, true)
+	_, err := postConsumeQuota(relayInfo, feeQuota, 0, true, model.ChargeLegacyWalletForced)
 	credit := relayInfo.CreditConsumed - creditBefore
 	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("failed to charge violation fee: %s", err.Error()))

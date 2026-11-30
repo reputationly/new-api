@@ -410,8 +410,11 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 	return nil
 }
 
-func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) (funded bool, err error) {
+func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) (bool, error) {
+	return postConsumeQuota(relayInfo, quota, preConsumedQuota, sendEmail, model.ChargeLegacyWallet)
+}
 
+func postConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool, chargeWallet func(int, int) (int, error)) (funded bool, err error) {
 	// 1) Consume from wallet quota OR subscription item
 	if relayInfo != nil && relayInfo.BillingSource == BillingSourceSubscription {
 		if relayInfo.SubscriptionId == 0 {
@@ -428,7 +431,7 @@ func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQu
 		// Wallet
 		if quota > 0 {
 			var credit int
-			credit, err = model.ChargeLegacyWallet(relayInfo.UserId, quota)
+			credit, err = chargeWallet(relayInfo.UserId, quota)
 			relayInfo.CreditConsumed += credit
 		} else {
 			err = model.IncreaseUserQuota(relayInfo.UserId, -quota, false)

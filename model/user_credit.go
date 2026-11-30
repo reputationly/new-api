@@ -223,6 +223,14 @@ func settleOverdraftToCreditTx(user *gorm.DB, amount int64) *gorm.DB {
 
 // ChargeLegacyWallet records only the overdraft created by this charge.
 func ChargeLegacyWallet(id, amount int) (int, error) {
+	return chargeLegacyWallet(id, amount, false)
+}
+
+func ChargeLegacyWalletForced(id, amount int) (int, error) {
+	return chargeLegacyWallet(id, amount, true)
+}
+
+func chargeLegacyWallet(id, amount int, force bool) (int, error) {
 	if amount <= 0 {
 		return 0, nil
 	}
@@ -237,11 +245,14 @@ func ChargeLegacyWallet(id, amount int) (int, error) {
 			Select("quota", "credit_limit", "credit_used").Take(&row).Error; err != nil {
 			return err
 		}
-		if int64(row.Quota)-int64(amount) < -(row.CreditLimit - row.CreditUsed) {
+		pending := max(0, -int64(row.Quota))
+		remaining := row.CreditLimit - row.CreditUsed
+		if !force && int64(row.Quota)-int64(amount) < -remaining {
 			return ErrLegacyQuotaInsufficient
 		}
 		if row.CreditLimit > 0 {
-			credit = amount - min(amount, max(0, row.Quota))
+			overdraft := int64(amount - min(amount, max(0, row.Quota)))
+			credit = int(min(overdraft, max(0, remaining-pending)))
 		}
 		if err := user.Update("quota", gorm.Expr("quota - ?", amount)).Error; err != nil {
 			return err
