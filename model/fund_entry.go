@@ -144,6 +144,13 @@ func YuanToFen(yuan float64) int64 {
 
 // ApplyCashInflowTx 先核销授信欠款，再入钱包。订单状态、账户变更和流水必须同事务提交。
 // entry 的 QuotaDelta 表示拆分前的入账额度；调用方在提交后失效用户缓存。
+//
+// ⚠️ CashFen 必须是**人民币分**。现网启用的渠道（支付宝/微信直连、易支付、对公转账）
+// 的 TopUp.Money 都是人民币，故直接换算。
+// 但 Stripe 的 Money 是**美元**（GetChargedAmount 不乘汇率，见 ManualCompleteTopUp 内
+// 「Money 代表…美元数量」的注释），Creem / Waffo 的币种则取决于运营在对应平台配置的
+// 产品价，代码无法静态判定。这三家现网确定不会启用；**若日后启用，必须先在调用处把
+// 金额折成人民币**，否则营收会按 1:1 记账（Stripe 约少记 7.3 倍）。
 func ApplyCashInflowTx(tx *gorm.DB, entry FundEntry, userUpdates map[string]interface{}) (int64, error) {
 	if entry.QuotaDelta <= 0 {
 		return 0, errors.New("无效的充值额度")
