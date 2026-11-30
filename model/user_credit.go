@@ -204,34 +204,40 @@ func SettleOverdraftToCredit(id int, maxAmount int64) (settled int64, err error)
 // 这个是服务没交付所以欠款本就不该存在，只减 CreditUsed、不动 CreditSettled、不计营收。
 // 混用会让「累计已回款」虚高，对账时看到一笔并不存在的回款。
 //
-// 返回实际冲销额；并发回款改变欠款时，重新按最新余额计算。
+// 加锁后按最新欠款计算，返回事务实际冲销额。
 func ReduceUserCreditUsed(id int, amount int64) (int64, error) {
 	if amount <= 0 {
 		return 0, nil
 	}
-	for attempt := 0; attempt < 3; attempt++ {
-		var row struct{ CreditUsed int64 }
-		if err := DB.Model(&User{}).Where("id = ?", id).Select("credit_used").Scan(&row).Error; err != nil {
-			return 0, err
-		}
-		reduced := min(amount, row.CreditUsed)
-		if reduced <= 0 {
-			return 0, nil
-		}
-		result := DB.Model(&User{}).
-			Where("id = ? AND credit_used = ?", id, row.CreditUsed).
-			Update("credit_used", gorm.Expr("credit_used - ?", reduced))
-		if result.Error != nil {
-			return 0, result.Error
-		}
-		if result.RowsAffected == 1 {
-			if err := invalidateUserCache(id); err != nil {
-				common.SysLog(fmt.Sprintf("credit reduced but cache invalidation failed: user=%d amount=%d err=%s", id, reduced, err))
+	var reduced int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		user := tx.Model(&User{}).Where("id = ?", id).Session(&gorm.Session{})
+		// SQLite 不支持 FOR UPDATE，先用空操作 UPDATE 取得写锁，避免读后升级锁失败。
+		if tx.Dialector.Name() == common.DatabaseTypeSQLite {
+			if err := user.UpdateColumn("credit_used", gorm.Expr("credit_used")).Error; err != nil {
+				return err
 			}
-			return reduced, nil
+		}
+		var row struct{ CreditUsed int64 }
+		if err := user.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("credit_used").Scan(&row).Error; err != nil {
+			return err
+		}
+		reduced = min(amount, max(row.CreditUsed, 0))
+		if reduced == 0 {
+			return nil
+		}
+		return user.Update("credit_used", gorm.Expr("credit_used - ?", reduced)).Error
+	})
+	if err != nil {
+		return 0, err
+	}
+	if reduced > 0 {
+		if err := invalidateUserCache(id); err != nil {
+			common.SysLog(fmt.Sprintf("credit reduced but cache invalidation failed: user=%d amount=%d err=%s", id, reduced, err))
 		}
 	}
-	return 0, errors.New("授信欠款已被并发修改，冲销失败")
+	return reduced, nil
 }
 
 // TryDecreaseUserQuotaWithinCredit 条件扣减：允许透支，但透支后的负余额不得超过

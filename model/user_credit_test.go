@@ -1,10 +1,14 @@
 package model
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // 信用账户的两个写操作都是条件更新，守的是两条不变量：
@@ -272,6 +276,48 @@ func TestReduceUserCreditUsed_ConcurrentRefunds(t *testing.T) {
 	require.NoError(t, second.err)
 	require.ElementsMatch(t, []int64{400, 100}, []int64{first.amount, second.amount})
 	_, used, _, err := GetUserCreditState(628)
+	require.NoError(t, err)
+	require.Zero(t, used)
+}
+
+func TestReduceUserCreditUsed_ConcurrentSQLiteConnections(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "credit.db")+"?_pragma=busy_timeout(5000)"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(8)
+	oldDB := DB
+	DB = db
+	t.Cleanup(func() {
+		DB = oldDB
+		require.NoError(t, sqlDB.Close())
+	})
+	require.NoError(t, db.AutoMigrate(&User{}))
+	const uid = 629
+	seedCreditUser(t, uid, 100000, 2500, 0)
+
+	type result struct {
+		amount int64
+		err    error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 8)
+	for range cap(results) {
+		go func() {
+			<-start
+			amount, err := ReduceUserCreditUsed(uid, 400)
+			results <- result{amount, err}
+		}()
+	}
+	close(start)
+	var amounts []int64
+	for range cap(results) {
+		refund := <-results
+		assert.NoError(t, refund.err)
+		amounts = append(amounts, refund.amount)
+	}
+	require.ElementsMatch(t, []int64{400, 400, 400, 400, 400, 400, 100, 0}, amounts)
+	_, used, _, err := GetUserCreditState(uid)
 	require.NoError(t, err)
 	require.Zero(t, used)
 }
