@@ -714,12 +714,11 @@ func (s *BillingSession) syncCreditConsumed(actualQuota int) {
 	//
 	// 用白名单（只有真正扣 quota 的来源才结转）而不是黑名单列出例外：再加资金来源时
 	// 漏改这里的默认结果是「不结转」，比「误结转别人的透支」安全得多。
-	var walletQuota int
-	switch funding := s.funding.(type) {
-	case *WalletFunding:
-		walletQuota = actualQuota
-	case *HybridFunding:
-		walletQuota = funding.walletConsumed
+	walletQuota := actualQuota
+	switch s.funding.Source() {
+	case BillingSourceWallet:
+	case BillingSourceHybrid:
+		walletQuota -= s.relayInfo.PointsConsumed
 	default:
 		return
 	}
