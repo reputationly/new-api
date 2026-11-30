@@ -22,6 +22,7 @@ import { Modal, Tag, Typography, Avatar } from '@douyinfe/semi-ui';
 import { copy, showSuccess } from './utils';
 import {
   getDisplayCurrency,
+  formatFixedAmount,
   getQuotaPerYuan,
   getQuotaPerUnit,
   getUsdExchangeRate,
@@ -1096,7 +1097,7 @@ export function renderQuotaNumberWithDigit(num, digits = 2) {
     return 0;
   }
   const quotaDisplayType = localStorage.getItem('quota_display_type') || 'USD';
-  num = num.toFixed(digits);
+  num = formatFixedAmount(num, digits);
   if (quotaDisplayType === 'CNY') {
     return '¥' + num;
   } else if (quotaDisplayType === 'USD') {
@@ -1164,7 +1165,7 @@ export function renderUnitWithQuota(quota) {
 
 export function getQuotaWithUnit(quota, digits = 6) {
   const { ratePerCny } = getDisplayCurrency();
-  return ((quota / getQuotaPerYuan()) * ratePerCny).toFixed(digits);
+  return formatFixedAmount((quota / getQuotaPerYuan()) * ratePerCny, digits);
 }
 
 export function renderQuotaWithAmount(amount) {
@@ -1175,7 +1176,7 @@ export function renderQuotaWithAmount(amount) {
 
   const numericAmount = Number(amount);
   const formattedAmount = Number.isFinite(numericAmount)
-    ? numericAmount.toFixed(2)
+    ? formatFixedAmount(numericAmount, 2)
     : amount;
 
   if (quotaDisplayType === 'CNY') {
@@ -1243,7 +1244,7 @@ export function getCurrencyConfig() {
 export function convertCNYToCurrency(cnyAmount, digits = 2) {
   const { symbol, ratePerCny } = getDisplayCurrency();
   const convertedAmount = cnyAmount * ratePerCny;
-  return symbol + convertedAmount.toFixed(digits);
+  return symbol + formatFixedAmount(convertedAmount, digits);
 }
 
 export function renderQuota(quota, digits = 2) {
@@ -1255,7 +1256,7 @@ export function renderQuota(quota, digits = 2) {
   // 人民币金额 = quota / quota_per_yuan；再折成展示币种。CNY 模式下 ratePerCny = 1，
   // 不再乘汇率（旧实现是 quota / QPU × 汇率，等价但多绕一次汇率）。
   const value = (quota / getQuotaPerYuan()) * ratePerCny;
-  const fixedResult = value.toFixed(digits);
+  const fixedResult = formatFixedAmount(value, digits);
   if (parseFloat(fixedResult) === 0 && quota > 0 && value > 0) {
     const minValue = Math.pow(10, -digits);
     return symbol + minValue.toFixed(digits);
@@ -1332,7 +1333,7 @@ function formatCompactDisplayPrice(cnyAmount, sourceRate, digits = 6) {
 // 金额的「去掉末尾的 0」写法（¥0.00000256 → ¥0.00000256、¥0.00084000 → ¥0.00084）。
 // 不能借道 Number()：小于 1e-6 的数会被写成指数（1e-9），1 quota = ¥1e-9 之后必然出现。
 function formatCompactAmount(value, digits = 9) {
-  const fixed = roundToDisplay(value, digits).toFixed(digits);
+  const fixed = formatFixedAmount(roundToDisplay(value, digits), digits);
   if (!fixed.includes('.')) return fixed;
   return fixed.replace(/0+$/, '').replace(/\.$/, '');
 }
@@ -3022,7 +3023,7 @@ export function buildVideoMatrixDetailRows(opts, showPrices = true) {
       ? i18next.t('秒')
       : i18next.t('次');
   // 单价固定 4 位：供应商账单就是 ¥46.0000 这个精度，对账时逐位比。
-  const unitDisplay = `${symbol}${(Number(unitPrice) * ratePerCny).toFixed(4)} / ${unitText}`;
+  const unitDisplay = `${symbol}${formatFixedAmount(Number(unitPrice) * ratePerCny, 4)} / ${unitText}`;
 
   const rows = [];
   rows.push({

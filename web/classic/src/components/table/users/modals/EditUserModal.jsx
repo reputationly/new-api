@@ -27,7 +27,7 @@ import {
   getCurrencyConfig,
 } from '../../../../helpers';
 import {
-  quotaToDisplayAmount,
+  formatQuotaDisplayAmount,
   displayAmountToQuota,
   quotaToPoints,
   pointsToQuota,
@@ -133,9 +133,7 @@ const EditUserModal = (props) => {
     const { success, message, data } = res.data;
     if (success) {
       data.password = '';
-      data.quota_amount = Number(
-        quotaToDisplayAmount(data.quota || 0).toFixed(6),
-      );
+      data.quota_amount = Number(formatQuotaDisplayAmount(data.quota || 0, 6));
       setInputs({ ...getInitValues(), ...data });
     } else {
       showError(message);
@@ -213,7 +211,7 @@ const EditUserModal = (props) => {
           const data = userRes.data.data;
           data.password = '';
           data.quota_amount = Number(
-            quotaToDisplayAmount(data.quota || 0).toFixed(6),
+            formatQuotaDisplayAmount(data.quota || 0, 6),
           );
           setInputs({ ...getInitValues(), ...data });
         }
@@ -270,7 +268,7 @@ const EditUserModal = (props) => {
           const data = userRes.data.data;
           data.password = '';
           data.quota_amount = Number(
-            quotaToDisplayAmount(data.quota || 0).toFixed(6),
+            formatQuotaDisplayAmount(data.quota || 0, 6),
           );
           setInputs({ ...getInitValues(), ...data });
         }
@@ -694,8 +692,8 @@ const EditUserModal = (props) => {
                 quota === ''
                   ? ''
                   : adjustMode === 'override'
-                    ? Number(quotaToDisplayAmount(quota).toFixed(6))
-                    : Number(quotaToDisplayAmount(Math.abs(quota)).toFixed(6)),
+                    ? Number(formatQuotaDisplayAmount(quota, 6))
+                    : Number(formatQuotaDisplayAmount(Math.abs(quota), 6)),
               );
             }}
             style={{ width: '100%' }}

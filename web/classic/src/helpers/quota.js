@@ -200,6 +200,14 @@ export const quotaToDisplayAmount = (quota) => {
   return sign * cny * (ratePerCny || 1);
 };
 
+export const formatFixedAmount = (amount, digits) => {
+  const fixed = amount.toFixed(digits);
+  return fixed.startsWith('-') && Number(fixed) === 0 ? fixed.slice(1) : fixed;
+};
+
+export const formatQuotaDisplayAmount = (quota, digits) =>
+  formatFixedAmount(quotaToDisplayAmount(quota), digits);
+
 export const displayAmountToQuota = (amount) => {
   const val = Number(amount || 0);
   if (!Number.isFinite(val) || val === 0) return 0;

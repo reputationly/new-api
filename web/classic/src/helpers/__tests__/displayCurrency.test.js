@@ -4,14 +4,18 @@ import {
   FALLBACK_QUOTA_PER_YUAN,
   getDisplayCurrency,
   getQuotaPerYuan,
+  formatQuotaDisplayAmount,
   quotaToDisplayAmount,
   displayAmountToQuota,
 } from '../quota';
 import {
+  convertCNYToCurrency,
   getQuotaWithUnit,
   renderNumber,
   renderQuota,
+  renderQuotaNumberWithDigit,
   renderQuotaTrimmed,
+  renderQuotaWithAmount,
 } from '../render';
 
 /**
@@ -138,6 +142,31 @@ describe('renderQuotaTrimmed：去掉金额末尾的 0', () => {
   it('TOKENS：沿用 renderNumber 显示 quota', () => {
     localStorage.setItem('quota_display_type', 'TOKENS');
     expect(renderQuotaTrimmed(1490)).toBe(renderNumber(1490));
+  });
+});
+
+describe('金额显示不输出负零', () => {
+  beforeEach(() => localStorage.setItem('quota_display_type', 'CNY'));
+
+  it.each([
+    [-0.004, '0.00', '0'],
+    [-0.006, '-0.01', '-0.01'],
+    [0, '0.00', '0'],
+  ])('按展示精度格式化 %s 元', (amount, fixed, trimmed) => {
+    const quota = amount * QPY;
+    expect(formatQuotaDisplayAmount(quota, 2)).toBe(fixed);
+    expect(getQuotaWithUnit(quota, 2)).toBe(fixed);
+    expect(renderQuota(quota)).toBe(`¥${fixed}`);
+    expect(renderQuotaTrimmed(quota, 2)).toBe(`¥${trimmed}`);
+    expect(renderQuotaNumberWithDigit(amount)).toBe(`¥${fixed}`);
+    expect(renderQuotaWithAmount(amount)).toBe(`¥${fixed}`);
+    expect(convertCNYToCurrency(amount)).toBe(`¥${fixed}`);
+  });
+
+  it('在更高精度保留负数，无效额度沿用零值', () => {
+    expect(formatQuotaDisplayAmount(-1, 6)).toBe('0.000000');
+    expect(formatQuotaDisplayAmount(-1, 9)).toBe('-0.000000001');
+    expect(formatQuotaDisplayAmount('invalid', 2)).toBe('0.00');
   });
 });
 

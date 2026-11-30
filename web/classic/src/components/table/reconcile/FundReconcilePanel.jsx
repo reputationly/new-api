@@ -14,7 +14,11 @@ import {
 } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 import { API, showError, showSuccess } from '../../../helpers';
-import { quotaToDisplayAmount, quotaToPoints } from '../../../helpers/quota';
+import {
+  formatFixedAmount,
+  formatQuotaDisplayAmount,
+  quotaToPoints,
+} from '../../../helpers/quota';
 
 const { Text, Title } = Typography;
 
@@ -58,8 +62,8 @@ const ACCOUNT_LABEL = {
   subscription: '套餐',
 };
 
-const fen2yuan = (fen) => (Number(fen || 0) / 100).toFixed(2);
-const quota2yuan = (q) => quotaToDisplayAmount(Number(q || 0)).toFixed(2);
+const fen2yuan = (fen) => formatFixedAmount(Number(fen || 0) / 100, 2);
+const quota2yuan = (q) => formatQuotaDisplayAmount(q, 2);
 
 export default function FundReconcilePanel() {
   const { t } = useTranslation();

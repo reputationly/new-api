@@ -7,6 +7,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -118,12 +119,19 @@ func logHelper(ctx context.Context, level string, msg string) {
 	}
 }
 
-// cnyFromQuota 把内部 quota 换算成人民币金额：1 quota = ¥0.000000001（不读汇率）。
+func formatFixedMoney(amount float64, digits int) string {
+	text := fmt.Sprintf("%.*f", digits, amount)
+	if strings.HasPrefix(text, "-") && strings.Trim(text[1:], "0.") == "" {
+		return text[1:]
+	}
+	return text
+}
+
 func formatMoneyQuota(quota int, digits int, custom bool) string {
-	cny := float64(quota) / common.QuotaPerYuan
+	cny := cnyFromQuota(quota)
 	rate, ok := billing_setting.GetModelSourceRate()
 	if !ok {
-		return fmt.Sprintf("¥%.*f", digits, cny)
+		return "¥" + formatFixedMoney(cny, digits)
 	}
 	if custom {
 		config := operation_setting.GetGeneralSetting()
@@ -131,11 +139,12 @@ func formatMoneyQuota(quota int, digits int, custom bool) string {
 		if customRate <= 0 {
 			customRate = 1
 		}
-		return fmt.Sprintf("%s%.*f", operation_setting.GetCurrencySymbol(), digits, cny/rate*customRate)
+		return operation_setting.GetCurrencySymbol() + formatFixedMoney(cny/rate*customRate, digits)
 	}
-	return fmt.Sprintf("＄%.*f", digits, cny/rate)
+	return "＄" + formatFixedMoney(cny/rate, digits)
 }
 
+// cnyFromQuota 把内部 quota 换算成人民币金额：1 quota = ¥0.000000001（不读汇率）。
 func cnyFromQuota(quota int) float64 {
 	return float64(quota) / common.QuotaPerYuan
 }
@@ -145,7 +154,7 @@ func LogQuota(quota int) string {
 	switch operation_setting.GetQuotaDisplayType() {
 	case operation_setting.QuotaDisplayTypeCNY:
 		// 人民币金额 = quota / QuotaPerYuan；不读汇率（改汇率不影响人民币金额）
-		return fmt.Sprintf("¥%.9f 额度", cnyFromQuota(quota))
+		return "¥" + formatFixedMoney(cnyFromQuota(quota), 9) + " 额度"
 	case operation_setting.QuotaDisplayTypeCustom:
 		return formatMoneyQuota(quota, 9, true) + " 额度"
 	case operation_setting.QuotaDisplayTypeTokens:
@@ -163,7 +172,7 @@ func LogQuotaShort(quota int) string {
 	switch operation_setting.GetQuotaDisplayType() {
 	case operation_setting.QuotaDisplayTypeCNY:
 		// 人民币金额 = quota / QuotaPerYuan；不读汇率（改汇率不影响人民币金额）
-		return fmt.Sprintf("¥%.2f 额度", cnyFromQuota(quota))
+		return "¥" + formatFixedMoney(cnyFromQuota(quota), 2) + " 额度"
 	case operation_setting.QuotaDisplayTypeCustom:
 		return formatMoneyQuota(quota, 2, true) + " 额度"
 	case operation_setting.QuotaDisplayTypeTokens:
@@ -177,7 +186,7 @@ func FormatQuota(quota int) string {
 	switch operation_setting.GetQuotaDisplayType() {
 	case operation_setting.QuotaDisplayTypeCNY:
 		// 人民币金额 = quota / QuotaPerYuan；不读汇率（改汇率不影响人民币金额）
-		return fmt.Sprintf("¥%.9f", cnyFromQuota(quota))
+		return "¥" + formatFixedMoney(cnyFromQuota(quota), 9)
 	case operation_setting.QuotaDisplayTypeCustom:
 		return formatMoneyQuota(quota, 9, true)
 	case operation_setting.QuotaDisplayTypeTokens:
@@ -200,7 +209,7 @@ func FormatQuotaShort(quota int) string {
 	switch operation_setting.GetQuotaDisplayType() {
 	case operation_setting.QuotaDisplayTypeCNY:
 		// 人民币金额 = quota / QuotaPerYuan；不读汇率（改汇率不影响人民币金额）
-		return fmt.Sprintf("¥%.2f", cnyFromQuota(quota))
+		return "¥" + formatFixedMoney(cnyFromQuota(quota), 2)
 	case operation_setting.QuotaDisplayTypeCustom:
 		return formatMoneyQuota(quota, 2, true)
 	case operation_setting.QuotaDisplayTypeTokens:
