@@ -92,6 +92,47 @@ func TestHasCreditLine_RedisReadsSingleFieldWithoutBackfill(t *testing.T) {
 	require.Equal(t, -500, quota, "缓存显示有授信，应直写 DB")
 }
 
+func TestHybridSettle_CreditUsesWalletDebitAfterPointsRounding(t *testing.T) {
+	const uid, walletDebit = 9805, 5000
+	onePoint := common.PointsToQuota(1)
+	for _, tc := range []struct {
+		name   string
+		refill int
+	}{
+		{"no_refill", 0},
+		{"refill_before_settle", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			seedCreditLineUser(t, uid, 0, walletDebit)
+			require.NoError(t, model.IncreaseUserPoints(uid, onePoint-1, true))
+			funding := &HybridFunding{userId: uid}
+			amount := onePoint - 1 + walletDebit
+			require.NoError(t, funding.PreConsume(amount))
+			require.Equal(t, walletDebit, funding.walletConsumed)
+			quota, used := userQuotaAndCreditUsed(t, uid)
+			require.Equal(t, -walletDebit, quota)
+			require.Zero(t, used)
+			if tc.refill > 0 {
+				require.NoError(t, model.IncreaseUserPoints(uid, tc.refill, true))
+			}
+
+			info := &relaycommon.RelayInfo{UserId: uid, IsPlayground: true}
+			session := &BillingSession{relayInfo: info, funding: funding, preConsumedQuota: amount}
+			require.NoError(t, session.Settle(amount))
+			rounding := min(1, tc.refill)
+			require.Equal(t, onePoint-1+rounding, info.PointsConsumed)
+			require.Equal(t, walletDebit-rounding, amount-info.PointsConsumed)
+			require.Equal(t, walletDebit, funding.walletConsumed)
+			t.Logf("wallet debit=%d, total minus rounded points=%d, credit settled=%d", funding.walletConsumed, amount-info.PointsConsumed, info.CreditConsumed)
+			require.Equal(t, walletDebit, info.CreditConsumed)
+			quota, used = userQuotaAndCreditUsed(t, uid)
+			require.Zero(t, quota)
+			require.EqualValues(t, walletDebit, used)
+		})
+	}
+}
+
 // 未开授信的用户保持批量写：直写只为授信用户开，普通用户的写库量不变。
 func TestWalletSettle_BatchModeNonCreditUserStillQueued(t *testing.T) {
 	truncate(t)
