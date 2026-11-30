@@ -10,6 +10,7 @@ import (
 
 	"github.com/shopspring/decimal"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type TopUp struct {
@@ -115,12 +116,27 @@ func UpdatePendingTopUpStatus(tradeNo string, expectedPaymentProvider string, ta
 	})
 }
 
+// TopUp.Money 保持各渠道原有币种口径；Stripe 的金额为美元，若启用需另行折算人民币。
+func creditTopUpTx(tx *gorm.DB, topUp *TopUp, quota int64, updates map[string]interface{}) (int64, error) {
+	return ApplyCashInflowTx(tx, FundEntry{
+		UserId: topUp.UserId, QuotaDelta: quota, CashFen: YuanToFen(topUp.Money),
+		Source: FundSourceOnlinePay, RefType: FundRefTopUp, RefId: topUp.TradeNo, Remark: topUp.PaymentMethod,
+	}, updates)
+}
+
+func withTopUpCreditOffset(message string, settled int64, format func(int) string) string {
+	if settled > 0 {
+		return message + fmt.Sprintf("（其中 %s 抵扣授信欠款）", format(int(settled)))
+	}
+	return message
+}
+
 func Recharge(referenceId string, customerId string, callerIp string) (err error) {
 	if referenceId == "" {
 		return errors.New("未提供支付单号")
 	}
 
-	var quota float64
+	var quota, settled int64
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -129,7 +145,7 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 	}
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		err := tx.Set("gorm:query_option", "FOR UPDATE").Where(refCol+" = ?", referenceId).First(topUp).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(refCol+" = ?", referenceId).First(topUp).Error
 		if err != nil {
 			return errors.New("充值订单不存在")
 		}
@@ -149,17 +165,12 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 			return err
 		}
 
-		quota = topUp.Money * billing_setting.QuotaPerUSD()
+		quota = int64(topUp.Money * billing_setting.QuotaPerUSD())
 		if quota <= 0 {
 			return errors.New("无效的充值额度或全局模型源汇率未配置")
 		}
-		err = tx.Model(&User{}).Where("id = ?", topUp.UserId).Updates(map[string]interface{}{"stripe_customer": customerId, "quota": gorm.Expr("quota + ?", quota)}).Error
-		if err != nil {
-			return err
-		}
-
-		return recordCashInflowTx(tx, topUp.UserId, int64(quota), topUp.Money,
-			FundSourceOnlinePay, FundRefTopUp, topUp.TradeNo, topUp.PaymentMethod)
+		settled, err = creditTopUpTx(tx, topUp, quota, map[string]interface{}{"stripe_customer": customerId})
+		return err
 	})
 
 	if err != nil {
@@ -167,7 +178,9 @@ func Recharge(referenceId string, customerId string, callerIp string) (err error
 		return errors.New("充值失败，请稍后重试")
 	}
 
-	RecordTopupLog(topUp.UserId, fmt.Sprintf("使用在线充值成功，充值金额: %v，支付金额：%d", logger.FormatQuota(int(quota)), topUp.Amount), callerIp, topUp.PaymentMethod, PaymentMethodStripe)
+	_ = InvalidateUserCache(topUp.UserId)
+	message := fmt.Sprintf("使用在线充值成功，充值金额: %v，支付金额：%d", logger.FormatQuota(int(quota)), topUp.Amount)
+	RecordTopupLog(topUp.UserId, withTopUpCreditOffset(message, settled, logger.FormatQuota), callerIp, topUp.PaymentMethod, PaymentMethodStripe)
 
 	return nil
 }
@@ -342,6 +355,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 
 	var userId int
 	var quotaToAdd int
+	var settled int64
 	var payMoney float64
 	var paymentMethod string
 	// 事务闭包内的 topUp 出不来，但发放套餐赠品必须在提交之后做
@@ -351,7 +365,7 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		topUp := &TopUp{}
 		// 行级锁，避免并发补单
-		if err := tx.Set("gorm:query_option", "FOR UPDATE").Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
 			return errors.New("充值订单不存在")
 		}
 
@@ -393,15 +407,11 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			return err
 		}
 
-		// 增加用户额度（立即写库，保持一致性）
-		if err := tx.Model(&User{}).Where("id = ?", topUp.UserId).Update("quota", gorm.Expr("quota + ?", quotaToAdd)).Error; err != nil {
+		reduced, err := creditTopUpTx(tx, topUp, int64(quotaToAdd), nil)
+		if err != nil {
 			return err
 		}
-
-		if err := recordCashInflowTx(tx, topUp.UserId, int64(quotaToAdd), topUp.Money,
-			FundSourceOnlinePay, FundRefTopUp, topUp.TradeNo, topUp.PaymentMethod); err != nil {
-			return err
-		}
+		settled = reduced
 
 		userId = topUp.UserId
 		payMoney = topUp.Money
@@ -414,8 +424,13 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		return err
 	}
 
+	if completed == nil {
+		return nil
+	}
 	// 事务外记录日志，避免阻塞
-	RecordTopupLog(userId, fmt.Sprintf("管理员补单成功，充值金额: %v，支付金额：%f", logger.FormatQuota(quotaToAdd), payMoney), callerIp, paymentMethod, "admin")
+	_ = InvalidateUserCache(userId)
+	message := fmt.Sprintf("管理员补单成功，充值金额: %v，支付金额：%f", logger.FormatQuota(quotaToAdd), payMoney)
+	RecordTopupLog(userId, withTopUpCreditOffset(message, settled, logger.FormatQuota), callerIp, paymentMethod, "admin")
 	// 补单是回调失败时的兜底路径，套餐赠品同样要发——否则用户付了钱、管理员补了额度，
 	// 唯独积分没到，而且不报任何错
 	GrantTopupPackageBonus(completed)
@@ -426,7 +441,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 		return errors.New("未提供支付单号")
 	}
 
-	var quota int64
+	var quota, settled int64
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -435,7 +450,7 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 	}
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		err := tx.Set("gorm:query_option", "FOR UPDATE").Where(refCol+" = ?", referenceId).First(topUp).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(refCol+" = ?", referenceId).First(topUp).Error
 		if err != nil {
 			return errors.New("充值订单不存在")
 		}
@@ -458,33 +473,14 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 		// Creem 直接使用 Amount 作为充值额度（整数）
 		quota = topUp.Amount
 
-		// 构建更新字段，优先使用邮箱，如果邮箱为空则使用用户名
-		updateFields := map[string]interface{}{
-			"quota": gorm.Expr("quota + ?", quota),
-		}
-
+		updateFields := make(map[string]interface{})
 		// 如果有客户邮箱，尝试更新用户邮箱（仅当用户邮箱为空时）
 		if customerEmail != "" {
-			// 先检查用户当前邮箱是否为空
-			var user User
-			err = tx.Where("id = ?", topUp.UserId).First(&user).Error
-			if err != nil {
-				return err
-			}
-
-			// 如果用户邮箱为空，则更新为支付时使用的邮箱
-			if user.Email == "" {
-				updateFields["email"] = customerEmail
-			}
+			updateFields["email"] = gorm.Expr("CASE WHEN email = '' OR email IS NULL THEN ? ELSE email END", customerEmail)
 		}
 
-		err = tx.Model(&User{}).Where("id = ?", topUp.UserId).Updates(updateFields).Error
-		if err != nil {
-			return err
-		}
-
-		return recordCashInflowTx(tx, topUp.UserId, int64(quota), topUp.Money,
-			FundSourceOnlinePay, FundRefTopUp, topUp.TradeNo, topUp.PaymentMethod)
+		settled, err = creditTopUpTx(tx, topUp, quota, updateFields)
+		return err
 	})
 
 	if err != nil {
@@ -492,7 +488,9 @@ func RechargeCreem(referenceId string, customerEmail string, customerName string
 		return errors.New("充值失败，请稍后重试")
 	}
 
-	RecordTopupLog(topUp.UserId, fmt.Sprintf("使用Creem充值成功，充值额度: %v，支付金额：%.2f", quota, topUp.Money), callerIp, topUp.PaymentMethod, PaymentMethodCreem)
+	_ = InvalidateUserCache(topUp.UserId)
+	message := fmt.Sprintf("使用Creem充值成功，充值额度: %v，支付金额：%.2f", quota, topUp.Money)
+	RecordTopupLog(topUp.UserId, withTopUpCreditOffset(message, settled, func(quota int) string { return fmt.Sprint(quota) }), callerIp, topUp.PaymentMethod, PaymentMethodCreem)
 
 	return nil
 }
@@ -503,6 +501,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 	}
 
 	var quotaToAdd int
+	var settled int64
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -511,7 +510,7 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 	}
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		err := tx.Set("gorm:query_option", "FOR UPDATE").Where(refCol+" = ?", tradeNo).First(topUp).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(refCol+" = ?", tradeNo).First(topUp).Error
 		if err != nil {
 			return errors.New("充值订单不存在")
 		}
@@ -541,16 +540,8 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 			return err
 		}
 
-		if err := tx.Model(&User{}).Where("id = ?", topUp.UserId).Update("quota", gorm.Expr("quota + ?", quotaToAdd)).Error; err != nil {
-			return err
-		}
-
-		if err := recordCashInflowTx(tx, topUp.UserId, int64(quotaToAdd), topUp.Money,
-			FundSourceOnlinePay, FundRefTopUp, topUp.TradeNo, topUp.PaymentMethod); err != nil {
-			return err
-		}
-
-		return nil
+		settled, err = creditTopUpTx(tx, topUp, int64(quotaToAdd), nil)
+		return err
 	})
 
 	if err != nil {
@@ -559,7 +550,9 @@ func RechargeWaffo(tradeNo string, callerIp string) (err error) {
 	}
 
 	if quotaToAdd > 0 {
-		RecordTopupLog(topUp.UserId, fmt.Sprintf("Waffo充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuota(quotaToAdd), topUp.Money), callerIp, topUp.PaymentMethod, PaymentMethodWaffo)
+		_ = InvalidateUserCache(topUp.UserId)
+		message := fmt.Sprintf("Waffo充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuota(quotaToAdd), topUp.Money)
+		RecordTopupLog(topUp.UserId, withTopUpCreditOffset(message, settled, logger.FormatQuota), callerIp, topUp.PaymentMethod, PaymentMethodWaffo)
 	}
 
 	return nil
@@ -570,13 +563,14 @@ func RechargeAlipay(tradeNo string, callerIp string) error {
 		return errors.New("未提供支付单号")
 	}
 	var quotaToAdd int
+	var settled int64
 	topUp := &TopUp{}
 	refCol := "`trade_no`"
 	if common.UsingPostgreSQL {
 		refCol = `"trade_no"`
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Set("gorm:query_option", "FOR UPDATE").Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
 			return errors.New("充值订单不存在")
 		}
 		if topUp.PaymentProvider != PaymentProviderAlipayDirect {
@@ -597,21 +591,18 @@ func RechargeAlipay(tradeNo string, callerIp string) error {
 		if err := tx.Save(topUp).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&User{}).Where("id = ?", topUp.UserId).Update("quota", gorm.Expr("quota + ?", quotaToAdd)).Error; err != nil {
-			return err
-		}
-		if err := recordCashInflowTx(tx, topUp.UserId, int64(quotaToAdd), topUp.Money,
-			FundSourceOnlinePay, FundRefTopUp, topUp.TradeNo, topUp.PaymentMethod); err != nil {
-			return err
-		}
-		return nil
+		reduced, err := creditTopUpTx(tx, topUp, int64(quotaToAdd), nil)
+		settled = reduced
+		return err
 	})
 	if err != nil {
 		common.SysError("alipay direct topup failed: " + err.Error())
 		return errors.New("充值失败，请稍后重试")
 	}
 	if quotaToAdd > 0 {
-		RecordTopupLog(topUp.UserId, fmt.Sprintf("支付宝直连充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuotaShort(quotaToAdd), topUp.Money), callerIp, topUp.PaymentMethod, PaymentProviderAlipayDirect)
+		_ = InvalidateUserCache(topUp.UserId)
+		message := fmt.Sprintf("支付宝直连充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuotaShort(quotaToAdd), topUp.Money)
+		RecordTopupLog(topUp.UserId, withTopUpCreditOffset(message, settled, logger.FormatQuotaShort), callerIp, topUp.PaymentMethod, PaymentProviderAlipayDirect)
 		GrantTopupPackageBonus(topUp)
 	}
 	return nil
@@ -622,13 +613,14 @@ func RechargeWxpay(tradeNo string, callerIp string) error {
 		return errors.New("未提供支付单号")
 	}
 	var quotaToAdd int
+	var settled int64
 	topUp := &TopUp{}
 	refCol := "`trade_no`"
 	if common.UsingPostgreSQL {
 		refCol = `"trade_no"`
 	}
 	err := DB.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Set("gorm:query_option", "FOR UPDATE").Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(refCol+" = ?", tradeNo).First(topUp).Error; err != nil {
 			return errors.New("充值订单不存在")
 		}
 		if topUp.PaymentProvider != PaymentProviderWxpayDirect {
@@ -649,21 +641,18 @@ func RechargeWxpay(tradeNo string, callerIp string) error {
 		if err := tx.Save(topUp).Error; err != nil {
 			return err
 		}
-		if err := tx.Model(&User{}).Where("id = ?", topUp.UserId).Update("quota", gorm.Expr("quota + ?", quotaToAdd)).Error; err != nil {
-			return err
-		}
-		if err := recordCashInflowTx(tx, topUp.UserId, int64(quotaToAdd), topUp.Money,
-			FundSourceOnlinePay, FundRefTopUp, topUp.TradeNo, topUp.PaymentMethod); err != nil {
-			return err
-		}
-		return nil
+		reduced, err := creditTopUpTx(tx, topUp, int64(quotaToAdd), nil)
+		settled = reduced
+		return err
 	})
 	if err != nil {
 		common.SysError("wxpay direct topup failed: " + err.Error())
 		return errors.New("充值失败，请稍后重试")
 	}
 	if quotaToAdd > 0 {
-		RecordTopupLog(topUp.UserId, fmt.Sprintf("微信支付直连充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuotaShort(quotaToAdd), topUp.Money), callerIp, topUp.PaymentMethod, PaymentProviderWxpayDirect)
+		_ = InvalidateUserCache(topUp.UserId)
+		message := fmt.Sprintf("微信支付直连充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuotaShort(quotaToAdd), topUp.Money)
+		RecordTopupLog(topUp.UserId, withTopUpCreditOffset(message, settled, logger.FormatQuotaShort), callerIp, topUp.PaymentMethod, PaymentProviderWxpayDirect)
 		GrantTopupPackageBonus(topUp)
 	}
 	return nil
@@ -675,6 +664,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 	}
 
 	var quotaToAdd int
+	var settled int64
 	topUp := &TopUp{}
 
 	refCol := "`trade_no`"
@@ -683,7 +673,7 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 	}
 
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		err := tx.Set("gorm:query_option", "FOR UPDATE").Where(refCol+" = ?", tradeNo).First(topUp).Error
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where(refCol+" = ?", tradeNo).First(topUp).Error
 		if err != nil {
 			return errors.New("充值订单不存在")
 		}
@@ -711,16 +701,8 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 			return err
 		}
 
-		if err := tx.Model(&User{}).Where("id = ?", topUp.UserId).Update("quota", gorm.Expr("quota + ?", quotaToAdd)).Error; err != nil {
-			return err
-		}
-
-		if err := recordCashInflowTx(tx, topUp.UserId, int64(quotaToAdd), topUp.Money,
-			FundSourceOnlinePay, FundRefTopUp, topUp.TradeNo, topUp.PaymentMethod); err != nil {
-			return err
-		}
-
-		return nil
+		settled, err = creditTopUpTx(tx, topUp, int64(quotaToAdd), nil)
+		return err
 	})
 
 	if err != nil {
@@ -729,7 +711,9 @@ func RechargeWaffoPancake(tradeNo string) (err error) {
 	}
 
 	if quotaToAdd > 0 {
-		RecordLog(topUp.UserId, LogTypeTopup, fmt.Sprintf("Waffo Pancake充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuota(quotaToAdd), topUp.Money))
+		_ = InvalidateUserCache(topUp.UserId)
+		message := fmt.Sprintf("Waffo Pancake充值成功，充值额度: %v，支付金额: %.2f", logger.FormatQuota(quotaToAdd), topUp.Money)
+		RecordLog(topUp.UserId, LogTypeTopup, withTopUpCreditOffset(message, settled, logger.FormatQuota))
 	}
 
 	return nil

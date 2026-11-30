@@ -40,6 +40,8 @@ type BillingSession struct {
 	fundingSettled    bool // funding.Settle 已成功，资金来源已提交
 	settled           bool // Settle 全部完成（资金 + 令牌）
 	refunded          bool // Refund 已调用
+	refundDone        chan struct{}
+	refundErr         error
 	mu                sync.Mutex
 }
 
@@ -97,12 +99,27 @@ func (s *BillingSession) Settle(actualQuota int) error {
 
 // Refund 退还所有预扣费，幂等安全，异步执行。
 func (s *BillingSession) Refund(c *gin.Context) {
+	s.startRefund(c)
+}
+
+func (s *BillingSession) RefundAndWait(c *gin.Context) error {
+	if done := s.startRefund(c); done != nil {
+		<-done
+		return s.refundErr
+	}
+	return nil
+}
+
+func (s *BillingSession) startRefund(c *gin.Context) <-chan struct{} {
 	s.mu.Lock()
-	if s.settled || s.refunded || !s.needsRefundLocked() {
+	if s.refunded || !s.needsRefundLocked() {
+		done := s.refundDone
 		s.mu.Unlock()
-		return
+		return done
 	}
 	s.refunded = true
+	done := make(chan struct{})
+	s.refundDone = done
 	s.mu.Unlock()
 
 	logger.LogInfo(c, fmt.Sprintf("用户 %d 请求失败, 返还预扣费（token_quota=%s, funding=%s）",
@@ -124,22 +141,27 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	// 必须在收尾刷库之前做完。Shutdown 不会等处理函数自己起的 goroutine，晚于刷库就进了
 	// 再也没人刷的 store，晚于进程退出就会写到一半被杀。
 	common.GoCritical(func() {
+		defer close(done)
 		// 1) 退还资金来源
 		if err := funding.Refund(); err != nil {
+			s.refundErr = err
 			common.SysLog("error refunding billing source: " + err.Error())
 		}
 		if extraReserved > 0 && funding.Source() == BillingSourceSubscription && subscriptionId > 0 {
 			if err := model.PostConsumeUserSubscriptionDelta(subscriptionId, -int64(extraReserved)); err != nil {
+				s.refundErr = err
 				common.SysLog("error refunding subscription extra reserved quota: " + err.Error())
 			}
 		}
 		// 2) 退还令牌额度
 		if tokenConsumed > 0 && !isPlayground {
 			if err := model.IncreaseTokenQuota(tokenId, tokenKey, tokenConsumed); err != nil {
+				s.refundErr = err
 				common.SysLog("error refunding token quota: " + err.Error())
 			}
 		}
 	})
+	return done
 }
 
 // NeedsRefund 返回是否存在需要退还的预扣状态。
@@ -675,8 +697,8 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 
 // syncCreditConsumed 结算收尾：把本次消费造成的透支结转为信用欠款。
 //
-// 扣费侧照常扣 User.Quota、允许短暂透支为负；这里把负的那部分挪进 CreditUsed 并让
-// quota 归零，欠款从此有独立科目（应收账款），不与预付余额混在一个数字里。
+// 扣费侧照常扣 User.Quota、允许透支为负；这里只在剩余授信内把负余额挪进
+// CreditUsed，记入独立的应收账款科目。
 // 仅在 Settle 的 settled 闸门内执行一次，与 syncPointsConsumed 同构。
 //
 // 失败只记日志：服务已交付、钱已扣，不该因记账失败而报错给用户。漏结转的后果是
@@ -692,12 +714,15 @@ func (s *BillingSession) syncCreditConsumed(actualQuota int) {
 	//
 	// 用白名单（只有真正扣 quota 的来源才结转）而不是黑名单列出例外：再加资金来源时
 	// 漏改这里的默认结果是「不结转」，比「误结转别人的透支」安全得多。
+	walletQuota := actualQuota
 	switch s.funding.Source() {
-	case BillingSourceWallet, BillingSourceHybrid:
+	case BillingSourceWallet:
+	case BillingSourceHybrid:
+		walletQuota -= s.relayInfo.PointsConsumed
 	default:
 		return
 	}
-	settled, err := model.SettleOverdraftToCredit(s.relayInfo.UserId, int64(actualQuota))
+	settled, err := model.SettleOverdraftToCredit(s.relayInfo.UserId, int64(walletQuota))
 	if err != nil {
 		common.SysLog(fmt.Sprintf("failed to settle overdraft to credit (userId=%d): %s",
 			s.relayInfo.UserId, err.Error()))

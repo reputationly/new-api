@@ -102,7 +102,7 @@ func openExternalDB(t *testing.T, target externalTarget, dsn string) *gorm.DB {
 		&model.Task{}, &model.Midjourney{}, &model.QuotaData{}, &model.Redemption{},
 		&model.Checkin{}, &model.FundEntry{}, &model.BankTransferOrder{},
 		&model.SubscriptionPlan{}, &model.UserSubscription{},
-		&model.SubscriptionPreConsumeRecord{}, &model.ComputePointLot{}, &model.TopUp{},
+		&model.SubscriptionPreConsumeRecord{}, &model.ComputePointLot{}, &model.PointsLot{}, &model.TopUp{},
 	), "在 %s 上建表失败", target.name)
 
 	testHookAfterLogBatch = nil

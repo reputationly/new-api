@@ -1,10 +1,15 @@
 package model
 
 import (
+	"path/filepath"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 // 信用账户的两个写操作都是条件更新，守的是两条不变量：
@@ -49,6 +54,38 @@ func TestSetUserCreditLimit_RejectsBelowUsed(t *testing.T) {
 
 	// 恰好等于已用未结是允许的：额度用尽但不违反不变量
 	require.NoError(t, SetUserCreditLimit(602, 80000))
+}
+
+func TestSetUserCreditLimit_AccountsForPendingOverdraft(t *testing.T) {
+	truncateTables(t)
+	const id, used, pending = 641, 3000, 2000
+	seedCreditUser(t, id, 10000, used, 0)
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", id).Update("quota", -pending).Error)
+
+	check := func(wantLimit, wantUsed int64, wantQuota int) {
+		t.Helper()
+		var user User
+		require.NoError(t, DB.First(&user, id).Error)
+		require.Equal(t, wantLimit, user.CreditLimit)
+		require.Equal(t, wantUsed, user.CreditUsed)
+		require.Equal(t, wantQuota, user.Quota)
+	}
+	for _, limit := range []int64{4999, 0} {
+		err := SetUserCreditLimit(id, limit)
+		require.ErrorIs(t, err, ErrCreditLimitBelowUsed)
+		require.ErrorContains(t, err, "已用未结 "+logger.FormatQuota(used))
+		require.ErrorContains(t, err, "在途透支 "+logger.FormatQuota(pending))
+		check(10000, used, -pending)
+	}
+	require.NoError(t, SetUserCreditLimit(id, used+pending))
+	check(used+pending, used, -pending)
+	settled, err := SettleOverdraftToCredit(id, pending)
+	require.NoError(t, err)
+	require.EqualValues(t, pending, settled)
+	require.ErrorIs(t, SetUserCreditLimit(id, 0), ErrCreditLimitBelowUsed)
+	require.NoError(t, SettleUserCredit(id, used+pending))
+	require.NoError(t, SetUserCreditLimit(id, 0))
+	check(0, 0, 0)
 }
 
 func TestSettleUserCredit(t *testing.T) {
@@ -179,6 +216,30 @@ func TestSettleOverdraftToCredit_ThenSettleCredit(t *testing.T) {
 	require.Equal(t, int64(100000), limit-used, "授信额度完全恢复")
 }
 
+func TestSettleOverdraftToCredit_CapsAtRemainingCredit(t *testing.T) {
+	truncateTables(t)
+	const id, yuan = 626, common.QuotaPerYuan
+	seedCreditUser(t, id, 5*yuan, 3*yuan, 0)
+	require.NoError(t, DecreaseUserQuota(id, 4*yuan, true))
+
+	for _, tc := range []struct {
+		charge, settled, used, quota int
+	}{
+		{yuan, yuan, 4 * yuan, -4 * yuan},
+		{2 * yuan, yuan, 5 * yuan, -5 * yuan},
+		{yuan, 0, 5 * yuan, -6 * yuan},
+	} {
+		require.NoError(t, DecreaseUserQuota(id, tc.charge, true))
+		settled, err := SettleOverdraftToCredit(id, int64(tc.charge))
+		require.NoError(t, err)
+		require.EqualValues(t, tc.settled, settled)
+		var user User
+		require.NoError(t, DB.First(&user, id).Error)
+		require.EqualValues(t, tc.used, user.CreditUsed)
+		require.Equal(t, tc.quota, user.Quota)
+	}
+}
+
 // 并发归因：结转必须以「本次请求的消费额」封顶。
 //
 // 同一客户两个请求都透支、都还没结算时，先结算的那个若不封顶就会把两笔透支一起
@@ -220,7 +281,9 @@ func TestReduceUserCreditUsed(t *testing.T) {
 	truncateTables(t)
 	seedCreditUser(t, 626, 100000, 3000, 0)
 
-	require.NoError(t, ReduceUserCreditUsed(626, 1200))
+	reduced, err := ReduceUserCreditUsed(626, 1200)
+	require.NoError(t, err)
+	require.Equal(t, int64(1200), reduced)
 
 	limit, used, settled, err := GetUserCreditState(626)
 	require.NoError(t, err)
@@ -230,20 +293,181 @@ func TestReduceUserCreditUsed(t *testing.T) {
 	require.Equal(t, int64(100000), limit)
 }
 
-// 欠款不足以冲销时静默跳过，不把应收做成负数，也不中断退款主流程。
-func TestReduceUserCreditUsed_InsufficientIsNoOp(t *testing.T) {
+func TestReduceUserCreditUsed_CapsAtOutstandingDebt(t *testing.T) {
 	truncateTables(t)
 	seedCreditUser(t, 627, 100000, 500, 0)
 
-	require.NoError(t, ReduceUserCreditUsed(627, 2000), "退款主流程不该因此中断")
+	reduced, err := ReduceUserCreditUsed(627, 2000)
+	require.NoError(t, err, "退款主流程不该因此中断")
+	require.Equal(t, int64(500), reduced)
 
 	_, used, _, err := GetUserCreditState(627)
 	require.NoError(t, err)
-	require.Equal(t, int64(500), used, "宁可少冲一笔也不要把应收做成负数")
+	require.Zero(t, used, "多退的部分不会把应收做成负数")
+
+	reduced, err = ReduceUserCreditUsed(627, 2000)
+	require.NoError(t, err)
+	require.Zero(t, reduced)
+}
+
+func TestReduceUserCreditUsed_ConcurrentRefunds(t *testing.T) {
+	truncateTables(t)
+	seedCreditUser(t, 628, 100000, 500, 0)
+
+	type result struct {
+		amount int64
+		err    error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for range 2 {
+		go func() {
+			<-start
+			amount, err := ReduceUserCreditUsed(628, 400)
+			results <- result{amount, err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	require.NoError(t, first.err)
+	require.NoError(t, second.err)
+	require.ElementsMatch(t, []int64{400, 100}, []int64{first.amount, second.amount})
+	_, used, _, err := GetUserCreditState(628)
+	require.NoError(t, err)
+	require.Zero(t, used)
+}
+
+func TestReduceUserCreditUsed_ConcurrentSQLiteConnections(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(filepath.Join(t.TempDir(), "credit.db")+"?_pragma=busy_timeout(5000)"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(8)
+	oldDB := DB
+	DB = db
+	t.Cleanup(func() {
+		DB = oldDB
+		require.NoError(t, sqlDB.Close())
+	})
+	require.NoError(t, db.AutoMigrate(&User{}))
+	const uid = 629
+	seedCreditUser(t, uid, 100000, 2500, 0)
+
+	type result struct {
+		amount int64
+		err    error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 8)
+	for range cap(results) {
+		go func() {
+			<-start
+			amount, err := ReduceUserCreditUsed(uid, 400)
+			results <- result{amount, err}
+		}()
+	}
+	close(start)
+	var amounts []int64
+	for range cap(results) {
+		refund := <-results
+		assert.NoError(t, refund.err)
+		amounts = append(amounts, refund.amount)
+	}
+	require.ElementsMatch(t, []int64{400, 400, 400, 400, 400, 400, 100, 0}, amounts)
+	_, used, _, err := GetUserCreditState(uid)
+	require.NoError(t, err)
+	require.Zero(t, used)
 }
 
 // 授信感知的条件扣减：允许透支，但透支后的负余额不得超过可用授信。
 // 这是授信上限在扣费侧的唯一执行点——写在 WHERE 里，并发下也越不过去。
+func TestChargeLegacyWallet_ConcurrentChargesRespectCreditLimit(t *testing.T) {
+	truncateTables(t)
+	const id = 646
+	seedCreditUser(t, id, 5000, 0, 0)
+
+	type result struct {
+		credit int
+		err    error
+	}
+	start := make(chan struct{})
+	results := make(chan result, 2)
+	for range 2 {
+		go func() {
+			<-start
+			credit, err := ChargeLegacyWallet(id, 3000)
+			results <- result{credit: credit, err: err}
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	if first.err != nil {
+		first, second = second, first
+	}
+	require.NoError(t, first.err)
+	require.Equal(t, 3000, first.credit)
+	require.ErrorIs(t, second.err, ErrLegacyQuotaInsufficient)
+	require.Zero(t, second.credit)
+	credit, err := ChargeLegacyWallet(id, 2000)
+	require.NoError(t, err)
+	require.Equal(t, 2000, credit)
+	var user User
+	require.NoError(t, DB.First(&user, id).Error)
+	require.Zero(t, user.Quota)
+	require.EqualValues(t, 5000, user.CreditUsed)
+}
+
+func TestChargeLegacyWallet_CountsPendingOverdraft(t *testing.T) {
+	truncateTables(t)
+	const id = 647
+	seedCreditUser(t, id, 5000, 2000, 0)
+	require.NoError(t, DB.Model(&User{}).Where("id = ?", id).Update("quota", -1000).Error)
+	credit, err := ChargeLegacyWallet(id, 2001)
+	require.ErrorIs(t, err, ErrLegacyQuotaInsufficient)
+	require.Zero(t, credit)
+	var user User
+	require.NoError(t, DB.First(&user, id).Error)
+	require.Equal(t, -1000, user.Quota)
+	require.EqualValues(t, 2000, user.CreditUsed)
+}
+
+func TestChargeLegacyWallet_NoCreditKeepsBatchQuotaUpdates(t *testing.T) {
+	wasEnabled := common.BatchUpdateEnabled
+	common.BatchUpdateEnabled = true
+	t.Cleanup(func() {
+		FlushBatchUpdate()
+		common.BatchUpdateEnabled = wasEnabled
+	})
+	for _, tc := range []struct {
+		name   string
+		id     int
+		charge func(int, int) (int, error)
+	}{
+		{"regular", 648, ChargeLegacyWallet},
+		{"forced", 649, ChargeLegacyWalletForced},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncateTables(t)
+			id := tc.id
+			seedCreditUser(t, id, 0, 0, 0)
+			require.NoError(t, IncreaseUserQuota(id, 3000, false))
+			credit, err := tc.charge(id, 2500)
+			require.NoError(t, err)
+			require.Zero(t, credit)
+			quota, err := GetUserQuota(id, true)
+			require.NoError(t, err)
+			require.Zero(t, quota)
+			FlushBatchUpdate()
+			quota, err = GetUserQuota(id, true)
+			require.NoError(t, err)
+			require.Equal(t, 500, quota)
+			available, err := GetLegacyWalletAvailableQuota(id)
+			require.NoError(t, err)
+			require.EqualValues(t, quota, available)
+		})
+	}
+}
+
 func TestTryDecreaseUserQuotaWithinCredit(t *testing.T) {
 	truncateTables(t)
 	seedCreditUser(t, 631, 5000, 0, 0) // 授信 5000

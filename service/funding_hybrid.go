@@ -48,7 +48,7 @@ func (h *HybridFunding) layered() *LayeredFunding {
 	if h.engine == nil {
 		h.engine = &LayeredFunding{layers: []fundingLayer{
 			h.pointsLayer(),
-			h.walletLayer(),
+			h.walletLayer(false),
 		}}
 	}
 	return h.engine
@@ -111,7 +111,7 @@ func (h *HybridFunding) pointsLayer() fundingLayer {
 //     透支部分在结算时由 syncCreditConsumed 结转进 credit_used。
 //   - false（Settle 补扣，服务已交付）：无条件扣减，成本已发生允许欠费，
 //     与 WalletFunding.Settle 同语义（改成条件扣会造成结算失败但 token 已消耗）。
-func (h *HybridFunding) walletLayer() fundingLayer {
+func (h *HybridFunding) walletLayer(persist bool) fundingLayer {
 	return fundingLayer{
 		name:    "wallet",
 		counter: &h.walletConsumed,
@@ -132,7 +132,7 @@ func (h *HybridFunding) walletLayer() fundingLayer {
 			return amount, nil
 		},
 		giveBack: func(amount int) error {
-			return model.IncreaseUserQuota(h.userId, amount, false)
+			return model.IncreaseUserQuota(h.userId, amount, persist)
 		},
 	}
 }
@@ -199,5 +199,6 @@ func (h *HybridFunding) roundUpToWholePoints() {
 // Refund 按内部计数原路退还（积分 + 钱包）。与 WalletFunding.Refund 一样是非幂等加法，
 // 不可重试（幂等由 BillingSession.refunded 标志保证）。
 func (h *HybridFunding) Refund() error {
-	return h.layered().refundAll()
+	funding := LayeredFunding{layers: []fundingLayer{h.pointsLayer(), h.walletLayer(true)}}
+	return funding.refundAll()
 }

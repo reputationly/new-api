@@ -189,6 +189,7 @@ func ApproveBankTransferOrder(id int, reviewerId int, creditedFen int64, reviewR
 
 	var userId int
 	var amountFen int64
+	var settled int64
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		order := &BankTransferOrder{}
 		// 仅读取不可变字段（UserId/TradeNo）与存在性；状态判定交给下面的条件更新
@@ -234,11 +235,6 @@ func ApproveBankTransferOrder(id int, reviewerId int, creditedFen int64, reviewR
 			return err
 		}
 
-		if err := tx.Model(&User{}).Where("id = ?", order.UserId).
-			Update("quota", gorm.Expr("quota + ?", quotaToAdd)).Error; err != nil {
-			return err
-		}
-
 		// 入账流水。CashFen 取管理员确认的**实际到账**金额而非用户申报的 AmountFen——
 		// 申报与实收不符时以银行回单为准，营收只认真正进账的钱。
 		//
@@ -246,10 +242,8 @@ func ApproveBankTransferOrder(id int, reviewerId int, creditedFen int64, reviewR
 		// order 是上面 tx.First 取的**审批前**快照（见该处注释「仅读取不可变字段」），
 		// 而这两个值由本函数的条件 Updates(map) 写库，GORM 不回填结构体。
 		// 读 order.CreditedFen 拿到的是 pending 订单的 0，对公转账营收会被整体清零。
-		if _, err := insertFundEntryTx(tx, &FundEntry{
+		reduced, err := ApplyCashInflowTx(tx, FundEntry{
 			UserId:     order.UserId,
-			Account:    FundAccountCash,
-			Kind:       FundKindPrepay,
 			QuotaDelta: int64(quotaToAdd),
 			CashFen:    creditedFen,
 			Source:     FundSourceBankTransfer,
@@ -257,10 +251,12 @@ func ApproveBankTransferOrder(id int, reviewerId int, creditedFen int64, reviewR
 			RefId:      order.TradeNo,
 			OperatorId: reviewerId,
 			Remark:     reviewRemark,
-		}); err != nil {
+		}, nil)
+		if err != nil {
 			return err
 		}
 
+		settled = reduced
 		userId = order.UserId
 		amountFen = order.AmountFen
 		return nil
@@ -271,8 +267,9 @@ func ApproveBankTransferOrder(id int, reviewerId int, creditedFen int64, reviewR
 
 	// 事务外记录日志与缓存失效
 	// 格式对齐支付宝/微信直连：FormatQuotaShort 按额度展示类型 2 位小数（无浮点噪音）；支付金额=用户原始转账金额
-	RecordTopupLog(userId, fmt.Sprintf("对公转账充值成功，充值额度: %v，支付金额: %.2f（审核人 ID: %d）",
-		logger.FormatQuotaShort(quotaToAdd), common.FenToYuan(amountFen), reviewerId), callerIp, PaymentMethodBankTransfer, PaymentProviderBankTransfer)
+	message := fmt.Sprintf("对公转账充值成功，充值额度: %v，支付金额: %.2f（审核人 ID: %d）",
+		logger.FormatQuotaShort(quotaToAdd), common.FenToYuan(amountFen), reviewerId)
+	RecordTopupLog(userId, withTopUpCreditOffset(message, settled, logger.FormatQuotaShort), callerIp, PaymentMethodBankTransfer, PaymentProviderBankTransfer)
 	_ = InvalidateUserCache(userId)
 	return nil
 }

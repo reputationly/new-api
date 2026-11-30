@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // 管理员资金操作 —— 把原先含糊的「改额度」拆成四个语义明确的动作，每个动作都必须
@@ -59,26 +60,33 @@ func handleFundOperation(c *gin.Context, user *model.User, req ManageRequest) {
 			common.ApiErrorMsg(c, "请填写凭证号或合同号")
 			return
 		}
-		if err := model.IncreaseUserQuota(user.Id, req.Value, true); err != nil {
+		refId := model.NewAdminOpRefId()
+		var settled int64
+		err := model.DB.Transaction(func(tx *gorm.DB) error {
+			reduced, err := model.ApplyCashInflowTx(tx, model.FundEntry{
+				UserId:     user.Id,
+				QuotaDelta: int64(req.Value),
+				CashFen:    req.CashFen,
+				Source:     model.FundSourceAdminCash,
+				RefType:    model.FundRefAdminOp,
+				RefId:      refId,
+				OperatorId: adminId,
+				Remark:     buildFundRemark(ref, remark),
+			}, nil)
+			settled = reduced
+			return err
+		})
+		if err != nil {
 			common.ApiError(c, err)
 			return
 		}
-		refId := model.NewAdminOpRefId()
-		model.RecordFundEntry(&model.FundEntry{
-			UserId:     user.Id,
-			Account:    model.FundAccountCash,
-			Kind:       model.FundKindPrepay,
-			QuotaDelta: int64(req.Value),
-			CashFen:    req.CashFen,
-			Source:     model.FundSourceAdminCash,
-			RefType:    model.FundRefAdminOp,
-			RefId:      refId,
-			OperatorId: adminId,
-			Remark:     buildFundRemark(ref, remark),
-		})
-		model.RecordLogWithAdminInfo(user.Id, model.LogTypeManage,
-			fmt.Sprintf("管理员入账 %s（实收 %s，凭证 %s，流水 %s）",
-				logger.LogQuotaShort(req.Value), formatFen(req.CashFen), ref, refId), adminInfo)
+		_ = model.InvalidateUserCache(user.Id)
+		message := fmt.Sprintf("管理员入账 %s（实收 %s，凭证 %s，流水 %s）",
+			logger.LogQuotaShort(req.Value), formatFen(req.CashFen), ref, refId)
+		if settled > 0 {
+			message += fmt.Sprintf("（其中 %s 抵扣授信欠款）", logger.LogQuotaShort(int(settled)))
+		}
+		model.RecordLogWithAdminInfo(user.Id, model.LogTypeManage, message, adminInfo)
 
 	case FundOpGift:
 		// 赠送进积分池而非现金池：赠送一旦发成额度就混进 User.Quota，「真实入账」会虚高。
@@ -126,7 +134,7 @@ func handleFundOperation(c *gin.Context, user *model.User, req ManageRequest) {
 
 	case FundOpCreditGrant:
 		// 授信上限是绝对值设定而非增量：运营填的是「这个客户的额度是多少」。
-		// 不得低于已用未结，否则客户立刻处于超限停服状态，且应收口径会错乱。
+		// 已用未结和在途透支由模型层加锁校验。
 		if req.Value < 0 {
 			common.ApiErrorMsg(c, "授信上限不能为负")
 			return
@@ -136,11 +144,6 @@ func handleFundOperation(c *gin.Context, user *model.User, req ManageRequest) {
 			return
 		}
 		newLimit := int64(req.Value)
-		if newLimit < user.CreditUsed {
-			common.ApiErrorMsg(c, fmt.Sprintf("授信上限不得低于已用未结 %s",
-				logger.LogQuotaShort(int(user.CreditUsed))))
-			return
-		}
 		oldLimit := user.CreditLimit
 		if err := model.SetUserCreditLimit(user.Id, newLimit); err != nil {
 			common.ApiError(c, err)

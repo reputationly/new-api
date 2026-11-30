@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/logger"
 
 	"github.com/bytedance/gopkg/util/gopool"
 
@@ -23,27 +24,47 @@ import (
 //	CreditUsed >= CreditLimit 即欠款阻断
 
 var (
-	ErrCreditLimitBelowUsed = errors.New("授信上限不得低于已用未结")
-	ErrCreditSettleExceeds  = errors.New("核销额度超过已用未结或已被并发核销")
+	ErrCreditLimitBelowUsed    = errors.New("授信上限不得低于已用未结")
+	ErrCreditSettleExceeds     = errors.New("核销额度超过已用未结或已被并发核销")
+	ErrLegacyQuotaInsufficient = errors.New("用户额度不足")
 )
 
 // SetUserCreditLimit 设置授信上限（绝对值语义：运营填的是「这个客户的额度是多少」）。
 //
-// 条件更新保证不会把上限设到已用未结之下——那会让客户瞬间处于超限停服状态，
-// 且应收口径错乱。调用方已做过一次检查，这里是并发下的第二道门：两个管理员同时
-// 操作（一个调低上限、一个客户正在消费推高 credit_used）时靠 WHERE 兜住。
+// 已用包含尚未结转的负余额；行锁保证校验和修改使用同一份余额。
 func SetUserCreditLimit(id int, limit int64) error {
 	if limit < 0 {
 		return errors.New("授信上限不能为负")
 	}
-	result := DB.Model(&User{}).
-		Where("id = ? AND credit_used <= ?", id, limit).
-		Update("credit_limit", limit)
-	if result.Error != nil {
-		return result.Error
-	}
-	if result.RowsAffected == 0 {
-		return ErrCreditLimitBelowUsed
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		user, err := creditUserForUpdate(tx, id)
+		if err != nil {
+			return err
+		}
+		var row User
+		if err := user.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("quota", "credit_limit", "credit_used").Take(&row).Error; err != nil {
+			return err
+		}
+		pending := max(0, -int64(row.Quota))
+		used := row.CreditUsed
+		unsettled := pending
+		if limit == 0 && row.CreditLimit > 0 && pending > 0 {
+			if err := settleOverdraftToCreditTx(user, pending).Error; err != nil {
+				return err
+			}
+			used += pending
+			unsettled = 0
+		}
+		if limit < used || limit-used < unsettled {
+			// 拒绝关闭时回滚结转，仍由在途消费完成结算并记录授信承担额。
+			return fmt.Errorf("%w：已用未结 %s，在途透支 %s", ErrCreditLimitBelowUsed,
+				logger.FormatQuota(int(row.CreditUsed)), logger.FormatQuota(int(pending)))
+		}
+		return user.Update("credit_limit", limit).Error
+	})
+	if err != nil {
+		return err
 	}
 	// 延迟双删：GetUserCache 未命中时读库、再异步回填缓存。若回填前读到的是改前的
 	// 行，缓存会带着旧 CreditLimit 活到 TTL——hasCreditLine 据此把授信用户的 quota
@@ -96,7 +117,7 @@ func GetUserCreditState(id int) (limit, used, settled int64, err error) {
 //
 // 这是「授信接入扣费链路」的核心一步，也是唯一一步。扣费侧一行未改——照常扣
 // User.Quota、照常允许短暂透支为负（DecreaseUserQuota 本就是无条件递减）；结算完成后
-// 由本函数把负的那部分挪进 CreditUsed 并让 quota 归零。
+// 由本函数在剩余授信内把负余额挪进 CreditUsed，超出的部分留在 quota。
 //
 // 为什么不在扣费时按「先现金后信用」分流：那需要在扣费热路径上做两步条件更新，
 // 且要改 HybridFunding 里那段被多轮 review 打磨过的分支。而结转方案同时避开了
@@ -108,8 +129,7 @@ func GetUserCreditState(id int) (limit, used, settled int64, err error) {
 // 用事务内「行锁读 + 条件更新」而非单条 UPDATE：单条语句写得出
 // （SET credit_used = credit_used - quota, quota = 0）但拿不到结转额，
 // 而日志要记 CreditConsumed。PG/MySQL 下 FOR UPDATE 让并发结算排队，条件更新必然命中——
-// 纯乐观锁在单用户高 QPS 下会三次重试耗尽、整笔漏结转。SQLite 驱动忽略行锁子句
-// （写本就整库串行），由 WHERE quota = ? 与重试兜底。
+// 纯乐观锁在单用户高 QPS 下会三次重试耗尽、整笔漏结转。SQLite 在读之前取得写锁。
 //
 // 读到的 quota 必须是最新值：授信用户的 quota 写入不走批量队列（见 hasCreditLine），
 // 否则队列里未落库的补扣会让这里读到旧值而少结转。
@@ -126,26 +146,29 @@ func SettleOverdraftToCredit(id int, maxAmount int64) (settled int64, err error)
 	}
 	// 无锁预检：每个钱包/混扣请求都会走到这里，未开授信或没有透支的（绝大多数）
 	// 不该为此开事务、拿行锁——行锁会挡住同一用户并发的预扣 UPDATE。
-	var probe struct {
+	type overdraft struct {
 		Quota       int
 		CreditLimit int64
+		CreditUsed  int64
 	}
+	var probe overdraft
 	if err = DB.Model(&User{}).Where("id = ?", id).
-		Select("quota", "credit_limit").Scan(&probe).Error; err != nil {
+		Select("quota", "credit_limit", "credit_used").Scan(&probe).Error; err != nil {
 		return 0, err
 	}
-	if probe.CreditLimit <= 0 || probe.Quota >= 0 {
+	if probe.CreditLimit <= 0 || probe.CreditLimit <= probe.CreditUsed || probe.Quota >= 0 {
 		return 0, nil
 	}
 	for attempt := 0; attempt < 3; attempt++ {
 		var done bool
 		err = DB.Transaction(func(tx *gorm.DB) error {
-			var row struct {
-				Quota       int
-				CreditLimit int64
+			user, err := creditUserForUpdate(tx, id)
+			if err != nil {
+				return err
 			}
-			if err := tx.Model(&User{}).Clauses(clause.Locking{Strength: "UPDATE"}).
-				Where("id = ?", id).Select("quota", "credit_limit").Scan(&row).Error; err != nil {
+			var row overdraft
+			if err := user.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Select("quota", "credit_limit", "credit_used").Scan(&row).Error; err != nil {
 				return err
 			}
 			// 未开授信的用户不结转。他们的负余额来自结算补扣（服务已交付、允许欠费，
@@ -153,19 +176,12 @@ func SettleOverdraftToCredit(id int, maxAmount int64) (settled int64, err error)
 			// 把它记成应收账款没有依据，还会让「授信敞口」= limit − used 变成负数。
 			// 保持为负 quota 即改动前的既有语义：下次充值自然填平，现金账照样自洽
 			// （那笔超支已计入现金消耗，期初 − 消耗 == 负余额，等式成立）。
-			if row.CreditLimit <= 0 || row.Quota >= 0 {
+			amount := min(max(0, -int64(row.Quota)), maxAmount, max(0, row.CreditLimit-row.CreditUsed))
+			if row.CreditLimit <= 0 || amount == 0 {
 				done = true
 				return nil
 			}
-			amount := min(int64(-row.Quota), maxAmount)
-			res := tx.Model(&User{}).
-				Where("id = ? AND quota = ?", id, row.Quota).
-				Updates(map[string]interface{}{
-					"credit_used": gorm.Expr("credit_used + ?", amount),
-					// 加而非置 0：封顶后可能只结转了一部分，余下的透支留给并发的
-					// 那个请求结算时处理。
-					"quota": gorm.Expr("quota + ?", amount),
-				})
+			res := settleOverdraftToCreditTx(user.Where("quota = ?", row.Quota), amount)
 			if res.Error != nil {
 				return res.Error
 			}
@@ -198,31 +214,133 @@ func SettleOverdraftToCredit(id int, maxAmount int64) (settled int64, err error)
 	return 0, nil
 }
 
+func settleOverdraftToCreditTx(user *gorm.DB, amount int64) *gorm.DB {
+	return user.Updates(map[string]interface{}{
+		"credit_used": gorm.Expr("credit_used + ?", amount),
+		// 加而非置 0：封顶后可能只结转了一部分，余下由对应请求结算。
+		"quota": gorm.Expr("quota + ?", amount),
+	})
+}
+
+// ChargeLegacyWallet records only the overdraft created by this charge.
+func ChargeLegacyWallet(id, amount int) (int, error) {
+	return chargeLegacyWallet(id, amount, false)
+}
+
+func ChargeLegacyWalletForced(id, amount int) (int, error) {
+	return chargeLegacyWallet(id, amount, true)
+}
+
+func GetLegacyWalletAvailableQuota(id int) (int64, error) {
+	if !hasCreditLine(id) {
+		quota, err := GetUserQuota(id, false)
+		return int64(quota), err
+	}
+	user, err := GetUserCache(id)
+	if err != nil {
+		return 0, err
+	}
+	return int64(user.Quota) + max(0, user.CreditLimit-user.CreditUsed), nil
+}
+
+func chargeLegacyWallet(id, amount int, force bool) (int, error) {
+	if amount <= 0 {
+		return 0, nil
+	}
+	if !hasCreditLine(id) {
+		return 0, DecreaseUserQuota(id, amount, false)
+	}
+	var credit int
+	var walletOnly bool
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		user, err := creditUserForUpdate(tx, id)
+		if err != nil {
+			return err
+		}
+		var row User
+		if err := user.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("quota", "credit_limit", "credit_used").Take(&row).Error; err != nil {
+			return err
+		}
+		if row.CreditLimit <= 0 {
+			walletOnly = true
+			return nil
+		}
+		pending := max(0, -int64(row.Quota))
+		remaining := row.CreditLimit - row.CreditUsed
+		if !force && int64(row.Quota)-int64(amount) < -remaining {
+			return ErrLegacyQuotaInsufficient
+		}
+		overdraft := int64(amount - min(amount, max(0, row.Quota)))
+		credit = int(min(overdraft, max(0, remaining-pending)))
+		if err := user.Update("quota", gorm.Expr("quota - ?", amount)).Error; err != nil {
+			return err
+		}
+		if credit > 0 {
+			return settleOverdraftToCreditTx(user, int64(credit)).Error
+		}
+		return nil
+	})
+	if err != nil {
+		return 0, err
+	}
+	if walletOnly {
+		return 0, DecreaseUserQuota(id, amount, false)
+	}
+	if err := invalidateUserCache(id); err != nil {
+		common.SysLog(fmt.Sprintf("legacy wallet charged but cache invalidation failed: user=%d err=%s", id, err))
+	}
+	return credit, nil
+}
+
+func creditUserForUpdate(tx *gorm.DB, id int) (*gorm.DB, error) {
+	user := tx.Model(&User{}).Where("id = ?", id).Session(&gorm.Session{})
+	// SQLite 不支持 FOR UPDATE，先用空操作 UPDATE 取得写锁，避免读后升级锁失败。
+	if tx.Dialector.Name() == common.DatabaseTypeSQLite {
+		if err := user.UpdateColumn("credit_used", gorm.Expr("credit_used")).Error; err != nil {
+			return nil, err
+		}
+	}
+	return user, nil
+}
+
 // ReduceUserCreditUsed 冲销欠款（退款原路返回授信，不是回款核销）。
 //
 // 与 SettleUserCredit 的区别：那个是客户真的付了钱、要计营收并累加 CreditSettled；
 // 这个是服务没交付所以欠款本就不该存在，只减 CreditUsed、不动 CreditSettled、不计营收。
 // 混用会让「累计已回款」虚高，对账时看到一笔并不存在的回款。
 //
-// 条件更新保证不减成负数：并发下若欠款已被回款核销掉，这里就什么都不做——
-// 宁可少冲一笔（客户仍欠着、可人工核）也不要把应收做成负数。
-func ReduceUserCreditUsed(id int, amount int64) error {
+// 加锁后按最新欠款计算，返回事务实际冲销额。
+func ReduceUserCreditUsed(id int, amount int64) (int64, error) {
 	if amount <= 0 {
-		return nil
+		return 0, nil
 	}
-	result := DB.Model(&User{}).
-		Where("id = ? AND credit_used >= ?", id, amount).
-		Update("credit_used", gorm.Expr("credit_used - ?", amount))
-	if result.Error != nil {
-		return result.Error
+	var reduced int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		user, err := creditUserForUpdate(tx, id)
+		if err != nil {
+			return err
+		}
+		var row struct{ CreditUsed int64 }
+		if err := user.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("credit_used").Scan(&row).Error; err != nil {
+			return err
+		}
+		reduced = min(amount, max(row.CreditUsed, 0))
+		if reduced == 0 {
+			return nil
+		}
+		return user.Update("credit_used", gorm.Expr("credit_used - ?", reduced)).Error
+	})
+	if err != nil {
+		return 0, err
 	}
-	if result.RowsAffected == 0 {
-		// 欠款已不足以冲销（被回款核销或并发冲销过），不视为错误：
-		// 退款主流程不该因此中断，差额由每日自洽校验暴露。
-		common.SysLog(fmt.Sprintf("credit reduce skipped: user=%d amount=%d (insufficient credit_used)", id, amount))
-		return nil
+	if reduced > 0 {
+		if err := invalidateUserCache(id); err != nil {
+			common.SysLog(fmt.Sprintf("credit reduced but cache invalidation failed: user=%d amount=%d err=%s", id, reduced, err))
+		}
 	}
-	return invalidateUserCache(id)
+	return reduced, nil
 }
 
 // TryDecreaseUserQuotaWithinCredit 条件扣减：允许透支，但透支后的负余额不得超过

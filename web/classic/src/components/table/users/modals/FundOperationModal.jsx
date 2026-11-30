@@ -177,6 +177,15 @@ export default function FundOperationModal(props) {
       case 'prepay':
         return (
           <>
+            {hasDebt && (
+              <Banner
+                type='info'
+                description={t('有未结欠款 ¥{{amount}}，入账将先抵扣欠款', {
+                  amount: quotaToDisplayAmount(state.credit_used).toFixed(2),
+                })}
+                closeIcon={null}
+              />
+            )}
             <Form.InputNumber
               field='received'
               label={t('实收金额（元）')}
