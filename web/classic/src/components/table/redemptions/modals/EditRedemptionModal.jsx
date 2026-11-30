@@ -28,7 +28,7 @@ import {
   getCurrencyConfig,
 } from '../../../../helpers';
 import {
-  formatQuotaDisplayAmount,
+  quotaToDisplayAmount,
   displayAmountToQuota,
   pointsToQuota,
   quotaToPoints,
@@ -66,7 +66,7 @@ export const buildRedemptionInitValues = (pointsEnabled) => ({
   name: '',
   reward_type: pointsEnabled ? 'points' : 'quota',
   quota: 100000,
-  amount: Number(formatQuotaDisplayAmount(100000, 6)),
+  amount: Number(quotaToDisplayAmount(100000).toFixed(6)),
   points: 500,
   count: 1,
   expired_time: null,
@@ -104,7 +104,7 @@ const EditRedemptionModal = (props) => {
       } else {
         data.expired_time = new Date(data.expired_time * 1000);
       }
-      data.amount = Number(formatQuotaDisplayAmount(data.quota || 0, 6));
+      data.amount = Number(quotaToDisplayAmount(data.quota || 0).toFixed(6));
       if (data.reward_type === 'points') {
         data.points = quotaToPoints(data.quota || 0);
       }
@@ -467,7 +467,7 @@ const EditRedemptionModal = (props) => {
                               formApiRef.current?.setValue('quota', quota);
                               formApiRef.current?.setValue(
                                 'amount',
-                                Number(formatQuotaDisplayAmount(quota, 6)),
+                                Number(quotaToDisplayAmount(quota).toFixed(6)),
                               );
                             }}
                             style={{ width: '100%' }}

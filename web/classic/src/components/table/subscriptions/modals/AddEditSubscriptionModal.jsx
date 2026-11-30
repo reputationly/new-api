@@ -41,7 +41,7 @@ import {
 import { Clock, RefreshCw, Coins, ShieldCheck } from 'lucide-react';
 import { API, showError, showSuccess } from '../../../../helpers';
 import {
-  formatQuotaDisplayAmount,
+  quotaToDisplayAmount,
   displayAmountToQuota,
   quotaToComputePoints,
   computePointsToQuota,
@@ -132,7 +132,9 @@ const AddEditSubscriptionModal = ({
       enabled: p.enabled !== false,
       sort_order: Number(p.sort_order || 0),
       max_purchase_per_user: Number(p.max_purchase_per_user || 0),
-      total_amount: Number(formatQuotaDisplayAmount(p.total_amount || 0, 2)),
+      total_amount: Number(
+        quotaToDisplayAmount(p.total_amount || 0).toFixed(2),
+      ),
       upgrade_group: p.upgrade_group || '',
       stripe_price_id: p.stripe_price_id || '',
       creem_product_id: p.creem_product_id || '',

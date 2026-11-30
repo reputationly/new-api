@@ -18,7 +18,7 @@ import PointsExpireField, {
 } from './PointsExpireField';
 import {
   displayAmountToQuota,
-  formatQuotaDisplayAmount,
+  quotaToDisplayAmount,
   quotaToPoints,
 } from '../../../../helpers/quota';
 
@@ -181,7 +181,7 @@ export default function FundOperationModal(props) {
               <Banner
                 type='info'
                 description={t('有未结欠款 ¥{{amount}}，入账将先抵扣欠款', {
-                  amount: formatQuotaDisplayAmount(state.credit_used, 2),
+                  amount: quotaToDisplayAmount(state.credit_used).toFixed(2),
                 })}
                 closeIcon={null}
               />
@@ -261,7 +261,7 @@ export default function FundOperationModal(props) {
               value={form.limit}
               onChange={setField('limit')}
               style={{ width: '100%' }}
-              extraText={`${t('当前已用未结')} ${formatQuotaDisplayAmount(state.credit_used, 2)} ${t('元')}，${t('上限不得低于该值')}`}
+              extraText={`${t('当前已用未结')} ${quotaToDisplayAmount(state.credit_used).toFixed(2)} ${t('元')}，${t('上限不得低于该值')}`}
             />
             <Form.Input
               field='ref'
@@ -291,7 +291,7 @@ export default function FundOperationModal(props) {
               onChange={setField('received')}
               disabled={!hasDebt}
               style={{ width: '100%' }}
-              extraText={`${t('已用未结')} ${formatQuotaDisplayAmount(state.credit_used, 2)} ${t('元')}`}
+              extraText={`${t('已用未结')} ${quotaToDisplayAmount(state.credit_used).toFixed(2)} ${t('元')}`}
             />
             <Form.Input
               field='ref'
@@ -332,7 +332,7 @@ export default function FundOperationModal(props) {
         <Space spacing={16} wrap>
           <Text type='tertiary'>
             {t('现金余额')}{' '}
-            <Text strong>¥{formatQuotaDisplayAmount(state.quota, 2)}</Text>
+            <Text strong>¥{quotaToDisplayAmount(state.quota).toFixed(2)}</Text>
           </Text>
           <Text type='tertiary'>
             {t('积分')}{' '}
@@ -341,13 +341,14 @@ export default function FundOperationModal(props) {
           <Text type='tertiary'>
             {t('信用')}{' '}
             <Text strong>
-              ¥{formatQuotaDisplayAmount(state.credit_used, 2)} / ¥
-              {formatQuotaDisplayAmount(state.credit_limit, 2)}
+              ¥{quotaToDisplayAmount(state.credit_used).toFixed(2)} / ¥
+              {quotaToDisplayAmount(state.credit_limit).toFixed(2)}
             </Text>
             {creditAvailable > 0 && state.credit_limit > 0 && (
               <Text type='tertiary'>
                 {' '}
-                （{t('可用')} ¥{formatQuotaDisplayAmount(creditAvailable, 2)}）
+                （{t('可用')} ¥
+                {quotaToDisplayAmount(creditAvailable).toFixed(2)}）
               </Text>
             )}
             {/* 结算时服务已交付，欠款可以超过上限（下一次请求被拒）——标出来，
@@ -355,8 +356,9 @@ export default function FundOperationModal(props) {
             {creditAvailable < 0 && state.credit_limit > 0 && (
               <Text type='warning'>
                 {' '}
-                （{t('已超出')} ¥{formatQuotaDisplayAmount(-creditAvailable, 2)}
-                ，{t('新请求会被拒绝')}）
+                （{t('已超出')} ¥
+                {quotaToDisplayAmount(-creditAvailable).toFixed(2)}，
+                {t('新请求会被拒绝')}）
               </Text>
             )}
           </Text>

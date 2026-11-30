@@ -30,7 +30,7 @@ import {
   selectFilter,
 } from '../../../../helpers';
 import {
-  formatQuotaDisplayAmount,
+  quotaToDisplayAmount,
   displayAmountToQuota,
   getQuotaPerYuan,
   getUsdExchangeRate,
@@ -193,7 +193,7 @@ const EditTokenModal = (props) => {
         data.model_limits = [];
       }
       data.remain_amount = Number(
-        formatQuotaDisplayAmount(data.remain_quota || 0, 6),
+        quotaToDisplayAmount(data.remain_quota || 0).toFixed(6),
       );
       if (formApiRef.current) {
         formApiRef.current.setValues({ ...getInitValues(), ...data });
@@ -623,7 +623,7 @@ const EditTokenModal = (props) => {
                           formApiRef.current?.setValue('remain_quota', quota);
                           formApiRef.current?.setValue(
                             'remain_amount',
-                            Number(formatQuotaDisplayAmount(quota, 6)),
+                            Number(quotaToDisplayAmount(quota).toFixed(6)),
                           );
                         }}
                         style={{ width: '100%' }}
