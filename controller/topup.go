@@ -21,6 +21,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/samber/lo"
 	"github.com/shopspring/decimal"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func GetTopUpInfo(c *gin.Context) {
@@ -503,10 +505,6 @@ func EpayNotify(c *gin.Context) {
 	verifyInfo, err := client.Verify(params)
 	if err == nil && verifyInfo.VerifyStatus {
 		logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 webhook 验签成功 trade_no=%s callback_type=%s trade_status=%s client_ip=%s verify_info=%q", verifyInfo.ServiceTradeNo, verifyInfo.Type, verifyInfo.TradeStatus, c.ClientIP(), common.GetJsonString(verifyInfo)))
-		_, err := c.Writer.Write([]byte("success"))
-		if err != nil {
-			logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 webhook 响应写入失败 trade_no=%s client_ip=%s error=%q", verifyInfo.ServiceTradeNo, c.ClientIP(), err.Error()))
-		}
 	} else {
 		_, err := c.Writer.Write([]byte("fail"))
 		if err != nil {
@@ -523,61 +521,69 @@ func EpayNotify(c *gin.Context) {
 	if verifyInfo.TradeStatus == epay.StatusTradeSuccess {
 		LockOrder(verifyInfo.ServiceTradeNo)
 		defer UnlockOrder(verifyInfo.ServiceTradeNo)
-		topUp := model.GetTopUpByTradeNo(verifyInfo.ServiceTradeNo)
-		if topUp == nil {
-			logger.LogWarn(c.Request.Context(), fmt.Sprintf("易支付 回调订单不存在 trade_no=%s callback_type=%s client_ip=%s verify_info=%q", verifyInfo.ServiceTradeNo, verifyInfo.Type, c.ClientIP(), common.GetJsonString(verifyInfo)))
+		if err := applyEpayTopUp(c, verifyInfo.ServiceTradeNo, verifyInfo.Type); err != nil {
+			logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 入账失败 trade_no=%s client_ip=%s error=%q", verifyInfo.ServiceTradeNo, c.ClientIP(), err.Error()))
+			_, _ = c.Writer.Write([]byte("fail"))
 			return
-		}
-		if topUp.PaymentProvider != model.PaymentProviderEpay {
-			logger.LogWarn(c.Request.Context(), fmt.Sprintf("易支付 订单支付网关不匹配 trade_no=%s order_provider=%s callback_type=%s client_ip=%s", verifyInfo.ServiceTradeNo, topUp.PaymentProvider, verifyInfo.Type, c.ClientIP()))
-			return
-		}
-		if topUp.Status == common.TopUpStatusPending {
-			quotaPerUSD := billing_setting.QuotaPerUSD()
-			if quotaPerUSD <= 0 {
-				logger.LogError(c.Request.Context(), "易支付入账失败：全局模型源汇率未配置")
-				return
-			}
-			if topUp.PaymentMethod != verifyInfo.Type {
-				logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 实际支付方式与订单不同 trade_no=%s order_payment_method=%s actual_type=%s client_ip=%s", verifyInfo.ServiceTradeNo, topUp.PaymentMethod, verifyInfo.Type, c.ClientIP()))
-				topUp.PaymentMethod = verifyInfo.Type
-			}
-			topUp.Status = common.TopUpStatusSuccess
-			err := topUp.Update()
-			if err != nil {
-				logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 更新充值订单失败 trade_no=%s user_id=%d client_ip=%s error=%q topup=%q", topUp.TradeNo, topUp.UserId, c.ClientIP(), err.Error(), common.GetJsonString(topUp)))
-				return
-			}
-			//user, _ := model.GetUserById(topUp.UserId, false)
-			//user.Quota += topUp.Amount * 500000
-			dAmount := decimal.NewFromInt(int64(topUp.Amount))
-			dQuotaPerUnit := decimal.NewFromFloat(quotaPerUSD)
-			quotaToAdd := int(dAmount.Mul(dQuotaPerUnit).IntPart())
-			err = model.IncreaseUserQuota(topUp.UserId, quotaToAdd, true)
-			if err != nil {
-				logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 更新用户额度失败 trade_no=%s user_id=%d client_ip=%s quota_to_add=%d error=%q topup=%q", topUp.TradeNo, topUp.UserId, c.ClientIP(), quotaToAdd, err.Error(), common.GetJsonString(topUp)))
-				return
-			}
-			// 入账流水。这条路径的余额变更不在事务内（IncreaseUserQuota 是独立调用），
-			// 故用 best-effort 记账：主流程是「用户的钱已经到账」，不该因记账失败而中断。
-			// 漏记由每日自洽校验兜底发现。幂等键取 trade_no，回调重投只记一次。
-			model.RecordFundEntry(&model.FundEntry{
-				UserId:     topUp.UserId,
-				Account:    model.FundAccountCash,
-				Kind:       model.FundKindPrepay,
-				QuotaDelta: int64(quotaToAdd),
-				CashFen:    model.YuanToFen(topUp.Money),
-				Source:     model.FundSourceOnlinePay,
-				RefType:    model.FundRefTopUp,
-				RefId:      topUp.TradeNo,
-				Remark:     topUp.PaymentMethod,
-			})
-			logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 充值成功 trade_no=%s user_id=%d client_ip=%s quota_to_add=%d money=%.2f topup=%q", topUp.TradeNo, topUp.UserId, c.ClientIP(), quotaToAdd, topUp.Money, common.GetJsonString(topUp)))
-			model.RecordTopupLog(topUp.UserId, fmt.Sprintf("使用在线充值成功，充值金额: %v，支付金额：%f", logger.LogQuota(quotaToAdd), topUp.Money), c.ClientIP(), topUp.PaymentMethod, "epay")
 		}
 	} else {
 		logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 webhook 忽略事件 trade_no=%s callback_type=%s trade_status=%s client_ip=%s verify_info=%q", verifyInfo.ServiceTradeNo, verifyInfo.Type, verifyInfo.TradeStatus, c.ClientIP(), common.GetJsonString(verifyInfo)))
 	}
+	if _, err := c.Writer.Write([]byte("success")); err != nil {
+		logger.LogError(c.Request.Context(), fmt.Sprintf("易支付 webhook 响应写入失败 trade_no=%s client_ip=%s error=%q", verifyInfo.ServiceTradeNo, c.ClientIP(), err.Error()))
+	}
+}
+
+func applyEpayTopUp(c *gin.Context, tradeNo, paymentMethod string) error {
+	var topUp model.TopUp
+	var quota, settled int64
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("trade_no = ?", tradeNo).First(&topUp).Error; err != nil {
+			return err
+		}
+		if topUp.PaymentProvider != model.PaymentProviderEpay {
+			return model.ErrPaymentMethodMismatch
+		}
+		if topUp.Status != common.TopUpStatusPending {
+			return nil
+		}
+		quotaPerUSD := billing_setting.QuotaPerUSD()
+		if quotaPerUSD <= 0 {
+			return fmt.Errorf("易支付入账失败：全局模型源汇率未配置")
+		}
+		quota = decimal.NewFromInt(topUp.Amount).Mul(decimal.NewFromFloat(quotaPerUSD)).IntPart()
+		if topUp.PaymentMethod != paymentMethod {
+			logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 实际支付方式与订单不同 trade_no=%s order_payment_method=%s actual_type=%s client_ip=%s", tradeNo, topUp.PaymentMethod, paymentMethod, c.ClientIP()))
+			topUp.PaymentMethod = paymentMethod
+		}
+		topUp.Status = common.TopUpStatusSuccess
+		if err := tx.Save(&topUp).Error; err != nil {
+			return err
+		}
+		reduced, err := model.ApplyCashInflowTx(tx, model.FundEntry{
+			UserId:     topUp.UserId,
+			QuotaDelta: quota,
+			CashFen:    model.YuanToFen(topUp.Money),
+			Source:     model.FundSourceOnlinePay,
+			RefType:    model.FundRefTopUp,
+			RefId:      tradeNo,
+			Remark:     topUp.PaymentMethod,
+		}, nil)
+		settled = reduced
+		return err
+	})
+	if err != nil || quota == 0 {
+		return err
+	}
+	_ = model.InvalidateUserCache(topUp.UserId)
+	logger.LogInfo(c.Request.Context(), fmt.Sprintf("易支付 充值成功 trade_no=%s user_id=%d client_ip=%s quota_to_add=%d money=%.2f topup=%q", tradeNo, topUp.UserId, c.ClientIP(), quota, topUp.Money, common.GetJsonString(topUp)))
+	message := fmt.Sprintf("使用在线充值成功，充值金额: %v，支付金额：%f", logger.LogQuota(int(quota)), topUp.Money)
+	if settled > 0 {
+		message += fmt.Sprintf("（其中 %s 抵扣授信欠款）", logger.LogQuota(int(settled)))
+	}
+	model.RecordTopupLog(topUp.UserId, message, c.ClientIP(), topUp.PaymentMethod, "epay")
+	return nil
 }
 
 func RequestAmount(c *gin.Context) {

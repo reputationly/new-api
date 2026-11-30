@@ -1,9 +1,11 @@
 package model
 
 import (
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 
@@ -140,31 +142,54 @@ func YuanToFen(yuan float64) int64 {
 	return decimal.NewFromFloat(yuan).Mul(decimal.NewFromInt(100)).Round(0).IntPart()
 }
 
-// recordCashInflowTx 在到账事务内落一条现金入账流水（预付充值/套餐售卖共用）。
-//
-// 必须与余额变更同事务：余额改了流水没落会让自洽校验长期不平，而那个告警本来是用来
-// 发现「有代码绕过流水表」的。幂等键取业务单号，支付回调重投与手工补单都只记一次营收。
-//
-// ⚠️ moneyYuan 必须是**人民币元**。现网启用的渠道（支付宝/微信直连、易支付、对公转账）
-// 的 TopUp.Money 都是人民币，故直接换算。
-// 但 Stripe 的 Money 是**美元**（GetChargedAmount 不乘汇率，见 ManualCompleteTopUp 内
-// 「Money 代表…美元数量」的注释），Creem / Waffo 的币种则取决于运营在对应平台配置的
-// 产品价，代码无法静态判定。这三家现网确定不会启用；**若日后启用，必须先在调用处把
-// 金额折成人民币**，否则营收会按 1:1 记账（Stripe 约少记 7.3 倍）。
-func recordCashInflowTx(tx *gorm.DB, userId int, quotaDelta int64, moneyYuan float64,
-	source, refType, refId, remark string) error {
-	_, err := insertFundEntryTx(tx, &FundEntry{
-		UserId:     userId,
-		Account:    FundAccountCash,
-		Kind:       FundKindPrepay,
-		QuotaDelta: quotaDelta,
-		CashFen:    YuanToFen(moneyYuan),
-		Source:     source,
-		RefType:    refType,
-		RefId:      refId,
-		Remark:     remark,
-	})
-	return err
+// ApplyCashInflowTx 先核销授信欠款，再入钱包。订单状态、账户变更和流水必须同事务提交。
+// entry 的 QuotaDelta 表示拆分前的入账额度；调用方在提交后失效用户缓存。
+func ApplyCashInflowTx(tx *gorm.DB, entry FundEntry, userUpdates map[string]interface{}) (int64, error) {
+	if entry.QuotaDelta <= 0 {
+		return 0, errors.New("无效的充值额度")
+	}
+	var user User
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("credit_used").First(&user, entry.UserId).Error; err != nil {
+		return 0, err
+	}
+	settled := min(entry.QuotaDelta, user.CreditUsed)
+	settledFen := decimal.NewFromInt(entry.CashFen).Mul(decimal.NewFromInt(settled)).
+		DivRound(decimal.NewFromInt(entry.QuotaDelta), 0).IntPart()
+	prepay := entry
+	prepay.Account, prepay.Kind = FundAccountCash, FundKindPrepay
+	prepay.QuotaDelta -= settled
+	prepay.CashFen -= settledFen
+	inserted, err := insertFundEntryTx(tx, &prepay)
+	if err != nil || !inserted {
+		return 0, err
+	}
+	if settled > 0 {
+		entry.Account, entry.Kind = FundAccountCredit, FundKindARSettle
+		entry.QuotaDelta, entry.CashFen = -settled, settledFen
+		if utf8.RuneCountInString(entry.RefId) > 61 {
+			digest := sha256.Sum256([]byte(entry.RefId))
+			entry.RefId = fmt.Sprintf("%x", digest[:30])
+		}
+		entry.RefId += ":ar"
+		inserted, err := insertFundEntryTx(tx, &entry)
+		if err != nil {
+			return 0, err
+		}
+		if !inserted {
+			return 0, fmt.Errorf("重复的授信核销流水 %s/%s", entry.RefType, entry.RefId)
+		}
+	}
+	updates := make(map[string]interface{}, len(userUpdates)+3)
+	for key, value := range userUpdates {
+		updates[key] = value
+	}
+	updates["quota"] = gorm.Expr("quota + ?", prepay.QuotaDelta)
+	updates["credit_used"] = gorm.Expr("credit_used - ?", settled)
+	updates["credit_settled"] = gorm.Expr("credit_settled + ?", settled)
+	if err := tx.Model(&User{}).Where("id = ?", entry.UserId).Updates(updates).Error; err != nil {
+		return 0, err
+	}
+	return settled, nil
 }
 
 // insertFundEntryTx 在给定事务内写入一条流水，(RefType, RefId) 冲突时静默跳过。

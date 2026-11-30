@@ -1,0 +1,118 @@
+package controller
+
+import (
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+
+	"github.com/Calcium-Ion/go-epay/epay"
+	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
+)
+
+func TestHandleFundOperation_PrepayAppliesCreditAndRoundsCashSplit(t *testing.T) {
+	db := setupPointsAdminControllerDB(t)
+	const uid, adminID = 7, 9999
+	const yuan = common.QuotaPerYuan
+	seedManagedUser(t, uid, 0)
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", uid).
+		Updates(map[string]interface{}{"credit_limit": 5 * yuan, "credit_used": 3 * yuan}).Error)
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Set("id", adminID)
+	c.Set("username", "admin")
+	handleFundOperation(c, &model.User{Id: uid}, ManageRequest{
+		Action: "fund_op", Op: FundOpPrepay, Value: 10 * yuan, CashFen: 505,
+		Ref: "PAY-123", Remark: "优惠预存",
+	})
+	require.Contains(t, w.Body.String(), `"success":true`)
+
+	var user model.User
+	require.NoError(t, db.First(&user, uid).Error)
+	require.Equal(t, 7*yuan, user.Quota)
+	require.Zero(t, user.CreditUsed)
+	require.EqualValues(t, 3*yuan, user.CreditSettled)
+
+	var entries []model.FundEntry
+	require.NoError(t, db.Order("id").Find(&entries).Error)
+	require.Len(t, entries, 2)
+	require.Equal(t, model.FundKindPrepay, entries[0].Kind)
+	require.Equal(t, model.FundKindARSettle, entries[1].Kind)
+	require.Equal(t, entries[0].RefId+":ar", entries[1].RefId)
+	require.EqualValues(t, 353, entries[0].CashFen)
+	require.EqualValues(t, 152, entries[1].CashFen)
+	require.EqualValues(t, 7*yuan, entries[0].QuotaDelta)
+	require.EqualValues(t, -3*yuan, entries[1].QuotaDelta)
+	for _, entry := range entries {
+		require.Equal(t, model.FundRefAdminOp, entry.RefType)
+		require.Equal(t, model.FundSourceAdminCash, entry.Source)
+		require.Equal(t, adminID, entry.OperatorId)
+		require.Equal(t, "PAY-123 | 优惠预存", entry.Remark)
+	}
+	var log model.Log
+	require.NoError(t, db.Where("user_id = ? AND type = ?", uid, model.LogTypeManage).First(&log).Error)
+	require.Contains(t, log.Content, "抵扣授信欠款")
+}
+
+func TestEpayNotify_CreditRepaymentIsIdempotent(t *testing.T) {
+	db := setupPointsAdminControllerDB(t)
+	require.NoError(t, db.AutoMigrate(&model.TopUp{}))
+	const uid = 7
+	const yuan = common.QuotaPerYuan
+	const tradeNo = "epay-test-123"
+	seedManagedUser(t, uid, 0)
+	require.NoError(t, db.Model(&model.User{}).Where("id = ?", uid).
+		Updates(map[string]interface{}{"credit_limit": 5 * yuan, "credit_used": 3 * yuan}).Error)
+	require.NoError(t, db.Create(&model.TopUp{
+		UserId: uid, Amount: 10, Money: 10, TradeNo: tradeNo, PaymentMethod: "wxpay",
+		PaymentProvider: model.PaymentProviderEpay, Status: common.TopUpStatusPending,
+	}).Error)
+
+	address, id, key, methods := operation_setting.PayAddress, operation_setting.EpayId, operation_setting.EpayKey, operation_setting.PayMethods
+	rate := billing_setting.ModelSourceRate2JSONString()
+	t.Cleanup(func() {
+		operation_setting.PayAddress, operation_setting.EpayId, operation_setting.EpayKey, operation_setting.PayMethods = address, id, key, methods
+		require.NoError(t, billing_setting.UpdateModelSourceRateByJSONString(rate))
+	})
+	operation_setting.PayAddress = "https://epay.example"
+	operation_setting.EpayId = "test-merchant"
+	operation_setting.EpayKey = "test-key"
+	operation_setting.PayMethods = []map[string]string{{"type": "alipay"}}
+	require.NoError(t, billing_setting.UpdateModelSourceRateByJSONString("1"))
+	query := url.Values{}
+	for k, v := range epay.GenerateParams(map[string]string{
+		"out_trade_no": tradeNo, "type": "alipay", "money": "10.00", "trade_status": epay.StatusTradeSuccess,
+	}, operation_setting.EpayKey) {
+		query.Set(k, v)
+	}
+	for range 2 {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodGet, "/notify?"+query.Encode(), nil)
+		EpayNotify(c)
+		require.Equal(t, "success", w.Body.String())
+	}
+
+	var user model.User
+	require.NoError(t, db.First(&user, uid).Error)
+	require.Equal(t, 7*yuan, user.Quota)
+	require.Zero(t, user.CreditUsed)
+	require.EqualValues(t, 3*yuan, user.CreditSettled)
+	var entries []model.FundEntry
+	require.NoError(t, db.Order("id").Find(&entries).Error)
+	require.Len(t, entries, 2)
+	require.Equal(t, "alipay", entries[0].Remark)
+	require.EqualValues(t, 700, entries[0].CashFen)
+	require.EqualValues(t, 300, entries[1].CashFen)
+	var logs []model.Log
+	require.NoError(t, db.Where("user_id = ? AND type = ?", uid, model.LogTypeTopup).Find(&logs).Error)
+	require.Len(t, logs, 1)
+	require.Contains(t, logs[0].Content, "抵扣授信欠款")
+}
