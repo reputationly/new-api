@@ -388,6 +388,8 @@ type RecordTaskBillingLogParams struct {
 	TokenId   int
 	Group     string
 	Other     map[string]interface{}
+	// RequiredForReconciliation 允许补写与退款配对的消费行，不受消费日志开关影响。
+	RequiredForReconciliation bool
 	// CompletionTokens 上游返回的用量。按 token 计费的异步任务（如视频计费矩阵）
 	// 必须记，否则日志的「输出」列恒为 0，前端也拼不出「tokens × 单价 = 金额」
 	// 这条算式——对账时只能拿一个孤零零的金额去和供应商明细比。
@@ -415,7 +417,7 @@ type RecordTaskBillingLogParams struct {
 }
 
 func RecordTaskBillingLog(params RecordTaskBillingLogParams) {
-	if params.LogType == LogTypeConsume && !common.LogConsumeEnabled {
+	if params.LogType == LogTypeConsume && !common.LogConsumeEnabled && !params.RequiredForReconciliation {
 		return
 	}
 	// 异步任务的退款与差额结算走这里而不是 RecordConsumeLog——appendUpstreamCost 注释

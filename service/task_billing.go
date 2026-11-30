@@ -545,6 +545,8 @@ func recordTaskPrecharge(task *model.Task, quota, points, credit int, usage task
 		CreditConsumed:   credit,
 		Ip:               task.PrivateData.ClientIp,
 		UserAgent:        task.PrivateData.ClientUserAgent,
+
+		RequiredForReconciliation: true,
 	})
 }
 

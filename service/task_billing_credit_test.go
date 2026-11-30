@@ -111,6 +111,7 @@ func TestTaskRefund_AfterCreditSettlement(t *testing.T) {
 		settled, points, actual  int
 		cashRefund, creditRefund int
 		deferred                 bool
+		consumeLogDisabled       bool
 	}{
 		{name: "fully settled", settled: 3, cashRefund: 3},
 		{name: "partly settled", settled: 2, cashRefund: 2, creditRefund: 1},
@@ -119,8 +120,13 @@ func TestTaskRefund_AfterCreditSettlement(t *testing.T) {
 		{name: "downward recalculation", settled: 2, actual: 1, cashRefund: 1, creditRefund: 1},
 		{name: "deferred failure", settled: 2, cashRefund: 2, creditRefund: 1, deferred: true},
 		{name: "deferred downward recalculation", settled: 2, actual: 1, cashRefund: 1, creditRefund: 1, deferred: true},
+		{name: "deferred failure with consumption logs disabled", settled: 2, cashRefund: 2, creditRefund: 1, deferred: true, consumeLogDisabled: true},
+		{name: "deferred downward recalculation with consumption logs disabled", settled: 2, actual: 1, cashRefund: 1, creditRefund: 1, deferred: true, consumeLogDisabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			previous := common.LogConsumeEnabled
+			common.LogConsumeEnabled = !tc.consumeLogDisabled
+			t.Cleanup(func() { common.LogConsumeEnabled = previous })
 			truncate(t)
 			seedUser(t, uid, 0)
 			seedChannel(t, uid)
@@ -148,6 +154,11 @@ func TestTaskRefund_AfterCreditSettlement(t *testing.T) {
 			if tc.settled > 0 {
 				require.NoError(t, model.SettleUserCredit(uid, int64(tc.settled)*yuan))
 			}
+			if tc.consumeLogDisabled {
+				model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
+					UserId: uid, LogType: model.LogTypeConsume, Quota: 1,
+				})
+			}
 
 			actual := tc.actual * yuan
 			if actual == 0 {
@@ -171,6 +182,15 @@ func TestTaskRefund_AfterCreditSettlement(t *testing.T) {
 			require.Equal(t, quota-actual, log.Quota)
 			require.Equal(t, points, log.PointsConsumed)
 			require.Equal(t, tc.creditRefund*yuan, log.CreditConsumed)
+			if tc.consumeLogDisabled {
+				var logs []model.Log
+				require.NoError(t, model.LOG_DB.Where("user_id = ?", uid).Order("id").Find(&logs).Error)
+				require.Len(t, logs, 2)
+				require.Equal(t, model.LogTypeConsume, logs[0].Type)
+				require.Equal(t, quota, logs[0].Quota)
+				require.Equal(t, credit, logs[0].CreditConsumed)
+				require.Equal(t, model.LogTypeRefund, logs[1].Type)
+			}
 			if tc.deferred && actual > 0 {
 				var precharge model.Log
 				require.NoError(t, model.LOG_DB.Where("type = ?", model.LogTypeConsume).First(&precharge).Error)
