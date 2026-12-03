@@ -23,6 +23,50 @@ type ClaudeError struct {
 	Message string `json:"message,omitempty"`
 }
 
+var claudeErrorTypes = map[string]struct{}{
+	"invalid_request_error": {},
+	"authentication_error":  {},
+	"billing_error":         {},
+	"permission_error":      {},
+	"not_found_error":       {},
+	"conflict_error":        {},
+	"request_too_large":     {},
+	"rate_limit_error":      {},
+	"api_error":             {},
+	"timeout_error":         {},
+	"overloaded_error":      {},
+}
+
+func claudeErrorTypeForStatus(statusCode int) string {
+	switch statusCode {
+	case 400:
+		return "invalid_request_error"
+	case 401:
+		return "authentication_error"
+	case 402:
+		return "billing_error"
+	case 403:
+		return "permission_error"
+	case 404:
+		return "not_found_error"
+	case 409:
+		return "conflict_error"
+	case 413:
+		return "request_too_large"
+	case 429:
+		return "rate_limit_error"
+	case 504:
+		return "timeout_error"
+	case 529:
+		return "overloaded_error"
+	default:
+		if statusCode >= 500 {
+			return "api_error"
+		}
+		return "invalid_request_error"
+	}
+}
+
 type ErrorType string
 
 const (
@@ -295,15 +339,21 @@ func (e *NewAPIError) ToClaudeError() ClaudeError {
 	var result ClaudeError
 	switch e.errorType {
 	case ErrorTypeOpenAIError:
+		errorType := ""
 		if openAIError, ok := e.RelayError.(OpenAIError); ok {
-			result = ClaudeError{
-				Message: e.Error(),
-				Type:    fmt.Sprintf("%v", openAIError.Code),
+			if _, valid := claudeErrorTypes[openAIError.Type]; valid {
+				errorType = openAIError.Type
 			}
 		}
+		if errorType == "" {
+			errorType = claudeErrorTypeForStatus(e.StatusCode)
+		}
+		result = ClaudeError{Message: e.Error(), Type: errorType}
 	case ErrorTypeClaudeError:
 		if claudeError, ok := e.RelayError.(ClaudeError); ok {
 			result = claudeError
+		} else {
+			result = ClaudeError{Message: e.Error(), Type: claudeErrorTypeForStatus(e.StatusCode)}
 		}
 	default:
 		result = ClaudeError{
