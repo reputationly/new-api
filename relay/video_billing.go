@@ -145,6 +145,153 @@ func videoPerCallPriceable(c *gin.Context, info *relaycommon.RelayInfo) bool {
 	}
 }
 
+func metadataBoolValue(md map[string]any, key string) bool {
+	if md == nil {
+		return false
+	}
+	v, _ := md[key].(bool)
+	return v
+}
+
+// Ark Seedance 官方 token 估算表。分辨率 → 比例 → 像素；fps=24、/1024 为官方公式常量。
+// 比例缺失或 adaptive 时取该分辨率面积最大的一档，宁可多预扣也不能让余额闸门失效。
+var seedancePixelProfiles = map[string]map[string]map[string][2]int{
+	ratio_setting.TokenEstimatePixelSeedance25: {
+		"480p":  {"16:9": {854, 480}, "4:3": {752, 560}, "1:1": {640, 640}, "3:4": {560, 752}, "9:16": {480, 854}, "21:9": {992, 432}},
+		"720p":  {"16:9": {1280, 720}, "4:3": {1112, 834}, "1:1": {960, 960}, "3:4": {834, 1112}, "9:16": {720, 1280}, "21:9": {1470, 630}},
+		"1080p": {"16:9": {1920, 1080}, "4:3": {1664, 1248}, "1:1": {1440, 1440}, "3:4": {1248, 1664}, "9:16": {1080, 1920}, "21:9": {2206, 946}},
+		"4k":    {"16:9": {3840, 2160}, "4:3": {3326, 2494}, "1:1": {2880, 2880}, "3:4": {2494, 3326}, "9:16": {2160, 3840}, "21:9": {4398, 1886}},
+	},
+	ratio_setting.TokenEstimatePixelSeedance20: {
+		"480p":  {"16:9": {864, 496}, "4:3": {752, 560}, "1:1": {640, 640}, "3:4": {560, 752}, "9:16": {496, 864}, "21:9": {992, 432}},
+		"720p":  {"16:9": {1280, 720}, "4:3": {1112, 834}, "1:1": {960, 960}, "3:4": {834, 1112}, "9:16": {720, 1280}, "21:9": {1470, 630}},
+		"1080p": {"16:9": {1920, 1080}, "4:3": {1664, 1248}, "1:1": {1440, 1440}, "3:4": {1248, 1664}, "9:16": {1080, 1920}, "21:9": {2206, 946}},
+		"4k":    {"16:9": {3840, 2160}, "4:3": {3326, 2494}, "1:1": {2880, 2880}, "3:4": {2494, 3326}, "9:16": {2160, 3840}, "21:9": {4398, 1886}},
+	},
+}
+
+func seedancePixelCell(profile, resolution, ratio string) (int, int, bool) {
+	profiles, ok := seedancePixelProfiles[profile]
+	if !ok {
+		return 0, 0, false
+	}
+	rows, ok := profiles[strings.ToLower(strings.TrimSpace(resolution))]
+	if !ok {
+		return 0, 0, false
+	}
+	ratio = strings.ToLower(strings.TrimSpace(ratio))
+	if cell, ok := rows[ratio]; ok {
+		return cell[0], cell[1], true
+	}
+	bestArea := -1
+	var best [2]int
+	for _, cell := range rows {
+		if area := cell[0] * cell[1]; area > bestArea {
+			bestArea, best = area, cell
+		}
+	}
+	return best[0], best[1], bestArea > 0
+}
+
+func arkSeedanceReferenceVideoURLs(metadata map[string]any) []string {
+	var out []string
+	var add func(v any)
+	add = func(v any) {
+		switch x := v.(type) {
+		case string:
+			if strings.TrimSpace(x) != "" {
+				out = append(out, strings.TrimSpace(x))
+			}
+		case []any:
+			for _, item := range x {
+				add(item)
+			}
+		case []string:
+			for _, item := range x {
+				add(item)
+			}
+		}
+	}
+	add(metadata["reference_videos"])
+	add(metadata["reference_video"])
+	return out
+}
+
+func arkSeedanceHighestTokenPrice(entry *ratio_setting.VideoPriceEntry, hasVideo bool) (float64, bool) {
+	if entry == nil {
+		return 0, false
+	}
+	col := ratio_setting.VideoPriceKeyWithoutVideo
+	if hasVideo {
+		col = ratio_setting.VideoPriceKeyWithVideo
+	}
+	maxPrice := 0.0
+	for _, row := range entry.Token {
+		if price := row[col]; price > maxPrice {
+			maxPrice = price
+		}
+	}
+	return maxPrice, maxPrice > 0
+}
+
+func seedanceEstimateTokens(c *gin.Context, req *relaycommon.TaskSubmitReq, est *ratio_setting.TokenEstimate, resolution string, hasVideoInput bool) int64 {
+	if req == nil {
+		return 0
+	}
+	if metadataBoolValue(req.Metadata, "draft") || metadataStringValue(req.Metadata, "draft") == "true" {
+		resolution = "480p"
+	}
+	if strings.TrimSpace(resolution) == "" {
+		resolution = "720p"
+	}
+	w, h, ok := seedancePixelCell(est.PixelProfile, resolution, metadataStringValue(req.Metadata, "ratio"))
+	if !ok {
+		return 0
+	}
+	outMax := float64(est.MaxOutputSeconds)
+	referenceMax := float64(est.MaxReferenceVideoSeconds)
+	outSeconds := float64(req.Duration)
+	if outSeconds <= 0 || outSeconds > outMax {
+		outSeconds = outMax
+	}
+	inputSeconds := float64(0)
+	if hasVideoInput {
+		urls := arkSeedanceReferenceVideoURLs(req.Metadata)
+		if len(urls) == 0 {
+			inputSeconds = referenceMax
+		} else {
+			for _, raw := range urls {
+				d := probeVideoDurationFromInput(c, raw)
+				if d <= 0 {
+					inputSeconds = referenceMax
+					break
+				}
+				inputSeconds += d
+			}
+		}
+	}
+	return int64(math.Ceil((outSeconds + inputSeconds) * float64(w*h) * 24 / 1024))
+}
+
+func applyArkSeedancePreconsume(c *gin.Context, info *relaycommon.RelayInfo, req *relaycommon.TaskSubmitReq, entry *ratio_setting.VideoPriceEntry, frozen *relaycommon.VideoBillingContext, resolution string, hasVideoInput bool) {
+	if entry == nil || entry.Mode != ratio_setting.VideoPriceModeToken || entry.Estimate == nil || !entry.Estimate.Enabled {
+		return
+	}
+	tokens := seedanceEstimateTokens(c, req, entry.Estimate, resolution, hasVideoInput)
+	if tokens <= 0 {
+		return
+	}
+	price, hit := entry.LookupToken(resolution, hasVideoInput)
+	if !hit {
+		price, hit = arkSeedanceHighestTokenPrice(entry, hasVideoInput)
+	}
+	if !hit {
+		return
+	}
+	frozen.PreconsumeTokensEst = tokens
+	info.PriceData.Quota = int(math.Round(float64(tokens) / 1e6 * price * common.QuotaPerYuan * info.PriceData.GroupRatioInfo.GroupRatio))
+}
+
 // applyVideoPricing 查计费矩阵。命中返回 true,调用方据此**跳过**适配器的
 // EstimateBilling 与 OtherRatios 应用——矩阵单价已是终价,再乘一遍硬编码的
 // video_input 折扣就是二次计费。
@@ -194,6 +341,7 @@ func applyVideoPricing(c *gin.Context, info *relaycommon.RelayInfo) bool {
 	case ratio_setting.VideoPriceModeToken:
 		frozen.TokenPrices = entry
 		price, hit := entry.LookupToken(resolution, hasVideoInput)
+		applyArkSeedancePreconsume(c, info, &req, entry, frozen, resolution, hasVideoInput)
 		if !hit {
 			// 提交时定不出档位——图生视频 / 参考生视频按设计就不下发 size(画幅跟随
 			// 输入图),而 Ark 的 resolution 本就是可选参数、ratio=adaptive 时画幅跟随

@@ -130,7 +130,7 @@ func OaiChatToResponsesCompactionHandler(c *gin.Context, info *relaycommon.Relay
 	compaction := dto.OpenAIResponsesCompactionResponse{
 		ID:        responsesResp.ID,
 		Object:    "response",
-		CreatedAt: responsesResp.CreatedAt,
+		CreatedAt: int(responsesResp.CreatedAt),
 		Output:    outputRaw,
 		Usage:     chatUsageToResponsesUsage(usage),
 	}

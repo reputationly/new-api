@@ -10,6 +10,7 @@ import {
 import '../../../../i18n/i18n';
 import { getModelPricingCurrencyConfig } from '../../../../helpers/modelPriceCurrency';
 import { formatDynamicPriceSummary } from '../../../../helpers/utils';
+import { selectHeadlineTier } from '../../../../helpers/billingExprTerms';
 import TieredPricingEditor from '../../../../pages/Setting/Ratio/components/TieredPricingEditor';
 import DynamicPricingBreakdown from '../modal/components/DynamicPricingBreakdown';
 
@@ -222,5 +223,95 @@ describe('单引号档位标签', () => {
       group_ratio: 1,
     });
     expect(segments.map(({ text }) => text).join(' ')).toContain('¥1.36');
+  });
+});
+
+describe('方舟 st/cs 展示解析', () => {
+  it('parseTiersFromExpr parses st equality tiers and cs coefficients', () => {
+    const tiers = parseTiersFromExpr(
+      'v2:st == "flex" ? tier("flex", p * 0.4 + c * 1.35 + cr * 0.16 + ai * 6) : st == "fast" ? tier("fast", p * 1.6 + c * 5.4 + cr * 0.32 + ai * 24 + cs * 0.017) : tier("default", p * 0.8 + c * 2.7 + cr * 0.16 + ai * 12 + cs * 0.017)',
+    );
+    expect(tiers).toHaveLength(3);
+    expect(tiers[0]).toMatchObject({
+      label: 'flex',
+      inputPrice: 0.4,
+      outputPrice: 1.35,
+      cacheReadPrice: 0.16,
+      audioInputPrice: 6,
+    });
+    expect(tiers[0].conditions).toEqual([
+      { var: 'st', op: '==', value: 'flex' },
+    ]);
+    expect(tiers[1]).toMatchObject({
+      label: 'fast',
+      cacheStoragePrice: 0.017,
+    });
+    expect(tiers[1].conditions).toEqual([
+      { var: 'st', op: '==', value: 'fast' },
+    ]);
+    expect(tiers[2].label).toBe('default');
+    expect(tiers[2].cacheStoragePrice).toBe(0.017);
+  });
+});
+
+describe('方舟 st/cs 界面展示', () => {
+  const t = (key) => key;
+
+  it('列表摘要保留 cs 三位单价并标记服务档位条件', () => {
+    const { container } = render(
+      formatDynamicPriceSummary(
+        'v2:tier("default", p * 6 + c * 30 + cr * 1.2 + cs * 0.017)',
+        t,
+        1,
+      ),
+    );
+    expect(container.textContent).toContain('缓存存储价格 ¥0.017/M tokens/小时');
+  });
+
+  it('带 st 的表达式摘要价使用常规档而不是第一档 flex', () => {
+    const pro =
+      'v2:st == "flex" ? tier("flex", p * 3 + c * 15 + cr * 1.2) : tier("default", p * 6 + c * 30 + cr * 1.2 + cs * 0.017)';
+    const lite =
+      'v2:st == "flex" ? tier("flex", p * 0.4 + c * 1.35 + cr * 0.16 + ai * 6) : st == "fast" ? tier("fast", p * 1.6 + c * 5.4 + cr * 0.32 + ai * 24 + cs * 0.017) : tier("default", p * 0.8 + c * 2.7 + cr * 0.16 + ai * 12 + cs * 0.017)';
+
+    const proCard = render(formatDynamicPriceSummary(pro, t, 1));
+    expect(proCard.container.textContent).toContain('输入价格 ¥6');
+    expect(proCard.container.textContent).not.toContain('输入价格 ¥3');
+    proCard.unmount();
+
+    const liteCard = render(formatDynamicPriceSummary(lite, t, 1));
+    expect(liteCard.container.textContent).toContain('输入价格 ¥0.8');
+    expect(liteCard.container.textContent).not.toContain('输入价格 ¥0.4');
+  });
+
+  it('selectHeadlineTier 优先 st=default，其次无条件兜底档；无 st 保持第一档', () => {
+    const explicit = parseTiersFromExpr(
+      'v2:st == "flex" ? tier("flex", p * 3) : st == "default" ? tier("default", p * 6) : tier("fallback", p * 9)',
+    );
+    expect(selectHeadlineTier(explicit).label).toBe('default');
+
+    const fallback = parseTiersFromExpr(
+      'v2:st == "flex" ? tier("flex", p * 3) : tier("default", p * 6)',
+    );
+    expect(selectHeadlineTier(fallback).label).toBe('default');
+
+    const noServiceTier = parseTiersFromExpr(
+      'v2:len < 1000 ? tier("short", p * 1) : tier("long", p * 2)',
+    );
+    expect(selectHeadlineTier(noServiceTier).label).toBe('short');
+  });
+
+  it('详情表把 default/flex/fast 档位名渲染成中文服务档位', () => {
+    const { container } = render(
+      <DynamicPricingBreakdown
+        billingExpr='v2:st == "flex" ? tier("flex", p * 3 + c * 15) : tier("default", p * 6 + c * 30 + cs * 0.017)'
+        t={t}
+      />,
+    );
+    expect(container.textContent).toContain('低优(flex)');
+    expect(container.textContent).toContain('常规');
+    expect(container.textContent).toContain('服务档位 = 低优(flex)');
+    expect(container.textContent).toContain('缓存存储 (¥/M tokens/小时)');
+    expect(container.textContent).toContain('¥0.017');
   });
 });

@@ -97,11 +97,9 @@ type responseTask struct {
 		Type string `json:"type"`
 	} `json:"tools"`
 	Usage struct {
-		CompletionTokens int `json:"completion_tokens"`
-		TotalTokens      int `json:"total_tokens"`
-		ToolUsage        struct {
-			WebSearch int `json:"web_search"`
-		} `json:"tool_usage"`
+		CompletionTokens int            `json:"completion_tokens"`
+		TotalTokens      int            `json:"total_tokens"`
+		ToolUsage        map[string]int `json:"tool_usage"`
 	} `json:"usage"`
 	Error struct {
 		Code    string `json:"code"`
@@ -546,6 +544,9 @@ func (a *TaskAdaptor) ParseTaskResult(respBody []byte) (*relaycommon.TaskInfo, e
 		// 靠它查视频计费矩阵的单价——请求侧的 resolution 是可选参数,ratio=adaptive
 		// 时画幅还跟随输入图,只有回执才是上游真正计价的那一档。
 		taskResult.Resolution = resTask.Resolution
+		if len(resTask.Usage.ToolUsage) > 0 {
+			taskResult.VideoToolUsage = resTask.Usage.ToolUsage
+		}
 	case "failed":
 		taskResult.Status = model.TaskStatusFailure
 		taskResult.Progress = "100%"

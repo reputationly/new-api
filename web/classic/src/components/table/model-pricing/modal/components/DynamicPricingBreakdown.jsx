@@ -26,6 +26,7 @@ import {
 } from '../../../../../helpers';
 import { getExprPriceScale } from '../../../../../helpers/exprPrice';
 import { BILLING_PRICING_VARS } from '../../../../../constants';
+import { arkBillingTierLabel } from '../../../../../helpers/arkBilling';
 import {
   splitBillingExprAndRequestRules,
   tryParseRequestRuleExpr,
@@ -41,8 +42,8 @@ import {
 const { Text } = Typography;
 
 // len 是阶梯条件专用变量，缺了它档位条件会显示成英文 "len ≤ 278.5K"。
-const VAR_LABELS = { p: '输入', c: '输出', len: '输入长度' };
-const OP_LABELS = { '<': '<', '<=': '≤', '>': '>', '>=': '≥' };
+const VAR_LABELS = { p: '输入', c: '输出', len: '输入长度', st: '服务档位' };
+const OP_LABELS = { '<': '<', '<=': '≤', '>': '>', '>=': '≥', '==': '=' };
 const TIME_FUNC_LABELS = {
   hour: '小时',
   minute: '分钟',
@@ -65,6 +66,9 @@ function formatConditionSummary(conditions, t) {
     .map((c) => {
       if (c.var && c.op) {
         const varLabel = t(VAR_LABELS[c.var] || c.var);
+        if (c.var === 'st' && c.op === '==') {
+          return `${varLabel} = ${t(arkBillingTierLabel(c.value))}`;
+        }
         const hint = formatTokenHint(c.value);
         return `${varLabel} ${OP_LABELS[c.op] || c.op} ${hint || c.value}`;
       }
@@ -139,7 +143,7 @@ export default function DynamicPricingBreakdown({
     );
   }
 
-  const priceFields = BILLING_PRICING_VARS.map((v) => [v.field, v.shortLabel]);
+  const priceFields = BILLING_PRICING_VARS.map((v) => [v.field, v.shortLabel, v.unit]);
 
   const tierColumns = [
     {
@@ -148,7 +152,7 @@ export default function DynamicPricingBreakdown({
       render: (text, record) => (
         <div>
           <Tag color='blue' size='small'>
-            {text || t('默认')}
+            {text ? t(arkBillingTierLabel(text)) : t('默认')}
           </Tag>
           {record.condSummary && (
             <div className='text-xs text-gray-500 mt-1'>
@@ -168,14 +172,14 @@ export default function DynamicPricingBreakdown({
         ([field]) =>
           hasTiers && tiers.some((tier) => tier[field] !== undefined),
       )
-      .map(([field, label]) => ({
-        title: `${t(label)} (${symbol}/1M tokens)`,
+      .map(([field, label, unit]) => ({
+        title: `${t(label)} (${unit ? `${symbol}${unit.slice(1)}` : `${symbol}/1M tokens`})`,
         dataIndex: field,
         render: (v) =>
           v !== undefined ? (
             <Text
               strong
-            >{`${symbol}${formatPriceWithCeiling(v * exprPriceScale * ratePerCny)}`}</Text>
+            >{`${symbol}${formatPriceWithCeiling(v * exprPriceScale * ratePerCny, field === 'cacheStoragePrice' ? 3 : 2)}`}</Text>
           ) : (
             '-'
           ),

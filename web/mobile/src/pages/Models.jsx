@@ -16,10 +16,17 @@ import { API } from '@classic/helpers/api';
 // videoMatrix.js 不引 UI 依赖，两端共用同一份，不必再手抄同步。
 import {
   flattenVideoMatrix,
+  flattenPerImagePricing,
+  perImagePriceRange,
+  perImagePixelRangeLabel,
   VIDEO_PER_SECOND_COLUMN,
 } from '@classic/helpers/videoMatrix';
 import { getModelPricingCurrencyConfig } from '@classic/helpers/modelPriceCurrency';
-import { parseTiersFromExpr } from '@classic/helpers/billingExprTerms';
+import {
+  parseTiersFromExpr,
+  selectHeadlineTier,
+} from '@classic/helpers/billingExprTerms';
+import { arkBillingTierLabel } from '@classic/helpers/arkBilling';
 import { getExprPriceScale } from '@classic/helpers/exprPrice';
 import { BILLING_PRICING_VARS } from '@classic/constants/billing.constants';
 import { formatPriceWithCeiling } from '@classic/helpers/priceFormat';
@@ -203,6 +210,8 @@ const Models = () => {
   // ——排序那个 bug 就是因为抄了三份才出现三次。
   const videoMatrixCells = (m) =>
     flattenVideoMatrix(m.video_pricing, resolveGroupRatio(m).ratio);
+  const perImagePricing = (m) =>
+    flattenPerImagePricing(m.video_pricing, resolveGroupRatio(m).ratio);
 
   // 与 PC 端共用同一份格式化（含「≥0.001 向上取整、更小则四舍五入」的规则）。
   // 原先这里是手抄的一份拷贝，两端各改一次就会漂移。
@@ -295,9 +304,9 @@ const Models = () => {
   };
   // 折前价：少乘一个分组倍率。仅在有折扣时给，用于详情里的划线对比。
   const originalInputPricePerM = (m) => m.model_ratio;
-  const displayPrice = (model, cnyValue) => {
+  const displayPrice = (model, cnyValue, precision = 2) => {
     const { symbol, ratePerCny } = getModelPricingCurrencyConfig(model);
-    return `${symbol}${formatPrice(cnyValue * ratePerCny)}`;
+    return `${symbol}${formatPrice(cnyValue * ratePerCny, precision)}`;
   };
 
   const dynamicTiers = (model) =>
@@ -307,24 +316,44 @@ const Models = () => {
       ? []
       : BILLING_PRICING_VARS.filter(
           ({ field }) => tier[field] !== undefined,
-        ).map(({ field, label }) => ({
+        ).map(({ field, label, unit }) => ({
           field,
           label,
+          unit,
           amount: displayPrice(
             model,
             tier[field] *
               getExprPriceScale(model.billing_expr) *
               resolveGroupRatio(model).ratio,
+            field === 'cacheStoragePrice' ? 3 : 2,
           ),
         }));
 
   const priceText = (m) => {
     if (!getModelPricingCurrencyConfig(m)) return '价格暂不可用';
     if (isDynamic(m)) {
-      const [firstPrice] = dynamicPriceLines(m, dynamicTiers(m)[0]);
+      const [firstPrice] = dynamicPriceLines(
+        m,
+        selectHeadlineTier(dynamicTiers(m)),
+      );
       return firstPrice ? `${firstPrice.amount}/1M · 动态计费` : '动态计费';
     }
     if (isVideoMatrix(m)) {
+      if (m.video_pricing.mode === 'per_image') {
+        const range = perImagePriceRange(
+          m.video_pricing,
+          resolveGroupRatio(m).ratio,
+        );
+        if (!range) return '场景计费';
+        const lo = displayPrice(m, range.lo);
+        const hi = displayPrice(m, range.hi);
+        const priceText = lo === hi ? lo : `${lo}~${hi}`;
+        return `${priceText}/张 · ${range.tierCount} 档${
+          range.inputImagePrice != null
+            ? ` · 参考图 ${displayPrice(m, range.inputImagePrice)}/张`
+            : ''
+        }`;
+      }
       // 矩阵有多格，列表里放不下，给区间；逐格价目在详情里。
       const cells = videoMatrixCells(m);
       if (!cells.length) return '场景计费';
@@ -659,17 +688,79 @@ const Models = () => {
               // 交叉表：纵轴分辨率、横轴场景。与配置页和 PC 端同一版式，
               // 手机窄屏下按行堆叠更好读，故用「分辨率 + 场景」两列。
               <div style={{ marginTop: 12 }}>
-                <div
-                  style={{ fontSize: 12, color: '#9aa1ad', marginBottom: 6 }}
-                >
-                  单位：{getModelPricingCurrencyConfig(detail).symbol} /{' '}
-                  {detail.video_pricing.mode === 'token'
-                    ? '1M tokens'
-                    : detail.video_pricing.mode === 'per_second'
-                      ? '秒'
-                      : '次'}
-                </div>
-                {videoMatrixCells(detail).map((cell) => (
+                {detail.video_pricing.mode === 'per_image' ? (
+                  <>
+                    <div
+                      style={{ fontSize: 12, color: '#9aa1ad', marginBottom: 6 }}
+                    >
+                      单位：{getModelPricingCurrencyConfig(detail).symbol} / 张
+                    </div>
+                    {(perImagePricing(detail)?.tiers || []).map((tier, index, tiers) => (
+                      <div
+                        key={tier.maxPixels}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'baseline',
+                          fontSize: 14,
+                          color: '#374151',
+                          padding: '4px 0',
+                          borderBottom: '1px solid #f1f2f4',
+                        }}
+                      >
+                        <span>
+                          <strong>{perImagePixelRangeLabel(tiers, index)}</strong>
+                        </span>
+                        <strong>
+                          {tier.originalPriceCNY != null && (
+                            <span
+                              style={{
+                                color: '#9aa1ad',
+                                textDecoration: 'line-through',
+                                marginRight: 4,
+                                fontWeight: 400,
+                              }}
+                            >
+                              {displayPrice(detail, tier.originalPriceCNY)}
+                            </span>
+                          )}
+                          {displayPrice(detail, tier.priceCNY)}
+                        </strong>
+                      </div>
+                    ))}
+                    {perImagePricing(detail)?.inputImage && (
+                      <div
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          fontSize: 14,
+                          color: '#374151',
+                          padding: '4px 0',
+                        }}
+                      >
+                        <strong>参考图</strong>
+                        <strong>
+                          {displayPrice(
+                            detail,
+                            perImagePricing(detail).inputImage.priceCNY,
+                          )}
+                        </strong>
+                      </div>
+                    )}
+                  </>
+                ) : (
+                  <>
+                    <div
+                      style={{ fontSize: 12, color: '#9aa1ad', marginBottom: 6 }}
+                    >
+                      单位：{getModelPricingCurrencyConfig(detail).symbol} /{' '}
+                      {detail.video_pricing.mode === 'token'
+                        ? '1M tokens'
+                        : detail.video_pricing.mode === 'per_second'
+                          ? '秒'
+                          : '次'}
+                    </div>
+                    {videoMatrixCells(detail).map((cell) => (
                   <div
                     key={`${cell.resolution}-${cell.column}`}
                     style={{
@@ -710,7 +801,9 @@ const Models = () => {
                       {displayPrice(detail, cell.priceCNY)}
                     </strong>
                   </div>
-                ))}
+                    ))}
+                  </>
+                )}
               </div>
             ) : (
               <div style={{ fontSize: 14, color: '#374151', marginTop: 12 }}>
@@ -723,11 +816,14 @@ const Models = () => {
                       const prices = dynamicPriceLines(detail, tier);
                       return (
                         <div key={index} style={{ marginBottom: 8 }}>
-                          <strong>{tier?.label || '默认'}</strong>
+                          <strong>
+                            {tier?.label ? arkBillingTierLabel(tier.label) : '默认'}
+                          </strong>
                           {prices.length ? (
-                            prices.map(({ field, label, amount }) => (
+                            prices.map(({ field, label, amount, unit }) => (
                               <div key={field}>
-                                {label} {amount} / 1M Tokens
+                                {label} {amount}{' '}
+                                {unit ? unit.replace('元/', '/') : '/ 1M Tokens'}
                               </div>
                             ))
                           ) : (

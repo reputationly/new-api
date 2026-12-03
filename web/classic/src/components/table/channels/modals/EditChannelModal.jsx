@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 
 import React, { useEffect, useState, useRef, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
+import { writeChannelOtherSetting } from '../../../../helpers/channelOtherSettings';
 import {
   API,
   showError,
@@ -252,6 +253,7 @@ const EditChannelModal = (props) => {
     ark_asset_protocol: '',
     // 字段透传控制默认值
     allow_service_tier: false,
+    ark_web_search_enabled: false,
     disable_store: false, // false = 允许透传（默认开启）
     allow_safety_identifier: false,
     allow_include_obfuscation: false,
@@ -645,17 +647,10 @@ const EditChannelModal = (props) => {
     setInputs((prev) => ({ ...prev, [key]: value }));
 
     // 需要更新settings，是一个json，例如{"azure_responses_version": "preview"}
-    let settings = {};
-    if (inputs.settings) {
-      try {
-        settings = JSON.parse(inputs.settings);
-      } catch (error) {
-        console.error('解析设置失败:', error);
-      }
-    }
-    settings[key] = value;
-    const settingsJson = JSON.stringify(settings);
-    handleInputChange('settings', settingsJson);
+    handleInputChange(
+      'settings',
+      writeChannelOtherSetting(inputs.settings, key, value),
+    );
   };
 
   const applyClipboardConfig = (config) => {
@@ -1041,6 +1036,7 @@ const EditChannelModal = (props) => {
           data.ark_asset_protocol = parsedSettings.ark_asset_protocol || '';
           // 读取字段透传控制设置
           data.allow_service_tier = parsedSettings.allow_service_tier || false;
+          data.ark_web_search_enabled = parsedSettings.ark_web_search_enabled || false;
           data.disable_store = parsedSettings.disable_store || false;
           data.allow_safety_identifier =
             parsedSettings.allow_safety_identifier || false;
@@ -1076,6 +1072,7 @@ const EditChannelModal = (props) => {
           data.aws_key_type = 'ak_sk';
           data.is_enterprise_account = false;
           data.allow_service_tier = false;
+          data.ark_web_search_enabled = false;
           data.disable_store = false;
           data.allow_safety_identifier = false;
           data.allow_include_obfuscation = false;
@@ -1095,6 +1092,7 @@ const EditChannelModal = (props) => {
         data.aws_key_type = 'ak_sk';
         data.is_enterprise_account = false;
         data.allow_service_tier = false;
+        data.ark_web_search_enabled = false;
         data.disable_store = false;
         data.allow_safety_identifier = false;
         data.allow_include_obfuscation = false;
@@ -2143,6 +2141,7 @@ const EditChannelModal = (props) => {
     delete localInputs.aws_key_type;
     // 清理字段透传控制的临时字段
     delete localInputs.allow_service_tier;
+    delete localInputs.ark_web_search_enabled;
     delete localInputs.disable_store;
     delete localInputs.allow_safety_identifier;
     delete localInputs.allow_include_obfuscation;
@@ -2840,6 +2839,36 @@ const EditChannelModal = (props) => {
                       <div className='mt-4 mb-2 text-sm font-medium text-gray-700'>
                         {t('参考素材库')}
                       </div>
+                      <Form.Switch
+                        field='allow_service_tier'
+                        label={t('允许 service_tier 透传')}
+                        checkedText={t('开')}
+                        uncheckedText={t('关')}
+                        onChange={(value) =>
+                          handleChannelOtherSettingsChange(
+                            'allow_service_tier',
+                            value,
+                          )
+                        }
+                        extraText={t(
+                          'service_tier 字段用于指定服务层级，允许透传可能导致实际计费高于预期。默认关闭以避免额外费用',
+                        )}
+                      />
+                      <Form.Switch
+                        field='ark_web_search_enabled'
+                        label={t('已开通方舟联网搜索')}
+                        checkedText={t('开')}
+                        uncheckedText={t('关')}
+                        onChange={(value) =>
+                          handleChannelOtherSettingsChange(
+                            'ark_web_search_enabled',
+                            value,
+                          )
+                        }
+                        extraText={t(
+                          '需先在火山方舟控制台开通联网内容插件/豆包搜索；未开通时上游会对失败请求照常计 token 费',
+                        )}
+                      />
                       <Form.Switch
                         field='ark_asset_enabled'
                         label={t('参考图 / 参考视频先入素材库')}

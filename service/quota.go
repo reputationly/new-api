@@ -280,6 +280,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	}
 	var tieredResult *billingexpr.TieredResult
 	tieredParams := BuildTieredTokenParams(usage, false, tieredUsedVars)
+	tieredParams = FillTieredRuntimeParams(relayInfo, usage, tieredParams)
 	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, tieredParams)
 	if tieredOk {
 		tieredResult = tieredRes

@@ -61,6 +61,8 @@ const PricingPage = () => {
         groupRatio={pricingData.groupRatio}
         groupModelRatio={pricingData.groupModelRatio}
         groupTimeRatio={pricingData.groupTimeRatio}
+        groupModelComponentScale={pricingData.groupModelComponentScale}
+        selectedGroup={pricingData.selectedGroup}
         usableGroup={pricingData.usableGroup}
         vendorsMap={pricingData.vendorsMap}
         endpointMap={pricingData.endpointMap}

@@ -32,6 +32,10 @@ import {
 import { IconCopy, IconDelete, IconPlus } from '@douyinfe/semi-icons';
 import { useTranslation } from 'react-i18next';
 import { API, copy, showError, showSuccess } from '../../../helpers';
+import {
+  ARK_TOOL_DEFAULT_PRICES,
+  arkToolLabel,
+} from '../../../helpers/arkBilling';
 
 const { Text } = Typography;
 
@@ -47,6 +51,7 @@ const DEFAULT_PRICES = {
   'web_search_preview:gpt-4.1-mini*': 25.0,
   file_search: 2.5,
   google_search: 14.0,
+  ...ARK_TOOL_DEFAULT_PRICES,
 };
 
 function rowsToObject(rows) {
@@ -216,6 +221,16 @@ export default function ToolPriceSettings({ options, refresh }) {
           onChange={(val) => updateRow(record.id, 'key', val)}
           style={{ width: '100%' }}
         />
+      ),
+    },
+    {
+      title: t('说明'),
+      dataIndex: 'description',
+      width: 220,
+      render: (_, record) => (
+        <Text size='small' type='tertiary'>
+          {record.key.startsWith('ark_') ? t(arkToolLabel(record.key)) : '-'}
+        </Text>
       ),
     },
     {

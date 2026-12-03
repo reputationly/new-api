@@ -22,7 +22,11 @@ import { toastConstants, BILLING_PRICING_VARS } from '../constants';
 import { getQuotaPerYuan } from './quota';
 import { getModelPricingCurrencyConfig } from './modelPriceCurrency';
 import { getExprPriceScale } from './exprPrice';
-import { parseTiersFromExpr, stripStringLiterals } from './billingExprTerms';
+import {
+  parseTiersFromExpr,
+  selectHeadlineTier,
+  stripStringLiterals,
+} from './billingExprTerms';
 import React from 'react';
 import { toast } from 'react-toastify';
 import {
@@ -40,6 +44,9 @@ import {
   videoResolutionRank,
   videoSecondsRank,
   flattenVideoMatrix,
+  flattenPerImagePricing,
+  perImagePriceRange,
+  perImagePixelRangeLabel,
   VIDEO_PER_SECOND_COLUMN,
 } from './videoMatrix';
 import {
@@ -1320,9 +1327,15 @@ export const formatDynamicPriceSummary = (
   const tiers = parseTiersFromExpr(billingExpr, fx);
   const tierCount = tiers.length;
   const indivisible = tierCount === 0 || tiers.some((tier) => tier.indivisible);
+  const headlineTier = selectHeadlineTier(tiers);
   const varLabels = indivisible
     ? []
-    : BILLING_PRICING_VARS.filter(({ field }) => tiers[0][field] !== undefined);
+    : BILLING_PRICING_VARS.filter(
+        ({ field }) => headlineTier?.[field] !== undefined,
+      );
+  const hasServiceTierCondition = tiers.some((tier) =>
+    (tier.conditions || []).some((cond) => cond.var === 'st'),
+  );
 
   const hasTimeCondition = /\b(?:hour|minute|weekday|month|day)\(/.test(
     exprBody,
@@ -1333,15 +1346,16 @@ export const formatDynamicPriceSummary = (
   if (tierCount > 1) tags.push(`${tierCount}${t('档')}`);
   if (hasTimeCondition) tags.push(t('含时间条件'));
   if (hasRequestCondition) tags.push(t('含请求条件'));
+  if (hasServiceTierCondition) tags.push(t('含服务档位'));
 
   const unitSuffix = ' / 1M Tokens';
   const lineStyle = { color: 'var(--semi-color-text-1)' };
 
   return (
     <>
-      {varLabels.map(({ field, label }) => (
+      {varLabels.map(({ field, label, unit }) => (
         <span key={field} style={lineStyle}>
-          {`${t(label)} ${symbol}${formatPriceWithCeiling(tiers[0][field] * exprPriceScale * gr * ratePerCny)}${unitSuffix}`}
+          {`${t(label)} ${symbol}${formatPriceWithCeiling(headlineTier[field] * exprPriceScale * gr * ratePerCny, field === 'cacheStoragePrice' ? 3 : 2)}${unit ? `${unit.slice(1)}` : unitSuffix}`}
         </span>
       ))}
       {indivisible && <span style={lineStyle}>{t('单价不可拆分')}</span>}
@@ -1388,6 +1402,9 @@ export {
   videoResolutionRank,
   videoSecondsRank,
   flattenVideoMatrix,
+  flattenPerImagePricing,
+  perImagePriceRange,
+  perImagePixelRangeLabel,
   VIDEO_PER_SECOND_COLUMN,
 };
 
@@ -1396,6 +1413,29 @@ export {
  * 详细的逐格价目在详情弹窗里（VideoMatrixBreakdown）。
  */
 export const formatVideoMatrixSummary = (priceData, t, displayCurrency) => {
+  if (priceData?.videoPricing?.mode === 'per_image') {
+    const range = perImagePriceRange(
+      priceData.videoPricing,
+      priceData.usedGroupRatio,
+    );
+    if (!range) {
+      return (
+        <span style={{ color: 'var(--semi-color-text-1)' }}>{t('场景计费')}</span>
+      );
+    }
+    const { symbol, ratePerCny } =
+      displayCurrency ?? getModelPricingCurrencyConfig();
+    const fmt = (v) => `${symbol}${Number((v * ratePerCny).toFixed(2))}`;
+    const priceText =
+      range.lo === range.hi ? fmt(range.lo) : `${fmt(range.lo)} ~ ${fmt(range.hi)}`;
+    return (
+      <span style={{ color: 'var(--semi-color-text-1)' }}>
+        {priceText} / {t('张')} · {range.tierCount} {t('档')}
+        {range.inputImagePrice != null &&
+          ` · ${t('参考图')} ${fmt(range.inputImagePrice)}/${t('张')}`}
+      </span>
+    );
+  }
   const rows = flattenVideoMatrix(
     priceData?.videoPricing,
     priceData?.usedGroupRatio,

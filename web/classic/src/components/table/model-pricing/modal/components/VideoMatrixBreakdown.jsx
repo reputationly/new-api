@@ -3,6 +3,8 @@ import { Avatar, Table, Typography } from '@douyinfe/semi-ui';
 import { IconPriceTag } from '@douyinfe/semi-icons';
 import {
   flattenVideoMatrix,
+  flattenPerImagePricing,
+  perImagePixelRangeLabel,
   videoSecondsRank,
   VIDEO_PER_SECOND_COLUMN,
 } from '../../../../../helpers';
@@ -26,6 +28,7 @@ const { Text } = Typography;
  */
 export default function VideoMatrixBreakdown({
   videoPricing,
+  groupRatio,
   displayCurrency,
   t,
   // 套餐覆盖（null = 未覆盖）与算力点换算率。每格价格下追加该格的套餐内点数，
@@ -33,6 +36,76 @@ export default function VideoMatrixBreakdown({
   entitlementCoverage = null,
   quotaPerComputePoint = 0,
 }) {
+  const { symbol, ratePerCny } = displayCurrency ?? {
+    symbol: '¥',
+    ratePerCny: 1,
+  };
+
+  if (videoPricing?.mode === 'per_image') {
+    const flat = flattenPerImagePricing(videoPricing, groupRatio);
+    if (!flat) return null;
+    const dataSource = flat.tiers.map((tier, index) => ({
+      key: tier.maxPixels,
+      pixels: perImagePixelRangeLabel(flat.tiers, index),
+      price: tier.priceCNY,
+    }));
+    if (flat.inputImage) {
+      dataSource.push({
+        key: 'input-image',
+        pixels: t('参考图'),
+        price: flat.inputImage.priceCNY,
+      });
+    }
+    return (
+      <div>
+        <div className='flex items-center mb-4'>
+          <Avatar size='small' color='amber' className='mr-2 shadow-md'>
+            <IconPriceTag size={16} />
+          </Avatar>
+          <div>
+            <Text className='text-lg font-medium'>{t('场景计费')}</Text>
+            <div className='text-xs text-gray-600'>
+              {t('按返回图片的像素档位逐张计费，参考图另按张计费。')}
+            </div>
+          </div>
+        </div>
+        <div className='text-xs text-gray-500 mb-2'>
+          {t('单位')}：{symbol} / {t('张')}
+        </div>
+        <Table
+          dataSource={dataSource}
+          columns={[
+            {
+              title: t('像素区间'),
+              dataIndex: 'pixels',
+              render: (v) => <Text strong>{v}</Text>,
+            },
+            {
+              title: t('单价'),
+              dataIndex: 'price',
+              align: 'right',
+              render: (priceCNY) => (
+                <Text strong>
+                  {symbol}
+                  {Number((priceCNY * ratePerCny).toFixed(4))}
+                </Text>
+              ),
+            },
+          ]}
+          pagination={false}
+          size='small'
+          bordered={false}
+          className='!rounded-lg'
+        />
+        <div className='text-xs text-gray-600 mt-2'>
+          {groupRatio !== undefined && groupRatio !== 1
+            ? t('当前分组折后价。')
+            : t('基础单价，折扣和价格摘要见下方。')}
+        </div>
+      </div>
+    );
+  }
+
   const cells = flattenVideoMatrix(videoPricing);
   if (!cells.length) return null;
 
@@ -40,11 +113,6 @@ export default function VideoMatrixBreakdown({
   // 三种模式不能用 isToken 一个布尔切：per_second 落进 else 分支会被当成 per_call，
   // 列头拼成「__per_second__ 秒」、单位写成「/次」，而它实际是每秒单价。
   const isPerSecond = videoPricing.mode === 'per_second';
-  const { symbol, ratePerCny } = displayCurrency ?? {
-    symbol: '¥',
-    ratePerCny: 1,
-  };
-
   // 列：token 模式固定两列（与配置页、供应商价目表同序）；按次模式取出现过的秒数。
   // 秒数用 videoSecondsRank 解析——后端接受 '5s' / '5秒' 这类列名，
   // 直接 Number() 会得到 NaN、比较器恒返回 NaN，排序退化成原序。

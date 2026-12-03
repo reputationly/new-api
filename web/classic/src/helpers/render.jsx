@@ -30,6 +30,7 @@ import {
 } from './quota';
 import { stripExprVersion } from './exprVersion';
 import { exprUsesFX, parseTiersFromExpr } from './billingExprTerms';
+import { arkBillingTierLabel } from './arkBilling';
 import { getExprPriceScale } from './exprPrice';
 import { MOBILE_BREAKPOINT } from '../hooks/common/useIsMobile';
 import { BILLING_PRICING_VARS, BILLING_VAR_REGEX } from '../constants';
@@ -2776,23 +2777,29 @@ export function renderTieredModelPrice(opts) {
     cacheTokens > 0 ||
     cacheCreationTokens > 0 ||
     cacheCreationTokens5m > 0 ||
-    cacheCreationTokens1h > 0;
+    cacheCreationTokens1h > 0 ||
+    Number(opts.cache_storage_token_hours) > 0;
 
   const priceLines = BILLING_PRICING_VARS.filter(
     (v) => v.group !== 'cache' || hasAnyCacheTokens,
   ).map((v) => [v.field, v.label]);
 
   const lines = [
-    buildBillingText('命中档位：{{tier}}', { tier: matchedTier || tier.label }),
+    buildBillingText('命中档位：{{tier}}', {
+      tier: arkBillingTierLabel(matchedTier || tier.label),
+    }),
     ...(tier.indivisible ? [i18next.t('单价不可拆分')] : []),
     ...priceLines
       .filter(([field]) => tier[field] > 0)
       .map(([field, label]) =>
-        buildBillingPriceText(`${label}：{{symbol}}{{price}} / 1M tokens`, {
-          symbol,
-          cnyAmount: tier[field] * scale,
-          ratePerCny,
-        }),
+        buildBillingPriceText(
+          `${label}：{{symbol}}{{price}} ${field === 'cacheStoragePrice' ? '/ M tokens/小时' : '/ 1M tokens'}`,
+          {
+            symbol,
+            cnyAmount: tier[field] * scale,
+            ratePerCny,
+          },
+        ),
       ),
   ];
 
@@ -2856,7 +2863,8 @@ export function renderTieredModelPriceSimple(opts) {
         cacheTokens > 0 ||
         cacheCreationTokens > 0 ||
         cacheCreationTokens5m > 0 ||
-        cacheCreationTokens1h > 0;
+        cacheCreationTokens1h > 0 ||
+        Number(opts.cache_storage_token_hours) > 0;
       const priceSegments = BILLING_PRICING_VARS.filter(
         (v) => v.group !== 'cache' || hasAnyCacheTokens,
       ).map((v) => [v.field, v.shortLabel]);
@@ -2864,8 +2872,12 @@ export function renderTieredModelPriceSimple(opts) {
         if (tier[field] > 0) {
           segments.push({
             tone: 'secondary',
-            text: i18next.t('{{label}} {{price}} / 1M tokens', {
-              label: i18next.t(label),
+            text: i18next.t(
+              field === 'cacheStoragePrice'
+                ? '{{label}} {{price}} / M tokens/小时'
+                : '{{label}} {{price}} / 1M tokens',
+              {
+                label: i18next.t(label),
               price: formatCompactDisplayPrice(
                 tier[field] * priceScale,
                 opts.logCurrencyRate,
@@ -2880,6 +2892,62 @@ export function renderTieredModelPriceSimple(opts) {
   }
 
   return [];
+}
+
+function videoWebSearchSurcharge(opts, ratio) {
+  const count = Number(opts?.ark_video_web_search_count) || 0;
+  const pricePerThousand = Number(opts?.ark_video_web_search_price);
+  if (count <= 0 || !Number.isFinite(pricePerThousand) || pricePerThousand < 0) {
+    return null;
+  }
+  const unitPrice = pricePerThousand / 1000;
+  return {
+    count,
+    unitPrice,
+    amount: count * unitPrice * ratio,
+  };
+}
+
+function videoWebSearchSurchargeText(surcharge, ratio, logCurrencyRate) {
+  if (!surcharge) return '';
+  const unit = formatCompactDisplayPrice(
+    surcharge.unitPrice,
+    logCurrencyRate,
+  );
+  const base = `视频联网搜索 ${surcharge.count} 次 × ${unit}`;
+  return ratio === 1 ? base : `${base} × ${formatRatioValue(ratio, 4)}`;
+}
+
+function formatVideoMatrixAmount(amount, ratePerCny, totalRoundDigits, symbol) {
+  return `${symbol}${formatCompactAmount(
+    roundToDisplay(amount * ratePerCny, totalRoundDigits),
+  )}`;
+}
+
+function appendVideoWebSearchToFormula({
+  formula,
+  baseAmount,
+  opts,
+  ratio,
+  ratePerCny,
+  totalRoundDigits,
+  symbol,
+}) {
+  const surcharge = videoWebSearchSurcharge(opts, ratio);
+  if (!formula || !surcharge) return formula;
+  const total =
+    roundToDisplay(baseAmount, totalRoundDigits) +
+    roundToDisplay(surcharge.amount, totalRoundDigits);
+  return `${formula} + ${videoWebSearchSurchargeText(
+    surcharge,
+    ratio,
+    opts.logCurrencyRate,
+  )} = ${formatVideoMatrixAmount(
+    total,
+    ratePerCny,
+    totalRoundDigits,
+    symbol,
+  )}`;
 }
 
 // 视频计费矩阵（docs/video-billing-matrix-design.md）的计费过程展示。
@@ -2957,6 +3025,27 @@ export function renderVideoMatrixPriceSimple(opts) {
         )}`,
       },
     );
+  }
+
+  if (formula) {
+    const { symbol, ratePerCny } = getDisplayCurrency(opts.logCurrencyRate);
+    const rawRatio = Number(effectiveGroupRatio);
+    const ratio = Number.isFinite(rawRatio) && rawRatio >= 0 ? rawRatio : 1;
+    const baseAmount =
+      mode === 'per_second' && seconds > 0
+        ? unitPrice * seconds * ratio
+        : isTokenMode && tokens > 0
+          ? (tokens / 1e6) * unitPrice * ratio
+          : 0;
+    formula = appendVideoWebSearchToFormula({
+      formula,
+      baseAmount,
+      opts,
+      ratio,
+      ratePerCny,
+      totalRoundDigits,
+      symbol,
+    });
   }
 
   return [
@@ -3081,6 +3170,32 @@ export function buildVideoMatrixDetailRows(opts, showPrices = true) {
       key: i18next.t('计费过程'),
       value: `${symbol}${formatBillingDisplayPrice(unitPrice, ratePerCny, 4)} / ${i18next.t('次')} × ${formatRatioValue(ratio, 4)} = ${symbol}${formatCompactAmount(amount * ratePerCny, totalRoundDigits)}`,
     });
+  }
+
+  const surcharge = videoWebSearchSurcharge(opts, ratio);
+  if (surcharge) {
+    const processRow = rows.find(
+      (row) => row.key === i18next.t('计费过程') && String(row.value).includes(' = '),
+    );
+    if (processRow) {
+      let baseAmount = 0;
+      if (isPerSecond && seconds > 0) {
+        baseAmount = Number(unitPrice) * seconds * ratio;
+      } else if (isTokenMode && tokens > 0) {
+        baseAmount = (tokens / 1e6) * Number(unitPrice) * ratio;
+      } else if (!isTokenMode && !isPerSecond) {
+        baseAmount = Number(unitPrice) * ratio;
+      }
+      processRow.value = appendVideoWebSearchToFormula({
+        formula: processRow.value,
+        baseAmount,
+        opts,
+        ratio,
+        ratePerCny,
+        totalRoundDigits,
+        symbol,
+      });
+    }
   }
 
   return rows;

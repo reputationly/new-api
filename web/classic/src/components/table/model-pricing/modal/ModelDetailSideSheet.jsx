@@ -30,6 +30,7 @@ import ModelPricingTable from './components/ModelPricingTable';
 import DynamicPricingBreakdown from './components/DynamicPricingBreakdown';
 import VideoMatrixBreakdown from './components/VideoMatrixBreakdown';
 import { getModelCoverage } from '../../../../helpers/entitlementPricing';
+import { calculateModelPrice } from '../../../../helpers';
 
 const { Text } = Typography;
 
@@ -40,6 +41,8 @@ const ModelDetailSideSheet = ({
   groupRatio,
   groupModelRatio,
   groupTimeRatio,
+  groupModelComponentScale,
+  selectedGroup = 'all',
   usableGroup,
   vendorsMap,
   endpointMap,
@@ -49,6 +52,15 @@ const ModelDetailSideSheet = ({
   t,
 }) => {
   const displayCurrency = getModelPricingCurrencyConfig(modelData);
+  const priceData = modelData
+    ? calculateModelPrice({
+        record: modelData,
+        selectedGroup,
+        groupRatio,
+        groupModelRatio,
+        componentScaleMap: groupModelComponentScale,
+      })
+    : null;
   const isMobile = useIsMobile();
 
   return (
@@ -122,6 +134,7 @@ const ModelDetailSideSheet = ({
                 <div style={{ padding: '0 24px' }}>
                   <VideoMatrixBreakdown
                     videoPricing={modelData.video_pricing}
+                    groupRatio={priceData?.usedGroupRatio}
                     displayCurrency={displayCurrency}
                     t={t}
                     entitlementCoverage={getModelCoverage(

@@ -49,6 +49,8 @@ import { LEGACY_LOG_SOURCE_RATE } from '../../helpers/quota';
 import { useTableCompactMode } from '../common/useTableCompactMode';
 import ParamOverrideEntry from '../../components/table/usage-logs/components/ParamOverrideEntry';
 import { getEntitlementLogInfo } from '../../helpers/entitlementLog';
+import { buildArkLogDetails } from '../../helpers/arkBilling';
+import { parseTiersFromExpr } from '../../helpers/billingExprTerms';
 
 export const useLogsData = () => {
   const { t } = useTranslation();
@@ -706,6 +708,19 @@ export const useLogsData = () => {
                 }}
               >
                 {ss.errors.join('\n')}
+              </div>
+            ),
+          });
+        }
+      }
+      if (logs[i].type === 2) {
+        const arkLines = buildArkLogDetails(other, parseTiersFromExpr);
+        if (arkLines.length > 0) {
+          expandDataLocal.push({
+            key: t('方舟计费明细'),
+            value: (
+              <div style={{ whiteSpace: 'pre-line', lineHeight: 1.6 }}>
+                {arkLines.join('\n')}
               </div>
             ),
           });

@@ -272,12 +272,13 @@ func TestPipelineRecordsStage1BillingBasis(t *testing.T) {
 	fake := &fakeSettleAdaptor{}
 
 	require.True(t, TryAdvanceAggregatePipeline(context.Background(), fake, task,
-		&relaycommon.TaskInfo{TotalTokens: 720, Status: model.TaskStatusSuccess}, "/nfs/x.mp4"))
+		&relaycommon.TaskInfo{TotalTokens: 720, Status: model.TaskStatusSuccess, VideoToolUsage: map[string]int{"web_search": 2}}, "/nfs/x.mp4"))
 
 	agg := task.PrivateData.Aggregate
 	require.Equal(t, 720, agg.Stage1TotalTokens, "生成段的 token 用量要留住")
 	require.Equal(t, 720, agg.Stage1BillableTokens)
 	require.Equal(t, 123, agg.Stage1AdaptorQuota, "adaptor 给出的额度也要留住(它优先级最高)")
+	require.Equal(t, 2, agg.Stage1VideoToolUsage["web_search"])
 }
 
 // 结算时应当采用留下来的生成段依据,而不是回退到预扣锚点。

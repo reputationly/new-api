@@ -48,6 +48,7 @@ import {
   PAGE_SIZE,
   VIDEO_MODE_TOKEN,
   VIDEO_MODE_PER_SECOND,
+  VIDEO_MODE_PER_IMAGE,
   buildSummaryText,
   canUseTokenVideoMatrix,
   videoResolutionOptionsForModel,
@@ -967,9 +968,14 @@ export default function ModelPricingEditor({
                               ? t(
                                   '「按秒」：下表格子里是**每秒单价**，实际收费 = 单价 × 本次时长。别把整段的总价填进去——那会按时长再乘一遍。上面的按量/按次价格不参与计算，可以留空。',
                                 )
-                              : t(
-                                  '「按次」：下表格子里就是终价，提交时即定价、不再差额结算。上面的按量/按次价格不参与计算，可以留空。',
-                                )
+                              : selectedModel.videoMatrix.mode ===
+                                  VIDEO_MODE_PER_IMAGE
+                                ? t(
+                                    '「按张（图片）」：仅用于同步图片生成，按返回图片的像素档位逐张结算；参考图另按张计价。上面的按量/按次价格不参与计算，可以留空。',
+                                  )
+                                : t(
+                                    '「按次」：下表格子里就是终价，提交时即定价、不再差额结算。上面的按量/按次价格不参与计算，可以留空。',
+                                  )
                         }
                       />
                       <VideoMatrixEditor
@@ -977,6 +983,7 @@ export default function ModelPricingEditor({
                         sourceCurrency={sourceCurrency}
                         onChange={handleVideoMatrixChange}
                         allowTokenMode={canUseTokenVideoMatrix(selectedModel)}
+                        modelName={selectedModel?.name}
                         resolutionOptions={videoResolutionOptionsForModel(
                           options?.VideoModelConfig,
                           selectedModel?.name,

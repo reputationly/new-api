@@ -132,3 +132,41 @@ describe('formatVideoMatrixSummary', () => {
     expect(container.textContent).toContain('场景计费');
   });
 });
+
+describe('per_image 场景计费展示', () => {
+  const perImageData = {
+    videoPricing: {
+      mode: 'per_image',
+      per_image: {
+        tiers: [
+          { max_pixels: 2610000, price: 0.13 },
+          { max_pixels: 4630000, price: 0.23 },
+          { max_pixels: 8300000, price: 0.52 },
+        ],
+        input_image: 0.05,
+      },
+    },
+    usedGroupRatio: 1,
+  };
+
+  it('卡片摘要显示按张区间、档数与参考图价', () => {
+    const { container } = render(
+      <div>{formatVideoMatrixSummary(perImageData, t)}</div>,
+    );
+    expect(container.textContent).toContain('¥0.13 ~ ¥0.52 / 张 · 3 档 · 参考图 ¥0.05/张');
+  });
+
+  it('详情价目表显示像素区间和参考图行', () => {
+    const { container } = render(
+      <VideoMatrixBreakdown
+        videoPricing={perImageData.videoPricing}
+        groupRatio={1}
+        t={t}
+      />,
+    );
+    expect(container.textContent).toContain('≤261万像素');
+    expect(container.textContent).toContain('>261万 ~ ≤463万像素');
+    expect(container.textContent).toContain('参考图');
+    expect(container.textContent).toContain('¥0.05');
+  });
+});

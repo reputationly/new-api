@@ -87,3 +87,22 @@ func TestHasModelBillingConfigRecognizesVideoMatrix(t *testing.T) {
 
 	require.True(t, HasModelBillingConfig(m))
 }
+
+func TestFreezeToolPricesPreservesConfiguredZeroArkPrice(t *testing.T) {
+	prices, _, _, err := freezeToolPrices("doubao-test")
+	if err != nil {
+		t.Fatal(err)
+	}
+	price, ok := prices["ark_mcp"]
+	if !ok {
+		t.Fatal("ark_mcp missing from frozen tool prices")
+	}
+	if price != 0 {
+		t.Fatalf("ark_mcp price=%v, want explicit zero", price)
+	}
+	for _, key := range []string{"ark_web_search.doubao", "ark_doubao_app.deep_chat", "ark_video_web_search"} {
+		if _, ok := prices[key]; !ok {
+			t.Fatalf("%s missing from frozen tool prices", key)
+		}
+	}
+}

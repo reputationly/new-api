@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/pkg/arkruntime"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 )
@@ -108,6 +109,44 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 		AI:   ai,
 		AO:   ao,
 	}
+}
+
+// FillTieredRuntimeParams overlays non-token runtime variables (service tier and
+// explicit-cache storage) onto params built from usage. It is deliberately a
+// caller-side step: TokenParams construction only knows token counts, while st/cs
+// depend on request/response metadata carried by RelayInfo.
+func FillTieredRuntimeParams(relayInfo *relaycommon.RelayInfo, usage *dto.Usage, params billingexpr.TokenParams) billingexpr.TokenParams {
+	if relayInfo == nil {
+		return params
+	}
+	tier := relayInfo.ServiceTier
+	if tier == "" {
+		tier = "default"
+	}
+	params.ST = arkruntime.NormalizeArkServiceTier(tier)
+	cs := float64(0)
+	if relayInfo.ArkCachingRequestEnabled && relayInfo.ArkCachingResponseEnabled && usage != nil {
+		inputTokens := usage.PromptTokens
+		if inputTokens == 0 {
+			inputTokens = usage.InputTokens
+		}
+		outputTokens := usage.CompletionTokens
+		if outputTokens == 0 {
+			outputTokens = usage.OutputTokens
+		}
+		createdAt := relayInfo.ArkCachingResponseCreatedAt
+		expireAt := relayInfo.ArkCachingResponseExpireAt
+		if expireAt <= 0 {
+			expireAt = relayInfo.ArkCachingRequestExpireAt
+		}
+		if expireAt <= 0 && createdAt > 0 {
+			expireAt = createdAt + arkruntime.ArkDefaultCacheTTLSeconds
+		}
+		cs = arkruntime.ArkCacheStorageTokenHours(inputTokens, usage.PromptTokensDetails.CachedTokens, outputTokens, createdAt, expireAt)
+	}
+	params.CS = cs
+	relayInfo.ArkCacheStorageTokenHours = cs
+	return params
 }
 
 // TryTieredSettle checks if the request uses tiered_expr billing and, if so,

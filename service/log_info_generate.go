@@ -401,6 +401,13 @@ func InjectTieredBillingInfo(other map[string]interface{}, relayInfo *relaycommo
 	if snap.ExprFX > 0 {
 		other["expr_fx"] = snap.ExprFX
 	}
+	usesServiceTier := billingexpr.UsedVars(snap.ExprString)["st"]
+	if st := relayInfo.ServiceTier; usesServiceTier && st != "" {
+		other["service_tier"] = st
+	}
+	if relayInfo.ArkCacheStorageTokenHours > 0 {
+		other["cache_storage_token_hours"] = relayInfo.ArkCacheStorageTokenHours
+	}
 	if result != nil {
 		other["matched_tier"] = result.MatchedTier
 		if relayInfo.PriceData.PricingCurrency == "USD" {

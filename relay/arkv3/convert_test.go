@@ -313,3 +313,8 @@ func TestConvertSeedance25EnumParams(t *testing.T) {
 	require.Contains(t, convertErr(t, base+`, "omni_reference_task_type": "remix"}`).Message, "omni_reference_task_type")
 	require.Contains(t, convertErr(t, base+`, "output_format": "webm"}`).Message, "output_format")
 }
+
+func TestConvertToolsBecomeMetadata(t *testing.T) {
+	body, _ := convert(t, `{"model":"m","content":[{"type":"text","text":"x"}],"tools":[{"type":"web_search"}]}`)
+	require.Equal(t, []any{map[string]any{"type": "web_search"}}, metadataOf(t, body)["tools"])
+}

@@ -128,11 +128,14 @@ function splitTierBranches(body, conditions = []) {
   body = unwrapOuterParens(body);
   const condition = (text) =>
     text.split(/\s*&&\s*/).flatMap((part) => {
-      const match = part
-        .trim()
-        .match(/^(p|c|len)\s*(<=|>=|<|>)\s*([\d.eE+-]+)$/);
-      return match
-        ? [{ var: match[1], op: match[2], value: Number(match[3]) }]
+      const trimmed = part.trim();
+      const match = trimmed.match(/^(p|c|len)\s*(<=|>=|<|>)\s*([\d.eE+-]+)$/);
+      if (match) {
+        return [{ var: match[1], op: match[2], value: Number(match[3]) }];
+      }
+      const stringMatch = trimmed.match(/^st\s*==\s*"([^"]*)"$/);
+      return stringMatch
+        ? [{ var: 'st', op: '==', value: stringMatch[1] }]
         : [];
     });
   let depth = 0;
@@ -165,6 +168,27 @@ function splitTierBranches(body, conditions = []) {
   return [
     { label: decodeExprStringLiteral(match[1]), body: match[2], conditions },
   ];
+}
+
+/**
+ * 摘要/卡片用的代表档位。带服务档位的表达式按执行顺序常把 flex 放在第一档，
+ * 但标题价若直接取第一档会把低优价误读成常规价；无 st 的表达式保持原来的第一档。
+ */
+export function selectHeadlineTier(tiers) {
+  if (!Array.isArray(tiers) || tiers.length === 0) return undefined;
+  const hasServiceTier = tiers.some((tier) =>
+    (tier.conditions || []).some((cond) => cond.var === 'st'),
+  );
+  if (!hasServiceTier) return tiers[0];
+  return (
+    tiers.find((tier) =>
+      (tier.conditions || []).some(
+        (cond) => cond.var === 'st' && cond.op === '==' && cond.value === 'default',
+      ),
+    ) ||
+    tiers.find((tier) => (tier.conditions || []).length === 0) ||
+    tiers[0]
+  );
 }
 
 export function parseTiersFromExpr(exprStr, fx = 0) {

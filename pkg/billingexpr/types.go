@@ -24,6 +24,10 @@ type TokenParams struct {
 	ImgO float64 // image output tokens
 	AI   float64 // audio input tokens
 	AO   float64 // audio output tokens
+	// ST is the actual upstream service tier (normalized lower-case; empty/auto mean default).
+	// CS is explicit-cache storage in token·hours. Neither participates in p/c auto-exclusion.
+	ST string
+	CS float64
 	// FX is the model's source-currency exchange rate (USD list price → CNY).
 	// Expressions that reference `fx` let the operator keep USD coefficients
 	// in the expression and maintain the rate in one place per model.

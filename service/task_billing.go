@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -172,6 +173,10 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	if info.TaskRelayInfo != nil && info.VideoBilling != nil {
 		vb := info.VideoBilling
 		fillVideoBillingOther(other, vb.Mode, vb.Resolution, vb.UnitPrice, vb.HasVideoInput, vb.Seconds, vb.DeliveredSeconds)
+		if vb.PreconsumeTokensEst > 0 {
+			other["video_preconsume_tokens_est"] = vb.PreconsumeTokensEst
+			logContent += fmt.Sprintf("，预估视频 tokens %d", vb.PreconsumeTokensEst)
+		}
 		if info.PriceData.PricingCurrency == "USD" && vb.DeliveredSeconds > 0 {
 			other["video_billed_seconds"] = vb.DeliveredSeconds
 		}
@@ -418,6 +423,12 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 		if bc.TimeRule != "" {
 			other["time_rule"] = bc.TimeRule
 		}
+		if count := task.PrivateData.ArkVideoWebSearchCount; count > 0 {
+			other["ark_video_web_search_count"] = count
+			if bc.ArkVideoWebSearchPrice != nil {
+				other["ark_video_web_search_price"] = *bc.ArkVideoWebSearchPrice
+			}
+		}
 		if len(bc.OtherRatios) > 0 {
 			for k, v := range bc.OtherRatios {
 				other[k] = v
@@ -432,6 +443,9 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 		// 会渲染出一条算得 0 的算式，还把真正参与计算的 model_ratio 那行屏蔽掉。
 		if vb := bc.VideoBilling; vb != nil && vb.UnitPrice > 0 {
 			fillVideoBillingOther(other, vb.Mode, vb.Resolution, vb.UnitPrice, vb.HasVideoInput, vb.Seconds, vb.DeliveredSeconds)
+			if vb.PreconsumeTokensEst > 0 {
+				other["video_preconsume_tokens_est"] = vb.PreconsumeTokensEst
+			}
 			if bc.PricingCurrency == "USD" && vb.DeliveredSeconds > 0 {
 				other["video_billed_seconds"] = vb.DeliveredSeconds
 			}
@@ -510,6 +524,9 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) {
 	// 5. 记录日志
 	other := taskBillingOther(task)
 	other["task_id"] = task.TaskID
+	if task.PrivateData.UpstreamTaskID != "" {
+		other["upstream_task_id"] = task.PrivateData.UpstreamTaskID
+	}
 	other["reason"] = reason
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
 		UserId:    task.UserId,
@@ -705,6 +722,9 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	}
 	other := taskBillingOther(task)
 	other["task_id"] = task.TaskID
+	if task.PrivateData.UpstreamTaskID != "" {
+		other["upstream_task_id"] = task.PrivateData.UpstreamTaskID
+	}
 	other["pre_consumed_quota"] = preConsumedQuota
 	other["actual_quota"] = actualQuota
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
@@ -740,7 +760,7 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 // 与预扣费的差额进行补扣或退还。支持钱包和订阅计费来源。
 // 返回是否真的记了账。调用方据此决定要不要走延迟记账的兜底——静默 return 会让
 // 「上游返回用量计费」的任务在使用日志里完全不存在，而预扣的钱已经扣了。
-func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int) bool {
+func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int, extraQuota ...int) bool {
 	if totalTokens <= 0 {
 		return false
 	}
@@ -775,8 +795,16 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 	// 计算实际应扣费额度: totalTokens * modelRatio * groupRatio * otherMultiplier * scale
 	// 倍率路径必须乘 QuotaPerMillionTokens（倍率是 ¥/百万 tokens），理由见 service/text_quota.go。
 	actualQuota := int(math.Round(float64(totalTokens) * modelRatio * finalGroupRatio * otherMultiplier * common.QuotaPerMillionTokens))
+	if len(extraQuota) > 0 {
+		actualQuota += extraQuota[0]
+	}
 
 	reason := fmt.Sprintf("token重算：tokens=%d, modelRatio=%.2f, groupRatio=%.2f, otherMultiplier=%.4f", totalTokens, modelRatio, finalGroupRatio, otherMultiplier)
+	if len(extraQuota) > 0 && extraQuota[0] > 0 {
+		if searchReason := arkVideoWebSearchReasonForTask(task); searchReason != "" {
+			reason += ", " + searchReason
+		}
+	}
 	return recalculateTaskQuota(ctx, task, actualQuota, taskSettledUsage{CompletionTokens: totalTokens}, reason)
 }
 
@@ -857,6 +885,74 @@ func recalculateImageTaskQuotaByUsage(ctx context.Context, task *model.Task, inf
 	}, reason)
 }
 
+type arkVideoWebSearchCharge struct {
+	count      int
+	price      float64
+	groupRatio float64
+	quota      int
+	missing    bool
+}
+
+func isArkSeedanceTask(task *model.Task) bool {
+	if task == nil {
+		return false
+	}
+	platform := string(task.Platform)
+	return (platform == strconv.Itoa(constant.ChannelTypeVolcEngine) || platform == strconv.Itoa(constant.ChannelTypeDoubaoVideo)) &&
+		strings.HasPrefix(taskModelName(task), "doubao-seedance")
+}
+
+func prepareArkVideoWebSearchCharge(ctx context.Context, task *model.Task, taskResult *relaycommon.TaskInfo) arkVideoWebSearchCharge {
+	if taskResult == nil || !isArkSeedanceTask(task) {
+		return arkVideoWebSearchCharge{}
+	}
+	count := taskResult.VideoToolUsage["web_search"]
+	if count <= 0 {
+		return arkVideoWebSearchCharge{}
+	}
+	task.PrivateData.ArkVideoWebSearchCount = count
+	bc := task.PrivateData.BillingContext
+	if bc == nil || bc.ArkVideoWebSearchPrice == nil {
+		common.SysError("Ark video web_search price missing at task settlement: model=" + taskModelName(task) + ", key=ark_video_web_search")
+		return arkVideoWebSearchCharge{count: count, missing: true}
+	}
+	price := *bc.ArkVideoWebSearchPrice
+	quota := int(math.Round(float64(count) / 1000 * price * common.QuotaPerYuan * bc.GroupRatio))
+	return arkVideoWebSearchCharge{count: count, price: price, groupRatio: bc.GroupRatio, quota: quota}
+}
+
+func arkVideoWebSearchReason(charge arkVideoWebSearchCharge) string {
+	if charge.count <= 0 {
+		return ""
+	}
+	if charge.missing {
+		return fmt.Sprintf("视频联网搜索 %d 次（缺少冻结单价，按 0 结算）", charge.count)
+	}
+	unitPrice := charge.price / 1000
+	amount := float64(charge.count) * unitPrice * charge.groupRatio
+	unitText := common.FormatCNYForLog(unitPrice)
+	amountText := common.FormatCNYForLog(amount)
+	if charge.groupRatio != 1 {
+		return fmt.Sprintf("视频联网搜索 %d 次 × ¥%s × 分组倍率 %g = ¥%s", charge.count, unitText, charge.groupRatio, amountText)
+	}
+	return fmt.Sprintf("视频联网搜索 %d 次 × ¥%s = ¥%s", charge.count, unitText, amountText)
+}
+
+func arkVideoWebSearchReasonForTask(task *model.Task) string {
+	if task == nil {
+		return ""
+	}
+	bc := task.PrivateData.BillingContext
+	if bc == nil || bc.ArkVideoWebSearchPrice == nil {
+		return ""
+	}
+	return arkVideoWebSearchReason(arkVideoWebSearchCharge{
+		count:      task.PrivateData.ArkVideoWebSearchCount,
+		price:      *bc.ArkVideoWebSearchPrice,
+		groupRatio: bc.GroupRatio,
+	})
+}
+
 // DeferredBillingFallback 「上游返回用量计费」的兜底：结算没走到任何记账分支时，
 // 按预扣额补记一条消费。
 //
@@ -917,7 +1013,7 @@ func taskGroupRatio(task *model.Task) (float64, bool) {
 //   - **不重读汇率**：矩阵单价已经在提交时折算成人民币。
 //
 // upstreamResolution 是上游回执里的**实际**出片档位，只在提交时没查到单价时用到。
-func RecalculateTaskQuotaByVideoMatrix(ctx context.Context, task *model.Task, totalTokens int, upstreamResolution string) bool {
+func RecalculateTaskQuotaByVideoMatrix(ctx context.Context, task *model.Task, totalTokens int, upstreamResolution string, extraQuota ...int) bool {
 	if totalTokens <= 0 {
 		return false
 	}
@@ -951,10 +1047,23 @@ func RecalculateTaskQuotaByVideoMatrix(ctx context.Context, task *model.Task, to
 		return false
 	}
 
-	actualQuota := int(math.Round(float64(totalTokens) / 1e6 * vb.UnitPrice * common.QuotaPerYuan * finalGroupRatio))
+	tokenQuota := float64(totalTokens) / 1e6 * vb.UnitPrice * common.QuotaPerYuan * finalGroupRatio
+	extra := 0
+	if len(extraQuota) > 0 {
+		extra = extraQuota[0]
+	}
+	actualQuota := int(math.Round(tokenQuota)) + extra
 
 	reason := fmt.Sprintf("视频矩阵重算：tokens=%d, %s/%s, unitPrice=%g, groupRatio=%.2f",
 		totalTokens, vb.Resolution, videoInputLabel(vb.HasVideoInput), vb.UnitPrice, finalGroupRatio)
+	if vb.PreconsumeTokensEst > 0 {
+		reason += fmt.Sprintf(", 预扣估算tokens=%d", vb.PreconsumeTokensEst)
+	}
+	if extra > 0 {
+		if searchReason := arkVideoWebSearchReasonForTask(task); searchReason != "" {
+			reason += ", " + searchReason
+		}
+	}
 	// 透传是否真的结算了：算出 0 且非延迟记账时 recalculateTaskQuota 会拒绝，
 	// 无条件 return true 会让调用方误以为结算完了，跳过兜底。
 	return recalculateTaskQuota(ctx, task, actualQuota, taskSettledUsage{CompletionTokens: totalTokens}, reason)

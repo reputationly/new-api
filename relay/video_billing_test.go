@@ -23,7 +23,8 @@ const videoMatrixCfg = `{
     "token": {
       "720p":  { "with_video": 4.6027, "without_video": 7.5616 },
       "1080p": { "with_video": 5.0959, "without_video": 8.3836 }
-    }
+    },
+    "estimate": {"enabled": true, "max_output_seconds": 30, "max_reference_video_seconds": 30, "pixel_profile": "seedance_2_5"}
   },
   "kling-v2-master": {
     "mode": "per_call",
@@ -564,4 +565,90 @@ func TestApplyVideoPricing_SRPerSecondUsesExactProbedSeconds(t *testing.T) {
 	require.Equal(t, 6, info.VideoBilling.Seconds, "列名仍用取整值")
 	require.InDelta(t, 5.167, info.VideoBilling.DeliveredSeconds, 1e-9, "计费乘数是精确秒数")
 	require.Equal(t, int(math.Round(0.2*5.167*common.QuotaPerYuan)), info.PriceData.Quota)
+}
+
+func seedancePreconsumeInfo(model string) *relaycommon.RelayInfo {
+	return &relaycommon.RelayInfo{
+		OriginModelName: model,
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeVolcEngine},
+	}
+}
+
+func seedance25Estimate() *ratio_setting.TokenEstimate {
+	return &ratio_setting.TokenEstimate{Enabled: true, MaxOutputSeconds: 30, MaxReferenceVideoSeconds: 30, PixelProfile: ratio_setting.TokenEstimatePixelSeedance25}
+}
+
+func TestArkSeedanceEstimateTokensOfficialShape(t *testing.T) {
+	tokens := seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 5,
+		Metadata: map[string]any{"ratio": "16:9"},
+	}, seedance25Estimate(), "720p", false)
+	require.Equal(t, int64(108000), tokens)
+	require.InDelta(t, 7.56, float64(tokens)/1e6*70, 1e-9)
+
+	// 2.5 的 480p 16:9 是 854×480（5s=48000 tokens, ¥3.36）；本表取 2.0/2.5 并集后更大的 864×496。
+	official480Tokens := math.Ceil(5 * 854 * 480 * 24 / 1024.0)
+	require.Equal(t, 48038.0, official480Tokens)
+	require.InDelta(t, 3.36, official480Tokens/1e6*70, 0.003)
+	tokens = seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 5,
+		Metadata: map[string]any{"ratio": "16:9"},
+	}, seedance25Estimate(), "480p", false)
+	require.Equal(t, int64(48038), tokens)
+}
+
+func TestArkSeedanceEstimateTokensFallbacks(t *testing.T) {
+	// adaptive/缺失比例取该分辨率最大面积；720p 最大为 4:3 1112×834。
+	tokens := seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 5,
+		Metadata: map[string]any{"ratio": "adaptive"},
+	}, seedance25Estimate(), "720p", false)
+	require.Equal(t, int64(math.Ceil(5.0*1112*834*24/1024)), tokens)
+
+	// duration=-1/缺失按 2.5 的模型上限 30s；空 resolution 按 Ark 默认 720p；draft 强制 480p。
+	tokens = seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: -1,
+		Metadata: map[string]any{"ratio": "16:9"},
+	}, seedance25Estimate(), "", false)
+	require.Equal(t, int64(math.Ceil(30.0*1280*720*24/1024)), tokens)
+	tokens = seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 5,
+		Metadata: map[string]any{"ratio": "16:9", "draft": true},
+	}, seedance25Estimate(), "1080p", false)
+	require.Equal(t, int64(48038), tokens)
+
+	// 参考视频无法探测时，整段参考视频时长按 2.5 的上限 30s 兜底。
+	tokens = seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 4,
+		Metadata: map[string]any{"ratio": "16:9", "reference_videos": []any{"https://invalid.example/no.mp4"}},
+	}, seedance25Estimate(), "480p", true)
+	require.Equal(t, int64(math.Ceil(34.0*854*480*24/1024)), tokens)
+}
+
+func TestApplyVideoPricingArkSeedancePreconsumeQuota(t *testing.T) {
+	c, info := videoPricingCtx(t, "doubao-seedance-2-0-260128",
+		relaycommon.TaskSubmitReq{Size: "1280x720", Duration: 5, Metadata: map[string]any{"ratio": "16:9"}})
+	info.ChannelMeta = &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeVolcEngine}
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+
+	require.True(t, applyVideoPricing(c, info))
+	require.Equal(t, int64(108000), info.VideoBilling.PreconsumeTokensEst)
+	expected := int(math.Round(108000.0 / 1e6 * 7.5616 * common.QuotaPerYuan))
+	require.Equal(t, expected, info.PriceData.Quota)
+}
+
+func TestApplyVideoPricingEstimateAbsentKeepsLegacyAnchor(t *testing.T) {
+	for _, estimateJSON := range []string{"", `,"estimate":{"enabled":false}`} {
+		cfg := `{"m":{"mode":"token","token":{"720p":{"without_video":1}}` + estimateJSON + `}}`
+		require.NoError(t, ratio_setting.UpdateVideoPricingByJSONString(cfg))
+		gin.SetMode(gin.TestMode)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Set("task_request", relaycommon.TaskSubmitReq{Size: "1280x720", Duration: 5})
+		info := &relaycommon.RelayInfo{OriginModelName: "m", TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		info.PriceData = types.PriceData{GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}, Quota: 123456}
+		require.True(t, applyVideoPricing(c, info))
+		require.Equal(t, 123456, info.PriceData.Quota)
+		require.Zero(t, info.VideoBilling.PreconsumeTokensEst)
+	}
+	t.Cleanup(func() { _ = ratio_setting.UpdateVideoPricingByJSONString("") })
 }

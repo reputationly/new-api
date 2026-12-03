@@ -106,6 +106,15 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 	return helper.ObjectData(c, lastStreamResponse)
 }
 
+func captureUpstreamRequestID(info *relaycommon.RelayInfo, id string) {
+	if info == nil || id == "" || info.ChannelMeta == nil {
+		return
+	}
+	if info.ChannelType == constant.ChannelTypeVolcEngine || info.ChannelType == constant.ChannelTypeDoubaoVideo {
+		info.UpstreamRequestID = id
+	}
+}
+
 func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, "invalid response or response body")
@@ -116,6 +125,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	model := info.UpstreamModelName
 	var responseId string
+	var firstResponseId string
 	var createAt int64 = 0
 	var systemFingerprint string
 	var containStreamUsage bool
@@ -136,15 +146,29 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 				sr.Error(err)
 			}
 		}
-		if len(data) > 0 {
-			// 对音频模型，保存倒数第二个stream data
-			if isAudioModel && lastStreamData != "" {
-				secondLastStreamData = lastStreamData
+		if firstResponseId == "" && strings.Contains(data, `"id"`) {
+			var idChunk struct {
+				ID string `json:"id"`
 			}
-
-			lastStreamData = data
-			streamItems = append(streamItems, data)
+			if err := common.UnmarshalJsonStr(data, &idChunk); err == nil {
+				firstResponseId = idChunk.ID
+			}
 		}
+		if len(data) > 0 && strings.Contains(data, `"service_tier"`) {
+			var chunk struct {
+				ServiceTier string `json:"service_tier"`
+			}
+			if err := common.UnmarshalJsonStr(data, &chunk); err == nil && chunk.ServiceTier != "" {
+				info.ServiceTier = chunk.ServiceTier
+			}
+		}
+		// 对音频模型，保存倒数第二个stream data
+		if isAudioModel && lastStreamData != "" {
+			secondLastStreamData = lastStreamData
+		}
+
+		lastStreamData = data
+		streamItems = append(streamItems, data)
 	})
 
 	// 对音频模型，从倒数第二个stream data中提取usage信息
@@ -191,6 +215,11 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(lastStreamData))
 
 	HandleFinalResponse(c, info, lastStreamData, responseId, createAt, model, systemFingerprint, usage, containStreamUsage)
+	if firstResponseId != "" {
+		captureUpstreamRequestID(info, firstResponseId)
+	} else {
+		captureUpstreamRequestID(info, responseId)
+	}
 
 	return usage, nil
 }
@@ -230,6 +259,10 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	if oaiError := simpleResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
+	if simpleResponse.ServiceTier != "" {
+		info.ServiceTier = simpleResponse.ServiceTier
+	}
+	captureUpstreamRequestID(info, simpleResponse.Id)
 
 	for _, choice := range simpleResponse.Choices {
 		if choice.FinishReason == constant.FinishReasonContentFilter {
@@ -591,6 +624,12 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
+	var idProbe struct {
+		ID string `json:"id"`
+	}
+	if err := common.Unmarshal(responseBody, &idProbe); err == nil {
+		captureUpstreamRequestID(info, idProbe.ID)
+	}
 
 	// 图片响应统一落 OBS（§一）：把第三方图片 url/b64 换成我方 OBS 签名 URL，对外统一 OBS。
 	// 只有 OBS 不可用时才降级保留上游原始 url（RewriteImageResponseToOBS 内部逐项 best-effort）。
@@ -624,6 +663,31 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	// PromptTokensDetails（逐字段优先、为零才回退，不累加）。
 	usageResp.PromptTokensDetails.MergeInputDetails(usageResp.InputTokensDetails)
 	applyUsagePostProcessing(info, &usageResp.Usage, responseBody)
+	if info.RelayMode == relayconstant.RelayModeImagesGenerations || info.RelayMode == relayconstant.RelayModeImagesEdits {
+		var dataProbe struct {
+			Data *[]dto.ImageData `json:"data"`
+		}
+		if err := common.Unmarshal(responseBody, &dataProbe); err == nil && dataProbe.Data != nil {
+			info.ImageResponseDataCaptured = true
+			info.ImageResponseData = *dataProbe.Data
+		}
+		var usageProbe struct {
+			Usage *struct {
+				GeneratedImages *int `json:"generated_images"`
+				InputImages     *int `json:"input_images"`
+			} `json:"usage"`
+		}
+		if err := common.Unmarshal(responseBody, &usageProbe); err == nil && usageProbe.Usage != nil {
+			if usageProbe.Usage.InputImages != nil {
+				info.ImageResponseInputImagesSet = true
+				info.ImageResponseInputImages = *usageProbe.Usage.InputImages
+			}
+			if usageProbe.Usage.GeneratedImages != nil {
+				info.ImageResponseGeneratedImagesSet = true
+				info.ImageResponseGeneratedImages = *usageProbe.Usage.GeneratedImages
+			}
+		}
+	}
 	return &usageResp.Usage, nil
 }
 

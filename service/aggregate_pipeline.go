@@ -197,6 +197,12 @@ func TryAdvanceAggregatePipeline(ctx context.Context, adaptor TaskPollingAdaptor
 		agg.Stage1BillableTokens = videoBillableTokens(taskResult)
 		agg.Stage1TotalTokens = taskResult.TotalTokens
 		agg.Stage1Resolution = videoUpstreamResolution(taskResult)
+		if len(taskResult.VideoToolUsage) > 0 {
+			agg.Stage1VideoToolUsage = make(map[string]int, len(taskResult.VideoToolUsage))
+			for name, count := range taskResult.VideoToolUsage {
+				agg.Stage1VideoToolUsage[name] = count
+			}
+		}
 	}
 
 	agg.Stage = 2

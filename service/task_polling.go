@@ -755,6 +755,13 @@ func truncateBase64(s string) string {
 func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor, task *model.Task, taskResult *relaycommon.TaskInfo) {
 	// 0. 按次计费的任务不做差额结算
 	if bc := task.PrivateData.BillingContext; bc != nil && bc.PerCallBilling {
+		charge := prepareArkVideoWebSearchCharge(ctx, task, taskResult)
+		if charge.count > 0 {
+			reason := "按次计费；" + arkVideoWebSearchReason(charge)
+			if recalculateTaskQuota(ctx, task, task.Quota+charge.quota, taskSettledUsage{}, reason) {
+				return
+			}
+		}
 		logger.LogInfo(ctx, fmt.Sprintf("任务 %s 按次计费，跳过差额结算", task.TaskID))
 		warnVideoMatrixSkipped(ctx, task, "任务被判定为按次计费")
 		DeferredBillingFallback(ctx, task, "任务被判定为按次计费")
@@ -782,31 +789,49 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 		// 什么都不算直接回退预扣 → 预扣只是粗略锚点,视频计费矩阵的单价只在结算侧
 		// 才查得出来,等于按不含分辨率/时长维度的 ModelRatio 收费。
 		logger.LogInfo(ctx, fmt.Sprintf("任务 %s 为聚合流水线父任务，按生成段回执结算", task.TaskID))
+		stage1Charge := prepareArkVideoWebSearchCharge(ctx, task, &relaycommon.TaskInfo{VideoToolUsage: agg.Stage1VideoToolUsage})
+		stage1Reason := arkVideoWebSearchReason(stage1Charge)
 		if agg.Stage1AdaptorQuota > 0 {
-			RecalculateTaskQuota(ctx, task, agg.Stage1AdaptorQuota, "聚合流水线：生成段adaptor计费")
+			reason := "聚合流水线：生成段adaptor计费"
+			if stage1Reason != "" {
+				reason += "；" + stage1Reason
+			}
+			RecalculateTaskQuota(ctx, task, agg.Stage1AdaptorQuota+stage1Charge.quota, reason)
 			warnVideoMatrixSkipped(ctx, task, "生成段 adaptor 抢先给出了额度")
 			return
 		}
-		if RecalculateTaskQuotaByVideoMatrix(ctx, task, agg.Stage1BillableTokens, agg.Stage1Resolution) {
+		if RecalculateTaskQuotaByVideoMatrix(ctx, task, agg.Stage1BillableTokens, agg.Stage1Resolution, stage1Charge.quota) {
 			return
 		}
-		if RecalculateTaskQuotaByTokens(ctx, task, agg.Stage1TotalTokens) {
+		if RecalculateTaskQuotaByTokens(ctx, task, agg.Stage1TotalTokens, stage1Charge.quota) {
 			warnVideoMatrixSkipped(ctx, task, "聚合流水线：落到生成段的 token 重算")
 			return
+		}
+		if stage1Charge.count > 0 {
+			if recalculateTaskQuota(ctx, task, task.Quota+stage1Charge.quota, taskSettledUsage{}, stage1Reason) {
+				return
+			}
 		}
 		warnVideoMatrixSkipped(ctx, task, "聚合流水线：生成段回执未带可计费用量")
 		DeferredBillingFallback(ctx, task, "聚合流水线：生成段回执未带可计费用量")
 		return
 	}
+	webSearchCharge := prepareArkVideoWebSearchCharge(ctx, task, taskResult)
+	webSearchReason := arkVideoWebSearchReason(webSearchCharge)
+
 	// 1. 优先让 adaptor 决定最终额度
 	if actualQuota := adaptor.AdjustBillingOnComplete(task, taskResult); actualQuota > 0 {
-		RecalculateTaskQuota(ctx, task, actualQuota, "adaptor计费调整")
+		reason := "adaptor计费调整"
+		if webSearchReason != "" {
+			reason += "；" + webSearchReason
+		}
+		RecalculateTaskQuota(ctx, task, actualQuota+webSearchCharge.quota, reason)
 		warnVideoMatrixSkipped(ctx, task, "adaptor 抢先给出了额度")
 		return
 	}
 	// 1.5 视频计费矩阵（运营可配）优先于通用的 token 重算：矩阵单价已含分辨率与
 	//     视频输入两维，且不依赖 ModelRatio（模型可能配的是固定价格）。
-	if RecalculateTaskQuotaByVideoMatrix(ctx, task, videoBillableTokens(taskResult), videoUpstreamResolution(taskResult)) {
+	if RecalculateTaskQuotaByVideoMatrix(ctx, task, videoBillableTokens(taskResult), videoUpstreamResolution(taskResult), webSearchCharge.quota) {
 		return
 	}
 	// 1.6 按量计费的异步图片：分量口径（输入 / 输入图片 / 输出）与同步链路一致。
@@ -816,11 +841,18 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 		return
 	}
 	// 2. 回退到 token 重算
-	if RecalculateTaskQuotaByTokens(ctx, task, taskResult.TotalTokens) {
+	if RecalculateTaskQuotaByTokens(ctx, task, taskResult.TotalTokens, webSearchCharge.quota) {
 		warnVideoMatrixSkipped(ctx, task, "落到了通用 token 重算")
 		return
 	}
-	// 3. 无调整，保持预扣额度。延迟记账的任务到这里还一分钱没记过，必须兜底补记。
+	// 3. 无调整，保持预扣额度。若上游只报了联网搜索用量而没有可结算 token，
+	//    附加费仍然必须收——工具调用本身也是真实消耗。
+	if webSearchCharge.count > 0 {
+		reason := arkVideoWebSearchReason(webSearchCharge)
+		if recalculateTaskQuota(ctx, task, task.Quota+webSearchCharge.quota, taskSettledUsage{}, reason) {
+			return
+		}
+	}
 	warnVideoMatrixSkipped(ctx, task, "上游未返回可计费的 token 用量")
 	DeferredBillingFallback(ctx, task, "未能按用量结算")
 }

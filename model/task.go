@@ -329,6 +329,9 @@ type TaskPrivateData struct {
 	SubscriptionId int    `json:"subscription_id,omitempty"` // 订阅 ID，用于订阅退款
 	PointsConsumed int    `json:"points_consumed,omitempty"` // 混扣任务提交结算时的积分抵扣量(quota unit)，轮询期退款/重算按原路调整
 	CreditConsumed int    `json:"credit_consumed,omitempty"` // 提交结算时由授信承担的量(quota unit)，轮询期退款须原路冲销欠款
+	// ArkVideoWebSearchCount 是结算时从方舟视频回执里看到的联网搜索次数。
+	// 只在成功任务上有值，供 taskBillingOther 写日志；单价冻结在 BillingContext。
+	ArkVideoWebSearchCount int `json:"ark_video_web_search_count,omitempty"`
 	// 套餐权益任务的资金拆分。不记的话轮询期退款会落到钱包分支——退还一笔
 	// 从未从钱包扣过的钱（凭空送真钱），而消耗掉的算力点批次纹丝不动。
 	// 与上面积分、授信那两条是完全同构的套利通道。
@@ -435,10 +438,11 @@ type TaskAggregateInfo struct {
 	// 跳过等于按不含分辨率/时长维度的 ModelRatio 收费。
 	//
 	// 所以在推进的那一刻把生成段回执的计费依据留下来,结算时用它们。
-	Stage1AdaptorQuota   int    `json:"stage1_adaptor_quota,omitempty"`
-	Stage1BillableTokens int    `json:"stage1_billable_tokens,omitempty"`
-	Stage1TotalTokens    int    `json:"stage1_total_tokens,omitempty"`
-	Stage1Resolution     string `json:"stage1_resolution,omitempty"`
+	Stage1AdaptorQuota   int            `json:"stage1_adaptor_quota,omitempty"`
+	Stage1BillableTokens int            `json:"stage1_billable_tokens,omitempty"`
+	Stage1TotalTokens    int            `json:"stage1_total_tokens,omitempty"`
+	Stage1Resolution     string         `json:"stage1_resolution,omitempty"`
+	Stage1VideoToolUsage map[string]int `json:"stage1_video_tool_usage,omitempty"`
 
 	// CallerKey 客户本次请求的令牌,供后台提交超分段时以同一身份自调用 ——
 	// 计费/限流/日志因此与客户自己调一次超分完全一致(分段计费)。
@@ -590,6 +594,9 @@ type TaskBillingContext struct {
 	// VideoBilling 命中「视频计费矩阵」时的冻结单价与维度。nil（旧任务、未配置的模型）
 	// 时轮询阶段走原有的 ModelRatio × OtherRatios 路径。
 	VideoBilling *TaskVideoBilling `json:"video_billing,omitempty"`
+	// ArkVideoWebSearchPrice 是提交时冻结的 Seedance web_search 单价（¥/千次）。
+	// nil 表示提交时没找到配置；结算侧按 0 计费并 SysError，绝不重读 live 配置。
+	ArkVideoWebSearchPrice *float64 `json:"ark_video_web_search_price,omitempty"`
 }
 
 // TaskVideoBilling 视频计费矩阵在提交时冻结的结果。
@@ -609,7 +616,8 @@ type TaskVideoBilling struct {
 	// DeliveredSeconds 真实交付秒数（仅 H3 这类有帧栅格的引擎族填写）。
 	// 与 Seconds（请求值）分开存：按秒计价的模型要用它算钱，而 per_call 的列名
 	// 仍然是整数秒的请求档位。0 = 该引擎族没有栅格偏差，等价于 Seconds。
-	DeliveredSeconds float64 `json:"delivered_seconds,omitempty"`
+	DeliveredSeconds    float64 `json:"delivered_seconds,omitempty"`
+	PreconsumeTokensEst int64   `json:"preconsume_tokens_est,omitempty"`
 }
 
 // GetUpstreamTaskID 获取上游真实 task ID（用于与 provider 通信）
