@@ -150,3 +150,30 @@ func TestHandleFinalResponseRejectsTruncatedStreamWithContent(t *testing.T) {
 		})
 	}
 }
+
+func TestHandleFinalResponseClientGoneDiagnostic(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest("POST", "/v1/messages?beta=true", nil)
+
+	streamStatus := relaycommon.NewStreamStatus()
+	streamStatus.SetEndReason(relaycommon.StreamEndReasonClientGone, nil)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: "GLM-5.2",
+		RelayFormat:     types.RelayFormatClaude,
+		StreamStatus:    streamStatus,
+		ClaudeConvertInfo: &relaycommon.ClaudeConvertInfo{
+			LastMessagesType: relaycommon.LastMessageTypeTools,
+		},
+		SendResponseCount: 2,
+	}
+
+	lastChunk := `{"id":"chatcmpl-test","model":"GLM-5.2","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_bash","type":"function","function":{"name":"Bash","arguments":"{}"}}]}}]}`
+	HandleFinalResponse(c, info, lastChunk, "chatcmpl-test", 0, "GLM-5.2", "", &dto.Usage{CompletionTokens: 54}, false)
+
+	require.True(t, streamStatus.HasErrors())
+	require.NotEmpty(t, streamStatus.Errors)
+	require.Contains(t, streamStatus.Errors[0].Message, "client disconnected before upstream stream finished")
+	require.Contains(t, streamStatus.Errors[0].Message, `end_reason="client_gone"`)
+}

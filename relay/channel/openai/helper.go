@@ -234,7 +234,11 @@ func HandleFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, lastStream
 					_ = helper.ClaudeData(c, *resp)
 				}
 			} else {
-				handleIncompleteClaudeStream(c, info, "upstream stream ended without finish_reason")
+				message := "upstream stream ended without finish_reason"
+				if info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone {
+					message = "client disconnected before upstream stream finished"
+				}
+				handleIncompleteClaudeStream(c, info, message)
 			}
 		}
 
@@ -282,8 +286,12 @@ func handleIncompleteClaudeStream(c *gin.Context, info *relaycommon.RelayInfo, m
 		lastMessageType = info.ClaudeConvertInfo.LastMessagesType
 		finishReason = info.ClaudeConvertInfo.FinishReason
 	}
+	endReason := ""
+	if info.StreamStatus != nil {
+		endReason = string(info.StreamStatus.EndReason)
+	}
 	diagnostic := fmt.Sprintf(
-		"%s channel_id=%d origin_model=%q upstream_model=%q received_chunks=%d last_message_type=%q finish_reason=%q reason=%s",
+		"%s channel_id=%d origin_model=%q upstream_model=%q received_chunks=%d last_message_type=%q finish_reason=%q end_reason=%q reason=%s",
 		incompleteClaudeStreamDiagnosticCode,
 		channelID,
 		info.OriginModelName,
@@ -291,6 +299,7 @@ func handleIncompleteClaudeStream(c *gin.Context, info *relaycommon.RelayInfo, m
 		info.ReceivedResponseCount,
 		lastMessageType,
 		finishReason,
+		endReason,
 		message,
 	)
 	logger.LogError(c, diagnostic)

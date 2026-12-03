@@ -171,6 +171,7 @@ func TestStreamResponseOpenAI2ClaudeUsageWithoutFinishReasonStaysIncomplete(t *t
 		ClaudeConvertInfo: &relaycommon.ClaudeConvertInfo{
 			LastMessagesType: relaycommon.LastMessageTypeThinking,
 			Usage:            &dto.Usage{CompletionTokens: 54},
+			MessageStartSent: true,
 		},
 		SendResponseCount: 2,
 	}
@@ -189,6 +190,7 @@ func TestStreamResponseOpenAI2ClaudeFinishesAfterUsageOnlyChunk(t *testing.T) {
 	info := &relaycommon.RelayInfo{
 		ClaudeConvertInfo: &relaycommon.ClaudeConvertInfo{
 			LastMessagesType: relaycommon.LastMessageTypeTools,
+			MessageStartSent: true,
 		},
 		SendResponseCount: 2,
 	}
@@ -284,6 +286,7 @@ func TestStreamResponseOpenAI2ClaudeKeepsToolCallsOnFinishChunk(t *testing.T) {
 	info := &relaycommon.RelayInfo{
 		ClaudeConvertInfo: &relaycommon.ClaudeConvertInfo{
 			LastMessagesType: relaycommon.LastMessageTypeThinking,
+			MessageStartSent: true,
 		},
 		SendResponseCount: 2,
 	}
