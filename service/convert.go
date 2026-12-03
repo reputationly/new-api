@@ -293,6 +293,9 @@ func closeOpenClaudeBlocks(info *relaycommon.RelayInfo) []*dto.ClaudeResponse {
 	case relaycommon.LastMessageTypeTools:
 		base := info.ClaudeConvertInfo.ToolCallBaseIndex
 		for offset := 0; offset <= info.ClaudeConvertInfo.ToolCallMaxIndexOffset; offset++ {
+			if !info.ClaudeConvertInfo.StartedToolBlocks[base+offset] {
+				continue
+			}
 			responses = append(responses, generateStopBlock(base+offset))
 		}
 	}

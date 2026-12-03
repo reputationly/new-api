@@ -189,8 +189,9 @@ func TestStreamResponseOpenAI2ClaudeFinishesAfterUsageOnlyChunk(t *testing.T) {
 	finishReason := "tool_calls"
 	info := &relaycommon.RelayInfo{
 		ClaudeConvertInfo: &relaycommon.ClaudeConvertInfo{
-			LastMessagesType: relaycommon.LastMessageTypeTools,
-			MessageStartSent: true,
+			LastMessagesType:  relaycommon.LastMessageTypeTools,
+			MessageStartSent:  true,
+			StartedToolBlocks: map[int]bool{0: true},
 		},
 		SendResponseCount: 2,
 	}

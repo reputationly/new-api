@@ -299,3 +299,25 @@ func TestClaudeStreamArgumentsOnlyToolCallIsNotStartedWithoutIdentity(t *testing
 	require.Empty(t, toolBlockStarts(events))
 	require.ErrorContains(t, validateClaudeStream(body), "delta/stop without an open block")
 }
+
+func TestClaudeStreamToolCallIndexNotFromZeroIsKnownLimitation(t *testing.T) {
+	frames := []string{
+		`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":2,"id":"t3","type":"function","function":{"name":"Bash","arguments":"{\"cmd\":\"ls\"}"}}]}}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`,
+	}
+	body, _ := runClaudeConversion(t, frames)
+	events := parseClaudeEvents(t, body)
+	stopIndexes := make([]int, 0)
+	for _, event := range events {
+		if event.Type == "content_block_stop" {
+			stopIndexes = append(stopIndexes, event.GetIndex())
+		}
+	}
+	require.NotContains(t, stopIndexes, 0, "body:\n%s", body)
+	require.NotContains(t, stopIndexes, 1, "body:\n%s", body)
+	blocks := toolBlockStarts(events)
+	require.Len(t, blocks, 1)
+	require.Equal(t, 2, blocks[0].GetIndex())
+	require.ErrorContains(t, validateClaudeStream(body), "is not the next block index")
+}
