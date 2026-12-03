@@ -3,6 +3,7 @@ package reasonmap
 import (
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 )
 
@@ -43,6 +44,7 @@ func OpenAIFinishReasonToClaudeStopReason(finishReason string) string {
 		if finishReason == "" {
 			return ""
 		}
+		common.SysLog("unknown finish_reason mapped to end_turn: " + finishReason)
 		return "end_turn"
 	}
 }
