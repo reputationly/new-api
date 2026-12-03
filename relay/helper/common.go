@@ -15,6 +15,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+const pingBytesKey = "sse_ping_bytes"
+
 func FlushWriter(c *gin.Context) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -105,10 +107,16 @@ func PingData(c *gin.Context) error {
 		return fmt.Errorf("request context done: %w", c.Request.Context().Err())
 	}
 
-	if _, err := c.Writer.Write([]byte(": PING\n\n")); err != nil {
+	ping := []byte(": PING\n\n")
+	c.Set(pingBytesKey, c.GetInt(pingBytesKey)+len(ping))
+	if _, err := c.Writer.Write(ping); err != nil {
 		return fmt.Errorf("write ping data failed: %w", err)
 	}
 	return FlushWriter(c)
+}
+
+func ResponseBodyStarted(c *gin.Context) bool {
+	return c.Writer.Size() > c.GetInt(pingBytesKey)
 }
 
 func ObjectData(c *gin.Context, object interface{}) error {

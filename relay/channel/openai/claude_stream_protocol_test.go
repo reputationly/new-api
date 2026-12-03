@@ -80,7 +80,7 @@ func validateClaudeStream(body string) error {
 		}
 		var event dto.ClaudeResponse
 		if err := common.UnmarshalJsonStr(strings.TrimPrefix(line, "data: "), &event); err != nil {
-			continue
+			return fmt.Errorf("invalid SSE data line %q: %w", line, err)
 		}
 		switch event.Type {
 		case "message_start":
@@ -254,6 +254,21 @@ func TestClaudeStreamProtocol(t *testing.T) {
 				`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"t1","type":"function","function":{"name":"Bash","arguments":"{}"}}]}}]}`,
 				frameC3,
 				frameUsage,
+			},
+		},
+		{
+			name: "I arguments-only tool call chunks",
+			frames: []string{
+				`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"{\"cmd\":"}}]}}]}`,
+				`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ls\"}"}}]}}]}`,
+				frameC3,
+				frameUsage,
+			},
+			extra: func(t *testing.T, body string, events []dto.ClaudeResponse) {
+				blocks := toolBlockStarts(events)
+				require.Len(t, blocks, 1)
+				require.Equal(t, 0, blocks[0].GetIndex())
+				require.Equal(t, `{"cmd":"ls"}`, partialJSONByIndex(events)[0])
 			},
 		},
 	}

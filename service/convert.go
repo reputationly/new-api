@@ -506,7 +506,7 @@ func StreamResponseOpenAI2Claude(openAIResponse *dto.ChatCompletionsStreamRespon
 				blockIndex := base + offset
 
 				idx := blockIndex
-				if toolCall.Function.Name != "" && !info.ClaudeConvertInfo.StartedToolBlocks[blockIndex] {
+				if !info.ClaudeConvertInfo.StartedToolBlocks[blockIndex] && (toolCall.Function.Name != "" || len(toolCall.Function.Arguments) > 0) {
 					if info.ClaudeConvertInfo.StartedToolBlocks == nil {
 						info.ClaudeConvertInfo.StartedToolBlocks = make(map[int]bool)
 					}
