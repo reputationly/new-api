@@ -44,7 +44,7 @@ func TestRecalculateTaskQuotaByTokensUsesRatioPathThousand(t *testing.T) {
 			OriginModelName: modelName,
 		}
 		// makeVideoTask 内部已经入库
-		require.True(t, RecalculateTaskQuotaByTokens(context.Background(), task, totalTokens))
+		require.True(t, RecalculateTaskQuotaByTokens(context.Background(), task, totalTokens, 0))
 		return task.Quota
 	}
 

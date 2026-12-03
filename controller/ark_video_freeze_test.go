@@ -24,6 +24,8 @@ func TestFreezeArkVideoWebSearchPrice(t *testing.T) {
 	price = freezeArkVideoWebSearchPrice(info)
 	require.NotNil(t, price)
 	require.InDelta(t, 20.0, *price, 1e-9)
-	info.OriginModelName = "doubao-seedream-5-5-261028"
-	require.Nil(t, freezeArkVideoWebSearchPrice(info))
+	info.OriginModelName = "seedance-alias"
+	price = freezeArkVideoWebSearchPrice(info)
+	require.NotNil(t, price)
+	require.InDelta(t, 20.0, *price, 1e-9)
 }

@@ -760,7 +760,7 @@ func recalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 // 与预扣费的差额进行补扣或退还。支持钱包和订阅计费来源。
 // 返回是否真的记了账。调用方据此决定要不要走延迟记账的兜底——静默 return 会让
 // 「上游返回用量计费」的任务在使用日志里完全不存在，而预扣的钱已经扣了。
-func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int, extraQuota ...int) bool {
+func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int, extraQuota int) bool {
 	if totalTokens <= 0 {
 		return false
 	}
@@ -794,13 +794,10 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 
 	// 计算实际应扣费额度: totalTokens * modelRatio * groupRatio * otherMultiplier * scale
 	// 倍率路径必须乘 QuotaPerMillionTokens（倍率是 ¥/百万 tokens），理由见 service/text_quota.go。
-	actualQuota := int(math.Round(float64(totalTokens) * modelRatio * finalGroupRatio * otherMultiplier * common.QuotaPerMillionTokens))
-	if len(extraQuota) > 0 {
-		actualQuota += extraQuota[0]
-	}
+	actualQuota := int(math.Round(float64(totalTokens)*modelRatio*finalGroupRatio*otherMultiplier*common.QuotaPerMillionTokens)) + extraQuota
 
 	reason := fmt.Sprintf("token重算：tokens=%d, modelRatio=%.2f, groupRatio=%.2f, otherMultiplier=%.4f", totalTokens, modelRatio, finalGroupRatio, otherMultiplier)
-	if len(extraQuota) > 0 && extraQuota[0] > 0 {
+	if extraQuota > 0 {
 		if searchReason := arkVideoWebSearchReasonForTask(task); searchReason != "" {
 			reason += ", " + searchReason
 		}
@@ -898,8 +895,7 @@ func isArkSeedanceTask(task *model.Task) bool {
 		return false
 	}
 	platform := string(task.Platform)
-	return (platform == strconv.Itoa(constant.ChannelTypeVolcEngine) || platform == strconv.Itoa(constant.ChannelTypeDoubaoVideo)) &&
-		strings.HasPrefix(taskModelName(task), "doubao-seedance")
+	return platform == strconv.Itoa(constant.ChannelTypeVolcEngine) || platform == strconv.Itoa(constant.ChannelTypeDoubaoVideo)
 }
 
 func prepareArkVideoWebSearchCharge(ctx context.Context, task *model.Task, taskResult *relaycommon.TaskInfo) arkVideoWebSearchCharge {
@@ -1013,7 +1009,7 @@ func taskGroupRatio(task *model.Task) (float64, bool) {
 //   - **不重读汇率**：矩阵单价已经在提交时折算成人民币。
 //
 // upstreamResolution 是上游回执里的**实际**出片档位，只在提交时没查到单价时用到。
-func RecalculateTaskQuotaByVideoMatrix(ctx context.Context, task *model.Task, totalTokens int, upstreamResolution string, extraQuota ...int) bool {
+func RecalculateTaskQuotaByVideoMatrix(ctx context.Context, task *model.Task, totalTokens int, upstreamResolution string, extraQuota int) bool {
 	if totalTokens <= 0 {
 		return false
 	}
@@ -1048,18 +1044,14 @@ func RecalculateTaskQuotaByVideoMatrix(ctx context.Context, task *model.Task, to
 	}
 
 	tokenQuota := float64(totalTokens) / 1e6 * vb.UnitPrice * common.QuotaPerYuan * finalGroupRatio
-	extra := 0
-	if len(extraQuota) > 0 {
-		extra = extraQuota[0]
-	}
-	actualQuota := int(math.Round(tokenQuota)) + extra
+	actualQuota := int(math.Round(tokenQuota)) + extraQuota
 
 	reason := fmt.Sprintf("视频矩阵重算：tokens=%d, %s/%s, unitPrice=%g, groupRatio=%.2f",
 		totalTokens, vb.Resolution, videoInputLabel(vb.HasVideoInput), vb.UnitPrice, finalGroupRatio)
 	if vb.PreconsumeTokensEst > 0 {
 		reason += fmt.Sprintf(", 预扣估算tokens=%d", vb.PreconsumeTokensEst)
 	}
-	if extra > 0 {
+	if extraQuota > 0 {
 		if searchReason := arkVideoWebSearchReasonForTask(task); searchReason != "" {
 			reason += ", " + searchReason
 		}

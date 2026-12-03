@@ -95,6 +95,23 @@ func TestPricingOptionFinalState(t *testing.T) {
 	require.NoError(t, billing_setting.UpdateModelSourceRateByJSONString(""))
 	require.True(t, put(exprKey, expr))
 	require.True(t, put(modeKey, tiered))
+
+	videoConflict := `{"m":{"mode":"per_image","per_image":{"tiers":[{"max_pixels":2610000,"price":0.13}],"input_image":0.05}}}`
+	for _, w := range []*httptest.ResponseRecorder{
+		request(http.MethodPost, "/batch", optionBatchRequest{Options: map[string]string{"VideoPricingConfig": videoConflict}}),
+		request(http.MethodPut, "/option", OptionUpdateRequest{Key: "VideoPricingConfig", Value: videoConflict}),
+	} {
+		require.Equal(t, http.StatusOK, w.Code)
+		require.Contains(t, w.Body.String(), `"success":false`)
+		require.Contains(t, w.Body.String(), "不能同时配置按张计费和表达式分段计费")
+	}
+	require.True(t, batch(map[string]string{modeKey: "{}"}))
+	require.True(t, put("VideoPricingConfig", videoConflict))
+	conflictMode := request(http.MethodPut, "/option", OptionUpdateRequest{Key: modeKey, Value: tiered})
+	require.Contains(t, conflictMode.Body.String(), `"success":false`)
+	require.Contains(t, conflictMode.Body.String(), "不能同时配置按张计费和表达式分段计费")
+	require.True(t, batch(map[string]string{"VideoPricingConfig": "{}", modeKey: tiered}))
+
 	for _, clear := range []string{"", "null", "{}"} {
 		require.False(t, put(exprKey, clear))
 		require.False(t, batch(map[string]string{exprKey: clear}))

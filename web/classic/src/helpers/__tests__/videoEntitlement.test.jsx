@@ -47,6 +47,24 @@ const perSecond = {
   video_pricing: { mode: 'per_second', per_second: { '720p': 0.05 } },
 };
 
+
+const perImage = {
+  model_name: 'img-per-image',
+  quota_type: 1,
+  model_price: 1,
+  enable_groups: ['vip'],
+  video_pricing: {
+    mode: 'per_image',
+    per_image: {
+      tiers: [
+        { max_pixels: 2610000, price: 0.13 },
+        { max_pixels: 4630000, price: 0.23 },
+      ],
+      input_image: 0.05,
+    },
+  },
+};
+
 const priceOf = (record, group, ratio, coverage, qpcp = 10000000) =>
   calculateModelPrice({
     record,
@@ -83,6 +101,13 @@ describe('calculateModelPrice：视频矩阵的套餐内区间', () => {
     const d = priceOf(perSecond, 'default', 1, covered(), QPCP_FRACTIONAL);
     // 0.05 × 10⁹ / 3×10⁷ = 1.667
     expect(d.entitlementRange.lo).toBeCloseTo(1.667, 3);
+  });
+
+
+  it('per_image 阶梯价也换算套餐内区间', () => {
+    const d = priceOf(perImage, 'vip', 0.5, covered());
+    expect(d.isVideoMatrix).toBe(true);
+    expect(d.entitlementRange).toEqual({ lo: 6.5, hi: 11.5 });
   });
 
   it('无覆盖 / 不消耗算力点时没有区间', () => {

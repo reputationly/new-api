@@ -164,6 +164,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 
 	var tieredResult *billingexpr.TieredResult
 	tieredParams := realtimeTieredParams(usage)
+	tieredParams = FillTieredRuntimeTokenParams(relayInfo, usage.InputTokens, usage.InputTokenDetails.CachedTokens, usage.OutputTokens, tieredParams)
 	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, tieredParams)
 	if tieredOk {
 		tieredResult = tieredRes

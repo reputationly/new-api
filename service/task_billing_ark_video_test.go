@@ -71,6 +71,19 @@ func TestArkVideoWebSearchSurchargeOnTokenMatrixBranch(t *testing.T) {
 	require.NotContains(t, log.Content, "ark_video_web_search附加")
 }
 
+func TestArkVideoWebSearchChargeAllowsAliasModelName(t *testing.T) {
+	truncate(t)
+	seedArkFunding(t, 9103, 9103)
+	task := arkSeedanceTask(9103, 9103, 1_000_000)
+	task.Properties.OriginModelName = "seedance-alias"
+	task.PrivateData.BillingContext.OriginModelName = "seedance-alias"
+
+	charge := prepareArkVideoWebSearchCharge(context.Background(), task, arkSeedanceResult())
+	require.Equal(t, 2, charge.count)
+	require.Equal(t, 40_000_000, charge.quota)
+	require.False(t, charge.missing)
+}
+
 func TestArkVideoWebSearchSurchargeOnLegacyTokenBranch(t *testing.T) {
 	truncate(t)
 	seedArkFunding(t, 9102, 9102)

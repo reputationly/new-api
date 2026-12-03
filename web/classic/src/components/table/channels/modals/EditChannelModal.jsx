@@ -2837,7 +2837,7 @@ const EditChannelModal = (props) => {
                   {(inputs.type === 54 || inputs.type === 45) && (
                     <>
                       <div className='mt-4 mb-2 text-sm font-medium text-gray-700'>
-                        {t('参考素材库')}
+                        {t('方舟计费')}
                       </div>
                       <Form.Switch
                         field='allow_service_tier'
@@ -2869,6 +2869,9 @@ const EditChannelModal = (props) => {
                           '需先在火山方舟控制台开通联网内容插件/豆包搜索；未开通时上游会对失败请求照常计 token 费',
                         )}
                       />
+                      <div className='mt-4 mb-2 text-sm font-medium text-gray-700'>
+                        {t('参考素材库')}
+                      </div>
                       <Form.Switch
                         field='ark_asset_enabled'
                         label={t('参考图 / 参考视频先入素材库')}

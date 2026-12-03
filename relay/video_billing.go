@@ -351,12 +351,19 @@ func applyVideoPricing(c *gin.Context, info *relaycommon.RelayInfo) bool {
 			// 退回改造前的路径,使用日志又变回「一条消费 + 一条退款」,且按 ModelRatio
 			// 而非矩阵单价收费——正是这次要消除的两个症状。单价留 0,由结算侧按上游
 			// 回执的实际分辨率补查(RecalculateTaskQuotaByVideoMatrix)。
-			//
-			// 返回 false 是刻意的:单价未知时预扣必须继续走 EstimateBilling + OtherRatios
-			// 那条老锚点,否则预扣会塌成一个不含时长维度的数,余额闸门形同虚设。
 			frozen.UnitPrice = 0
-			info.VideoBilling = frozen
-			return false
+			if frozen.PreconsumeTokensEst <= 0 {
+				// 没有显式估算时,单价未知必须继续走 EstimateBilling + OtherRatios
+				// 那条老锚点,否则预扣会塌成一个不含时长维度的数,余额闸门形同虚设。
+				info.VideoBilling = frozen
+				return false
+			}
+			// 显式估算已经是完整预扣,返回 true 让 relay_task.go 跳过适配器的
+			// EstimateBilling/OtherRatios；否则 Seedance 2.0 的 video_input≈0.607
+			// 会再乘一遍,把估算预扣双重打折。UsePrice 仍必须为 false,结算按上游
+			// 实际 token 与回执分辨率差额结算。
+			info.PriceData.UsePrice = false
+			break
 		}
 		frozen.UnitPrice = price
 		// 预扣沿用现有的 ModelRatio 路径(结算是差额的,预扣准不准不影响最终金额),

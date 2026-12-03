@@ -43,6 +43,22 @@ func TestSettleTestQuotaUsesTieredBilling(t *testing.T) {
 	require.Equal(t, "stream", result.MatchedTier)
 }
 
+func TestSettleTestQuotaUsesServiceTierRuntimeParam(t *testing.T) {
+	const expr = `v2:st == "flex" ? tier("flex", p * 1) : tier("default", p * 2)`
+	info := &relaycommon.RelayInfo{
+		ServiceTier: "flex",
+		TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+			BillingMode: "tiered_expr", ExprString: expr, ExprHash: billingexpr.ExprHashString(expr),
+			GroupRatio: 1, ExprVersion: billingexpr.ExprVersionV2,
+		},
+	}
+
+	quota, result := settleTestQuota(info, types.PriceData{}, &dto.Usage{PromptTokens: 100})
+	require.Equal(t, 100_000, quota)
+	require.NotNil(t, result)
+	require.Equal(t, "flex", result.MatchedTier)
+}
+
 func TestBuildTestLogOtherInjectsTieredInfo(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())

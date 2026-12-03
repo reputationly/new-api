@@ -20,6 +20,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func stripNonArkResponsesOnlyFields(info *relaycommon.RelayInfo, request *dto.OpenAIResponsesRequest) {
+	if info == nil || request == nil || info.ChannelType == appconstant.ChannelTypeVolcEngine {
+		return
+	}
+	request.Thinking = nil
+	request.Caching = nil
+	request.ExpireAt = nil
+}
+
 func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
@@ -124,6 +133,7 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 		}
 		requestBody = common.ReaderOnly(storage)
 	} else {
+		stripNonArkResponsesOnlyFields(info, request)
 		convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *request)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())

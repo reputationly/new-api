@@ -75,7 +75,7 @@ func TestApplyVideoPricingFreezesConvertedTokenMatrix(t *testing.T) {
 	info.VideoPricingAtSubmit = &entry
 	info.PriceData.PricingCurrency = "USD"
 	info.PriceData.ModelSourceRate = 6.8
-	require.False(t, applyVideoPricing(c, info))
+	require.True(t, applyVideoPricing(c, info))
 	require.NotNil(t, info.VideoBilling)
 	original, hit := entry.LookupToken("720p", false)
 	require.True(t, hit)
@@ -229,9 +229,8 @@ func TestApplyVideoPricing_Misses(t *testing.T) {
 // token 模式查不到单价时仍要冻结 Mode——它是「上游返回用量计费」的判据。
 //
 // 图生视频、参考生视频按设计不下发 size（画幅跟随输入图），供应商的 resolution
-// 本就是可选参数、ratio=adaptive 时画幅跟随输入、draft 还会强制 480p。不冻的话
-// 这些玩法整单退回改造前的路径：使用日志变回「一条消费 + 一条退款」，且按
-// ModelRatio 而非矩阵单价收费，与供应商账单对不上。
+// 本就是可选参数、ratio=adaptive 时画幅跟随输入、draft 还会强制 480p。显式估算
+// 已给出完整预扣时不再回退旧锚点，结算仍按上游回执补查单价。
 func TestApplyVideoPricing_TokenModeFreezesWithoutResolution(t *testing.T) {
 	cases := map[string]relaycommon.TaskSubmitReq{
 		"不下发 size（图生视频）": {},
@@ -242,9 +241,7 @@ func TestApplyVideoPricing_TokenModeFreezesWithoutResolution(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, info := videoPricingCtx(t, "doubao-seedance-2-0-260128", req)
 
-			// 返回 false 是刻意的：单价未知，预扣必须继续走 EstimateBilling + OtherRatios
-			// 那条老锚点，否则预扣会塌成一个不含时长维度的数。
-			require.False(t, applyVideoPricing(c, info))
+			require.True(t, applyVideoPricing(c, info), "显式估算已经是完整预扣，不能再走 OtherRatios")
 
 			require.NotNil(t, info.VideoBilling, "必须冻结，否则延迟记账不生效")
 			require.Equal(t, ratio_setting.VideoPriceModeToken, info.VideoBilling.Mode)
@@ -260,7 +257,7 @@ func TestApplyVideoPricing_TokenModeFreezesVideoInputWithoutResolution(t *testin
 		Metadata: map[string]any{"reference_videos": []any{"https://a/v.mp4"}},
 	})
 
-	require.False(t, applyVideoPricing(c, info))
+	require.True(t, applyVideoPricing(c, info))
 	require.NotNil(t, info.VideoBilling)
 	require.True(t, info.VideoBilling.HasVideoInput)
 }
@@ -651,4 +648,32 @@ func TestApplyVideoPricingEstimateAbsentKeepsLegacyAnchor(t *testing.T) {
 		require.Zero(t, info.VideoBilling.PreconsumeTokensEst)
 	}
 	t.Cleanup(func() { _ = ratio_setting.UpdateVideoPricingByJSONString("") })
+}
+
+func TestApplyVideoPricingSeedanceEstimateMatrixMissSkipsVideoInputRatio(t *testing.T) {
+	cfg := `{"seedance20-miss":{"mode":"token","token":{"720p":{"with_video":4.6027}},"estimate":{"enabled":true,"max_output_seconds":15,"max_reference_video_seconds":15,"pixel_profile":"seedance_2_0"}}}`
+	require.NoError(t, ratio_setting.UpdateVideoPricingByJSONString(cfg))
+	t.Cleanup(func() { _ = ratio_setting.UpdateVideoPricingByJSONString("") })
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("task_request", relaycommon.TaskSubmitReq{
+		Size:     "1920x1080", // 矩阵只配 720p，提交时必定 miss，结算再由上游回执补查。
+		Duration: 4,
+		Metadata: map[string]any{
+			"ratio":            "16:9",
+			"reference_videos": []any{"https://invalid.example/no.mp4"},
+		},
+	})
+	info := &relaycommon.RelayInfo{OriginModelName: "seedance20-miss", TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	info.PriceData = types.PriceData{GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+
+	require.True(t, applyVideoPricing(c, info), "显式估算后必须跳过适配器 EstimateBilling/OtherRatios")
+	require.NotNil(t, info.VideoBilling)
+	require.Zero(t, info.VideoBilling.UnitPrice, "单价仍留给结算侧按上游分辨率补查")
+	expectedTokens := int64(math.Ceil((4.0 + 15.0) * 1920 * 1080 * 24 / 1024))
+	require.Equal(t, expectedTokens, info.VideoBilling.PreconsumeTokensEst)
+	expectedQuota := int(math.Round(float64(expectedTokens) / 1e6 * 4.6027 * common.QuotaPerYuan))
+	require.Equal(t, expectedQuota, info.PriceData.Quota, "预扣就是估算本身，不能再乘 video_input≈0.607")
+	require.False(t, info.PriceData.UsePrice)
 }

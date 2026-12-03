@@ -28,6 +28,7 @@ import {
   LEGACY_LOG_SOURCE_RATE,
   getRecordedLogRate,
 } from './quota';
+import { formatCompactAmount, roundToDisplay } from './priceFormat';
 import { stripExprVersion } from './exprVersion';
 import { exprUsesFX, parseTiersFromExpr } from './billingExprTerms';
 import { arkBillingTierLabel } from './arkBilling';
@@ -1330,14 +1331,6 @@ function formatCompactDisplayPrice(cnyAmount, sourceRate, digits = 6) {
   return `${symbol}${amount}`;
 }
 
-// 金额的「去掉末尾的 0」写法（¥0.00000256 → ¥0.00000256、¥0.00084000 → ¥0.00084）。
-// 不能借道 Number()：小于 1e-6 的数会被写成指数（1e-9），1 quota = ¥1e-9 之后必然出现。
-function formatCompactAmount(value, digits = 9) {
-  const fixed = roundToDisplay(value, digits).toFixed(digits);
-  if (!fixed.includes('.')) return fixed;
-  return fixed.replace(/0+$/, '').replace(/\.$/, '');
-}
-
 function appendPricePart(parts, condition, key, vars) {
   if (!condition) {
     return;
@@ -1466,28 +1459,8 @@ function formatBillingDisplayPrice(cnyAmount, ratePerCny, digits = 6) {
   return String(roundToDisplay(Number(cnyAmount || 0) * ratePerCny, digits));
 }
 
-/**
- * 按显示精度四舍五入，远离零——与后端 `decimal.Round(0)` 同向。
- *
- * 不能用 toFixed 承担舍入：它是「先取二进制近似，再按近似值决定进位」，落在边界上
- * 的数会被推到错误的一侧。这里把值放大到精度网格上，加一个相对 Number.EPSILON 的
- * 修正吸收浮点噪声，再 Math.round；符号单独处理，因为 Math.round(-0.5) 得到的是 -0
- * （向 +∞ 取整），而我们要的是远离零的 -1。
- *
- * @param {number} value - 已是显示币种的金额（人民币金额请先乘 ratePerCny）
- * @param {number} digits - 小数位数，默认 9（与 1 quota = ¥0.000000001 同一网格）
- * @returns {number} 舍入后的数值（需要固定位数的文本时由调用方再 toFixed）
- */
-export function roundToDisplay(value, digits = 9) {
-  const num = Number(value);
-  if (!Number.isFinite(num) || num === 0) return num;
-  const factor = 10 ** digits;
-  const scaled = num * factor;
-  const corrected = scaled + scaled * Number.EPSILON;
-  return (Math.sign(corrected) * Math.round(Math.abs(corrected))) / factor;
-}
+export { formatCompactAmount, roundToDisplay };
 
-// 计费过程的「合计」按日志原本的 quota 网格舍入，并去掉末尾的 0。
 function formatBillingDisplayTotal(
   cnyAmount,
   ratePerCny,

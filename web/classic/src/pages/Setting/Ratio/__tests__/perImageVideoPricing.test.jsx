@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   parseVideoMatrixEntry,
   serializeVideoMatrix,
+  validateVideoMatrixComplete,
 } from '../hooks/useModelPricingEditorState';
 
 const backendEntry = {
@@ -54,4 +55,30 @@ describe('per_image pricing editor serialization', () => {
       }),
     ).toBeNull();
   });
+
+  it('rejects a tier with only one of pixel limit and price filled', () => {
+    const t = (key, params) => key.replace('{{index}}', params?.index);
+    const base = {
+      mode: 'per_image',
+      perImageInputPrice: '0.05',
+      perImageTiers: [
+        { maxPixelsMP: '2.61', price: '0.13' },
+        { maxPixelsMP: '4.63', price: '' },
+      ],
+    };
+    expect(() => validateVideoMatrixComplete(base, t)).toThrow('第 2 档未填完整');
+    expect(() =>
+      validateVideoMatrixComplete(
+        { ...base, perImageTiers: [{ maxPixelsMP: '', price: '0.13' }] },
+        t,
+      ),
+    ).toThrow('第 1 档未填完整');
+    expect(() =>
+      validateVideoMatrixComplete(
+        { ...base, perImageTiers: [{ maxPixelsMP: '', price: '' }] },
+        t,
+      ),
+    ).not.toThrow();
+  });
+
 });

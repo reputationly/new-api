@@ -124,7 +124,10 @@ func applyPerImagePricing(c *gin.Context, info *relaycommon.RelayInfo, request *
 	} else {
 		inputTotal := float64(inputCount) * cfg.InputImage
 		if successCount == 0 {
-			// 一张成功产物都没有时整单为 0，参考图费用也不单独保留。
+			// 一张成功产物都没有时整单为 0：方舟官方口径是因审核等原因未成功输出的
+			// 图片不计费。这里不同于我们自己的输出审核分支——那种情况下上游已经成功
+			// 生成并计过费，不能因为本地拦截而把上游成本抹掉。参考图费用在零成功产物时
+			// 是否仍被方舟收取尚未对账确认（待对账），当前按不单独保留处理。
 			inputTotal = 0
 		}
 		info.PriceData.ModelPrice = outputTotal + inputTotal

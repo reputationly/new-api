@@ -1148,7 +1148,8 @@ function RawExprEditor({ exprString, onChange, t }) {
               {t('输出 Token')}), <code>len</code> ({t('输入长度')}),{' '}
               <code>cr</code> ({t('缓存命中')}), <code>cc</code> (
               {t('缓存创建（短 TTL）')}), <code>cc1h</code> (
-              {t('缓存创建（长 TTL）')}), <code>fx</code> (
+              {t('缓存创建（长 TTL）')}), <code>cs</code> (
+              {t('显式缓存存储')}, token·小时), <code>fx</code> (
               {t('本模型源货币汇率')})
             </div>
             <div>
@@ -1181,7 +1182,7 @@ function RawExprEditor({ exprString, onChange, t }) {
 const EXTRA_ESTIMATOR_FIELDS = BILLING_EXTRA_VARS.map((v) => ({
   var: v.key,
   stateKey: v.field.replace('Price', 'Tokens'),
-  labelKey: `${v.shortLabel} Token (${v.key})`,
+  labelKey: v.key === 'cs' ? `${v.shortLabel} token·小时 (${v.key})` : `${v.shortLabel} Token (${v.key})`,
 }));
 
 function CacheTokenEstimatorInputs({
@@ -1644,6 +1645,7 @@ const LLM_PROMPT_TEMPLATE = `你是一个 AI API 计费表达式设计助手。�
 - cr — 缓存命中（读取）token 数
 - cc — 缓存创建 token 数（短 TTL：Claude 5分钟 / 网宿 30分钟）
 - cc1h — 缓存创建 token 数（长 TTL：Claude 1小时 / 网宿 12小时）
+- cs — 显式缓存存储量，单位 token·小时
 - img — 图片输入 token 数
 - ai — 音频输入 token 数
 

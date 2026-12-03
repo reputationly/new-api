@@ -860,9 +860,6 @@ func freezeArkVideoWebSearchPrice(relayInfo *relaycommon.RelayInfo) *float64 {
 	if relayInfo.ChannelType != constant.ChannelTypeVolcEngine && relayInfo.ChannelType != constant.ChannelTypeDoubaoVideo {
 		return nil
 	}
-	if !strings.HasPrefix(relayInfo.OriginModelName, "doubao-seedance") {
-		return nil
-	}
 	rate, hasRate := billing_setting.GetModelSourceRate()
 	price, _, found, err := operation_setting.ResolveToolPriceCNYLookup("ark_video_web_search", relayInfo.OriginModelName, rate, hasRate)
 	if err != nil {

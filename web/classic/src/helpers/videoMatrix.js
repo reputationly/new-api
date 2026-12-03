@@ -151,9 +151,14 @@ export const perImagePriceRange = (videoPricing, groupRatio) => {
   const flat = flattenPerImagePricing(videoPricing, groupRatio);
   if (!flat) return null;
   const prices = flat.tiers.map((tier) => tier.priceCNY);
+  const originals = flat.tiers
+    .map((tier) => tier.originalPriceCNY)
+    .filter((value) => value !== null && value !== undefined);
   return {
     lo: Math.min(...prices),
     hi: Math.max(...prices),
+    originalLo: originals.length === flat.tiers.length ? Math.min(...originals) : null,
+    originalHi: originals.length === flat.tiers.length ? Math.max(...originals) : null,
     tierCount: flat.tiers.length,
     inputImagePrice: flat.inputImage?.priceCNY,
   };

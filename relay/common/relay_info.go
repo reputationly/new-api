@@ -203,7 +203,6 @@ type RelayInfo struct {
 	ArkCachingResponseCreatedAt     float64
 	ArkCachingResponseExpireAt      float64
 	ArkCacheStorageTokenHours       float64
-	ArkDoubaoAppTokenFeeWaived      bool
 	ImageResponseData               []dto.ImageData
 	ImageResponseDataCaptured       bool
 	ImageResponseInputImages        int

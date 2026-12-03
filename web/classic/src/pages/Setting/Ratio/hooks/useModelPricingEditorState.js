@@ -311,6 +311,18 @@ const serializeEstimate = (matrix) => {
   };
 };
 
+
+export const validateVideoMatrixComplete = (matrix, t) => {
+  if (!matrix || matrix.mode !== VIDEO_MODE_PER_IMAGE) return;
+  (matrix.perImageTiers || []).forEach((row, index) => {
+    const maxPixelsFilled = String(row?.maxPixelsMP ?? '').trim() !== '';
+    const priceFilled = String(row?.price ?? '').trim() !== '';
+    if (maxPixelsFilled !== priceFilled) {
+      throw new Error(t('第 {{index}} 档未填完整', { index: index + 1 }));
+    }
+  });
+};
+
 /** 序列化回后端的 VideoPriceEntry；一格都没填时返回 null（不写进配置）。 */
 export const serializeVideoMatrix = (matrix) => {
   if (!matrix) return null;
@@ -1661,6 +1673,7 @@ export function useModelPricingEditorState({
               ),
             );
           }
+          validateVideoMatrixComplete(model.videoMatrix, t);
           const entry = serializeVideoMatrix(model.videoMatrix);
           if (entry) {
             videoOutput.VideoPricingConfig[model.name] = entry;

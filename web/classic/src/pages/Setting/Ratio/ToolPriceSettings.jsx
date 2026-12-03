@@ -291,6 +291,9 @@ export default function ToolPriceSettings({ options, refresh }) {
               <code>web_search_preview:gpt-4o*</code> {t('为模型前缀覆盖')}
             </div>
             <div>
+              {t('方舟补充：官方 MCP 不收附加费；图像处理公测期免费，收费前官方会提前两周通知。')}
+            </div>
+            <div>
               <code>image_generation_high_1024x1024</code>{' '}
               {t(
                 '图片生成可按 low、medium、high 和尺寸分别配置；Gemini 音频输入用下方工具标识。',

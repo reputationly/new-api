@@ -140,7 +140,7 @@ func TestVideoMatrixTokenModeExactQuota(t *testing.T) {
 	})
 	task.PrivateData.BillingContext.GroupRatio = 1
 
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 216_900, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 216_900, "", 0))
 	require.Equal(t, 9_977_400_000, task.Quota)
 	require.InDelta(t, 9.9774, float64(task.Quota)/float64(common.QuotaPerYuan), 1e-9)
 }

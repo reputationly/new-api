@@ -169,4 +169,18 @@ describe('per_image 场景计费展示', () => {
     expect(container.textContent).toContain('参考图');
     expect(container.textContent).toContain('¥0.05');
   });
+
+  it('打折时按张摘要显示划线折前区间', () => {
+    const { container } = render(
+      <div>
+        {formatVideoMatrixSummary(
+          { ...perImageData, usedGroupRatio: 0.5 },
+          t,
+        )}
+      </div>,
+    );
+    expect(container.querySelector('.line-through').textContent).toBe('¥0.13 ~ ¥0.52');
+    expect(container.textContent).toContain('¥0.07 ~ ¥0.26 / 张');
+  });
+
 });

@@ -116,6 +116,25 @@ func BuildTieredTokenParams(usage *dto.Usage, isClaudeUsageSemantic bool, usedVa
 // caller-side step: TokenParams construction only knows token counts, while st/cs
 // depend on request/response metadata carried by RelayInfo.
 func FillTieredRuntimeParams(relayInfo *relaycommon.RelayInfo, usage *dto.Usage, params billingexpr.TokenParams) billingexpr.TokenParams {
+	inputTokens, cachedTokens, outputTokens := 0, 0, 0
+	if usage != nil {
+		inputTokens = usage.PromptTokens
+		if inputTokens == 0 {
+			inputTokens = usage.InputTokens
+		}
+		outputTokens = usage.CompletionTokens
+		if outputTokens == 0 {
+			outputTokens = usage.OutputTokens
+		}
+		cachedTokens = usage.PromptTokensDetails.CachedTokens
+	}
+	return FillTieredRuntimeTokenParams(relayInfo, inputTokens, cachedTokens, outputTokens, params)
+}
+
+// FillTieredRuntimeTokenParams is the realtime/usage-shape-independent form of
+// FillTieredRuntimeParams: st/cs come from RelayInfo, while the token counts differ
+// between chat usage and realtime usage DTOs.
+func FillTieredRuntimeTokenParams(relayInfo *relaycommon.RelayInfo, inputTokens, cachedTokens, outputTokens int, params billingexpr.TokenParams) billingexpr.TokenParams {
 	if relayInfo == nil {
 		return params
 	}
@@ -125,15 +144,7 @@ func FillTieredRuntimeParams(relayInfo *relaycommon.RelayInfo, usage *dto.Usage,
 	}
 	params.ST = arkruntime.NormalizeArkServiceTier(tier)
 	cs := float64(0)
-	if relayInfo.ArkCachingRequestEnabled && relayInfo.ArkCachingResponseEnabled && usage != nil {
-		inputTokens := usage.PromptTokens
-		if inputTokens == 0 {
-			inputTokens = usage.InputTokens
-		}
-		outputTokens := usage.CompletionTokens
-		if outputTokens == 0 {
-			outputTokens = usage.OutputTokens
-		}
+	if relayInfo.ArkCachingRequestEnabled && relayInfo.ArkCachingResponseEnabled {
 		createdAt := relayInfo.ArkCachingResponseCreatedAt
 		expireAt := relayInfo.ArkCachingResponseExpireAt
 		if expireAt <= 0 {
@@ -142,7 +153,7 @@ func FillTieredRuntimeParams(relayInfo *relaycommon.RelayInfo, usage *dto.Usage,
 		if expireAt <= 0 && createdAt > 0 {
 			expireAt = createdAt + arkruntime.ArkDefaultCacheTTLSeconds
 		}
-		cs = arkruntime.ArkCacheStorageTokenHours(inputTokens, usage.PromptTokensDetails.CachedTokens, outputTokens, createdAt, expireAt)
+		cs = arkruntime.ArkCacheStorageTokenHours(inputTokens, cachedTokens, outputTokens, createdAt, expireAt)
 	}
 	params.CS = cs
 	relayInfo.ArkCacheStorageTokenHours = cs

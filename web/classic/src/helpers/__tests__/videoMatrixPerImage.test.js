@@ -34,6 +34,8 @@ describe('per_image video pricing helpers', () => {
     expect(perImagePriceRange(pricing, 1)).toEqual({
       lo: 0.13,
       hi: 0.52,
+      originalLo: null,
+      originalHi: null,
       tierCount: 3,
       inputImagePrice: 0.05,
     });

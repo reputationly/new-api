@@ -1,4 +1,5 @@
-import { perImagePixelRangeLabel } from './videoMatrix';
+import { formatCompactAmount } from './priceFormat';
+import { getDisplayCurrency, getQuotaPerYuan } from './quota';
 
 // 方舟（VolcEngine Ark）计费展示的唯一中文文案表。
 // 使用日志、工具价格设置页与手机端都从这儿取，避免三处各写一套名称。
@@ -52,18 +53,19 @@ export const arkServiceTierLabel = (tier) =>
 export const arkBillingTierLabel = (label) =>
   ARK_SERVICE_TIER_LABELS[label] || label || '';
 
-const trimNumber = (n, digits = 9) => {
-  const v = Number(n);
-  if (!Number.isFinite(v)) return '0';
-  return String(parseFloat(v.toFixed(digits)));
+// CNY 金额按当前 quota_display_type 渲染；TOKENS 模式与日志花费列同口径显示 quota 数。
+export const formatArkCnyAmount = (cnyAmount) => {
+  const value = Number(cnyAmount) || 0;
+  if ((localStorage.getItem('quota_display_type') || 'USD') === 'TOKENS') {
+    return Math.round(value * getQuotaPerYuan()).toLocaleString();
+  }
+  const { symbol, ratePerCny } = getDisplayCurrency();
+  return `${symbol}${formatCompactAmount(value * ratePerCny)}`;
 };
 
 // price 的单位是 ¥/千次；日志行要显示单次价。
 export const arkToolCountLine = (key, count, pricePerThousand) =>
-  `${arkToolLabel(key)} ${Number(count) || 0} 次 × ¥${trimNumber((Number(pricePerThousand) || 0) / 1000)}`;
-
-export const arkVideoWebSearchLine = (count, pricePerThousand) =>
-  `视频联网搜索 ${Number(count) || 0} 次 × ¥${trimNumber((Number(pricePerThousand) || 0) / 1000)}`;
+  `${arkToolLabel(key)} ${Number(count) || 0} 次 × ${formatArkCnyAmount((Number(pricePerThousand) || 0) / 1000)}`;
 
 const decodeBase64 = (base64) => {
   if (!base64) return '';
@@ -118,41 +120,8 @@ export const buildArkLogDetails = (other, parseTiersFromExprImpl) => {
     }
     lines.push(
       Number.isFinite(Number(unitPrice)) && Number(unitPrice) > 0
-        ? `显式缓存存储 ${trimDisplayNumber(tokenHours)} token·小时 × ¥${trimDisplayNumber(unitPrice)}/M = ¥${trimDisplayNumber((tokenHours / 1000000) * Number(unitPrice))}`
+        ? `显式缓存存储 ${trimDisplayNumber(tokenHours)} token·小时 × ${formatArkCnyAmount(unitPrice)}/M = ${formatArkCnyAmount((tokenHours / 1000000) * Number(unitPrice))}`
         : `显式缓存存储 ${trimDisplayNumber(tokenHours)} token·小时`,
-    );
-  }
-
-  if (other.image_price_mode === 'per_image') {
-    const tierCounts = (Array.isArray(other.image_tier_counts) ? other.image_tier_counts : [])
-      .map((tier) => ({
-        count: Number(tier?.count),
-        price: Number(tier?.price),
-        maxPixels: Number(tier?.max_pixels),
-        megaPixels: Number(tier?.max_pixels) / 1000000,
-      }))
-      .filter((tier) => tier.count > 0 && Number.isFinite(tier.price) && tier.maxPixels > 0)
-      .sort((a, b) => a.maxPixels - b.maxPixels);
-    tierCounts.forEach((tier, index) => {
-      lines.push(
-        `按张计费：${perImagePixelRangeLabel(tierCounts, index)} ${tier.count} 张 × ¥${trimDisplayNumber(tier.price)}`,
-      );
-    });
-    const inputCount = Number(other.image_input_count);
-    const inputPrice = Number(other.image_input_price);
-    if (inputCount > 0 && Number.isFinite(inputPrice)) {
-      lines.push(
-        `参考图 ${inputCount} 张 × ¥${trimDisplayNumber(inputPrice)}`,
-      );
-    }
-  }
-
-  if (Number(other.ark_video_web_search_count) > 0) {
-    lines.push(
-      arkVideoWebSearchLine(
-        other.ark_video_web_search_count,
-        other.ark_video_web_search_price,
-      ),
     );
   }
 

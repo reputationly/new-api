@@ -889,7 +889,11 @@ export const calculateModelPrice = ({
     // 被套餐覆盖的视频模型只显示原价，页面和账单对不上。按分组折后价逐格换算，
     // 取区间与货币价同口径；按次一次调用结算一次，ceil。
     const perCall = record.video_pricing.mode === 'per_call';
-    const entPoints = flattenVideoMatrix(record.video_pricing, usedGroupRatio)
+    const matrixPrices =
+      record.video_pricing.mode === 'per_image'
+        ? (flattenPerImagePricing(record.video_pricing, usedGroupRatio)?.tiers || [])
+        : flattenVideoMatrix(record.video_pricing, usedGroupRatio);
+    const entPoints = matrixPrices
       .map((r) =>
         entitlementPointsForCny(
           r.priceCNY,
@@ -1428,8 +1432,19 @@ export const formatVideoMatrixSummary = (priceData, t, displayCurrency) => {
     const fmt = (v) => `${symbol}${Number((v * ratePerCny).toFixed(2))}`;
     const priceText =
       range.lo === range.hi ? fmt(range.lo) : `${fmt(range.lo)} ~ ${fmt(range.hi)}`;
+    const originalText =
+      range.originalLo !== null && range.originalHi !== null
+        ? range.originalLo === range.originalHi
+          ? fmt(range.originalLo)
+          : `${fmt(range.originalLo)} ~ ${fmt(range.originalHi)}`
+        : null;
     return (
       <span style={{ color: 'var(--semi-color-text-1)' }}>
+        {originalText && (
+          <span className='mr-1 font-normal text-gray-400 line-through'>
+            {originalText}
+          </span>
+        )}
         {priceText} / {t('张')} · {range.tierCount} {t('档')}
         {range.inputImagePrice != null &&
           ` · ${t('参考图')} ${fmt(range.inputImagePrice)}/${t('张')}`}

@@ -399,6 +399,9 @@ func rejectUnsupportedArkCapability(info *relaycommon.RelayInfo, request any) er
 	return nil
 }
 
+// 这里的 service_tier / caching / knowledge_search 只在结构体转换路径生效；
+// PassThroughBodyEnabled 会绕过转换直接透传原始请求体，这些 adaptor 级闸门不会运行，
+// 但 controller 层的 web_search 渠道开关仍会在进入上游前执行。
 func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.OpenAIResponsesRequest) (any, error) {
 	var tools []struct {
 		Type string `json:"type"`
