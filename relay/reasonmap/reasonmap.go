@@ -33,9 +33,16 @@ func OpenAIFinishReasonToClaudeStopReason(finishReason string) string {
 		return "max_tokens"
 	case constant.FinishReasonContentFilter:
 		return "refusal"
-	case "tool_calls":
+	case "tool_calls", "function_call":
 		return "tool_use"
+	case "insufficient_system_resource":
+		return "max_tokens"
+	case "sensitive":
+		return "refusal"
 	default:
-		return finishReason
+		if finishReason == "" {
+			return ""
+		}
+		return "end_turn"
 	}
 }
