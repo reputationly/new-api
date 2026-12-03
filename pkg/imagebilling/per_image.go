@@ -13,6 +13,9 @@ import (
 
 func Pixels(size string) int {
 	s := strings.ToLower(strings.TrimSpace(size))
+	if s == "" || s == "auto" {
+		return 2048 * 2048
+	}
 	presets := map[string]int{
 		"1k": 1024 * 1024, "1.5k": 1536 * 1536, "2k": 2048 * 2048,
 		"3k": 3072 * 3072, "4k": 4096 * 4096,

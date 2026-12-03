@@ -189,15 +189,7 @@ func arkDoubaoAppRequested(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) b
 	if relayInfo == nil || relayInfo.ChannelMeta == nil || relayInfo.ChannelType != constant.ChannelTypeVolcEngine {
 		return false
 	}
-	if usage != nil && usage.ToolUsage["doubao_app"] > 0 {
-		return true
-	}
-	if relayInfo.ResponsesUsageInfo != nil {
-		if tool, ok := relayInfo.ResponsesUsageInfo.BuiltInTools["doubao_app"]; ok && tool != nil {
-			return true
-		}
-	}
-	return false
+	return usage != nil && usage.ToolUsage["doubao_app"] > 0
 }
 
 func arkWebSearchSubSource(relayInfo *relaycommon.RelayInfo) string {

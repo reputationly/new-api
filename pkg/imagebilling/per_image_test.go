@@ -23,6 +23,8 @@ func TestPixels(t *testing.T) {
 	require.Equal(t, 1000*2000, Pixels("1000x2000"))
 	require.Equal(t, 1000*2000, Pixels("1000*2000"))
 	require.Equal(t, math.MaxInt, Pixels("bad"))
+	require.Equal(t, 2048*2048, Pixels(""))
+	require.Equal(t, 2048*2048, Pixels(" auto "))
 }
 
 func TestEstimatedOutputCount(t *testing.T) {
@@ -53,6 +55,16 @@ func TestEstimatePerImage(t *testing.T) {
 	require.Equal(t, 2, est.InputCount)
 	require.InDelta(t, 0.23, est.OutputPrice, 1e-9)
 	require.InDelta(t, 0.56, est.Total, 1e-9)
+}
+
+func TestEstimatePerImageSizeFallback(t *testing.T) {
+	for _, size := range []string{"", "auto", " AUTO "} {
+		est := EstimatePerImage(cfg(), &dto.ImageRequest{Size: size})
+		require.InDelta(t, 0.23, est.OutputPrice, 1e-9, "size %q should use the 2K tier", size)
+	}
+
+	est := EstimatePerImage(cfg(), &dto.ImageRequest{Size: "garbage"})
+	require.InDelta(t, 0.52, est.OutputPrice, 1e-9, "unparseable size keeps top-tier fallback")
 }
 
 // 显式关闭层分离（{"layer_decomposition": false} / null）不能被当成启用：

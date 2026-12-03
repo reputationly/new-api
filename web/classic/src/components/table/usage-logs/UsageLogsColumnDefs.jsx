@@ -44,7 +44,7 @@ import {
   getEntitlementLogInfo,
   entitlementTagText,
 } from '../../../helpers/entitlementLog';
-import { buildArkLogDetails } from '../../../helpers/arkBilling';
+import { buildArkLogSummaryDetails } from '../../../helpers/arkBilling';
 import { parseTiersFromExpr } from '../../../helpers/billingExprTerms';
 import { IconHelpCircle } from '@douyinfe/semi-icons';
 import { CircleAlert, Route, Sparkles } from 'lucide-react';
@@ -482,7 +482,7 @@ function getUsageLogDetailSummary(record, text, billingDisplayMode, t) {
   if (summary && record.type === 2) {
     summary.segments = [
       ...summary.segments,
-      ...buildArkLogDetails(other, parseTiersFromExpr).map((line) => ({
+      ...buildArkLogSummaryDetails(other, parseTiersFromExpr).map((line) => ({
         text: line,
         tone: 'secondary',
       })),

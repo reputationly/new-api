@@ -1,3 +1,4 @@
+import { decodeFromBase64 } from './base64';
 import { formatCompactAmount } from './priceFormat';
 import { getDisplayCurrency, getQuotaPerYuan } from './quota';
 
@@ -63,27 +64,46 @@ export const formatArkCnyAmount = (cnyAmount) => {
   return `${symbol}${formatCompactAmount(value * ratePerCny)}`;
 };
 
-// price 的单位是 ¥/千次；日志行要显示单次价。
-export const arkToolCountLine = (key, count, pricePerThousand) =>
-  `${arkToolLabel(key)} ${Number(count) || 0} 次 × ${formatArkCnyAmount((Number(pricePerThousand) || 0) / 1000)}`;
-
-const decodeBase64 = (base64) => {
-  if (!base64) return '';
-  if (typeof atob === 'function') return atob(base64);
-  return Buffer.from(base64, 'base64').toString('utf8');
-};
-
 const trimDisplayNumber = (value, digits = 9) => {
   const n = Number(value);
   if (!Number.isFinite(n)) return '0';
   return String(parseFloat(n.toFixed(digits)));
 };
 
+const toolGroupRatio = (other) => {
+  const ratio = Number(other?.group_ratio);
+  return Number.isFinite(ratio) ? ratio : 1;
+};
+
+// price 的单位是 ¥/千次；日志行要显示单次价。工具附加费在后端已乘最终
+// group_ratio（含专属/规则/时段后的值），这里用同一个字段把 subtotal 反算展示出来。
+export const arkToolCountLine = (
+  key,
+  count,
+  pricePerThousand,
+  groupRatio = 1,
+) => {
+  const n = Number(count) || 0;
+  const unitCny = (Number(pricePerThousand) || 0) / 1000;
+  const ratio = Number.isFinite(Number(groupRatio)) ? Number(groupRatio) : 1;
+  const ratioPart =
+    Math.abs(ratio - 1) > 1e-9
+      ? ` × 分组倍率 ${trimDisplayNumber(ratio)}`
+      : '';
+  return `${arkToolLabel(key)} ${n} 次 × ${formatArkCnyAmount(
+    unitCny,
+  )}${ratioPart} = ${formatArkCnyAmount(unitCny * n * ratio)}`;
+};
+
 /**
  * 从使用日志 other 中提取方舟专有计费明细，供 classic/mobile 两端展示。
  * 只返回字符串数组；没有方舟附加信息时为空数组。
  */
-export const buildArkLogDetails = (other, parseTiersFromExprImpl) => {
+export const buildArkLogDetails = (
+  other,
+  parseTiersFromExprImpl,
+  options = {},
+) => {
   if (!other || typeof other !== 'object') return [];
   const lines = [];
 
@@ -91,10 +111,12 @@ export const buildArkLogDetails = (other, parseTiersFromExprImpl) => {
   const toolPrices = other.ark_tool_prices || {};
   Object.entries(toolUsage).forEach(([key, count]) => {
     if (!(Number(count) > 0)) return;
-    lines.push(arkToolCountLine(key, count, toolPrices[key]));
+    lines.push(
+      arkToolCountLine(key, count, toolPrices[key], toolGroupRatio(other)),
+    );
   });
 
-  if (other.ark_doubao_app_token_waived) {
+  if (!options.summaryOnly && other.ark_doubao_app_token_waived) {
     lines.push('豆包助手：模型 token 不另计费');
   }
 
@@ -108,10 +130,10 @@ export const buildArkLogDetails = (other, parseTiersFromExprImpl) => {
   }
 
   const tokenHours = Number(other.cache_storage_token_hours);
-  if (tokenHours > 0) {
+  if (!options.summaryOnly && tokenHours > 0) {
     let unitPrice;
     try {
-      const expr = decodeBase64(other.expr_b64);
+      const expr = decodeFromBase64(other.expr_b64);
       const tiers = parseTiersFromExprImpl?.(expr, other.expr_fx) || [];
       const matched = tiers.find((tier) => tier.label === other.matched_tier);
       unitPrice = (matched || tiers[0])?.cacheStoragePrice;
@@ -127,3 +149,7 @@ export const buildArkLogDetails = (other, parseTiersFromExprImpl) => {
 
   return lines;
 };
+
+// classic 摘要列只放工具费与服务档位；完整集合保留在展开行，移动端仍用上面的完整集合。
+export const buildArkLogSummaryDetails = (other, parseTiersFromExprImpl) =>
+  buildArkLogDetails(other, parseTiersFromExprImpl, { summaryOnly: true });

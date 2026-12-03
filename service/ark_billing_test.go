@@ -176,6 +176,18 @@ func TestDoubaoAppWaiverRatioAndTieredAndChannelGate(t *testing.T) {
 	info.ResponsesUsageInfo = &relaycommon.ResponsesUsageInfo{BuiltInTools: map[string]*relaycommon.BuildInToolInfo{
 		"doubao_app": {ToolName: "doubao_app"},
 	}}
+
+	declaredOnlyUsage := &dto.Usage{
+		PromptTokens:     1000,
+		CompletionTokens: 100,
+		TotalTokens:      1100,
+		ToolUsage:        map[string]int{"doubao_app": 0},
+	}
+	declaredOnly := calculateTextQuotaSummary(ctx, info, declaredOnlyUsage)
+	require.False(t, declaredOnly.ArkDoubaoAppTokenWaived, "declaration without upstream doubao_app usage must not waive tokens")
+	require.Equal(t, 9000000, declaredOnly.Quota, "ratio path keeps normal token billing")
+	require.Equal(t, 999999, composeTieredTextQuota(info, declaredOnly, 999999, &billingexpr.TieredResult{ActualQuotaBeforeGroup: 999999}), "tiered path keeps normal token billing")
+
 	usage := &dto.Usage{
 		PromptTokens:     1000,
 		CompletionTokens: 100,
@@ -209,7 +221,8 @@ func TestArkDoubaoAppRequestedDetectionSources(t *testing.T) {
 	info.ResponsesUsageInfo = &relaycommon.ResponsesUsageInfo{BuiltInTools: map[string]*relaycommon.BuildInToolInfo{
 		"doubao_app": {ToolName: "doubao_app"},
 	}}
-	require.True(t, arkDoubaoAppRequested(info, nil), "request BuiltInTools detection")
+	require.False(t, arkDoubaoAppRequested(info, nil), "request BuiltInTools declaration alone")
+	require.False(t, arkDoubaoAppRequested(info, &dto.Usage{ToolUsage: map[string]int{"doubao_app": 0}}), "zero upstream tool usage")
 	require.True(t, arkDoubaoAppRequested(arkRelayInfo(&dto.OpenAIResponsesRequest{}, nil), &dto.Usage{ToolUsage: map[string]int{"doubao_app": 1}}), "usage detection")
 
 	nonVolc := arkRelayInfo(&dto.OpenAIResponsesRequest{}, nil)

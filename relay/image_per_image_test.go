@@ -53,6 +53,19 @@ func TestApplyPerImagePricingMixedSizesAndInputImage(t *testing.T) {
 	require.Equal(t, 4630000, pi.TierCounts[1].MaxPixels)
 }
 
+func TestApplyPerImagePricingMissingResponseAndRequestSizeUses2K(t *testing.T) {
+	c, info, req := perImageTestCtx(t)
+	req.Size = ""
+	info.ImageResponseDataCaptured = true
+	info.ImageResponseData = []dto.ImageData{{Url: "u1"}}
+
+	require.True(t, applyPerImagePricing(c, info, req))
+	require.InDelta(t, 0.23, info.PriceData.ModelPrice, 1e-9)
+	require.Len(t, info.ImagePerImageBilling.TierCounts, 1)
+	require.Equal(t, 4630000, info.ImagePerImageBilling.TierCounts[0].MaxPixels)
+	require.InDelta(t, 0.23, info.ImagePerImageBilling.TierCounts[0].Price, 1e-9)
+}
+
 func TestApplyPerImagePricingOverTopTierUsesTopPrice(t *testing.T) {
 	c, info, req := perImageTestCtx(t)
 	info.ImageResponseDataCaptured = true

@@ -29,6 +29,7 @@ import {
   getRecordedLogRate,
 } from './quota';
 import { formatCompactAmount, roundToDisplay } from './priceFormat';
+import { decodeFromBase64 } from './base64';
 import { stripExprVersion } from './exprVersion';
 import { exprUsesFX, parseTiersFromExpr } from './billingExprTerms';
 import { arkBillingTierLabel } from './arkBilling';
@@ -2603,29 +2604,7 @@ export function exprFXMultiplier(exprStr, fx) {
   return Number.isFinite(rate) && rate > 0 ? rate : 0;
 }
 
-export const decodeFromBase64 = (base64) => {
-  if (!base64) return '';
-
-  const binaryString =
-    typeof window !== 'undefined'
-      ? window.atob(base64)
-      : Buffer.from(base64, 'base64').toString('binary');
-  const bytes = new Uint8Array(binaryString.length);
-
-  for (let i = 0; i < binaryString.length; i++) {
-    bytes[i] = binaryString.charCodeAt(i);
-  }
-
-  if (typeof TextDecoder !== 'undefined') {
-    return new TextDecoder().decode(bytes);
-  }
-
-  return decodeURIComponent(
-    Array.prototype.map
-      .call(bytes, (byte) => '%' + byte.toString(16).padStart(2, '0'))
-      .join(''),
-  );
-};
+export { decodeFromBase64 };
 
 export const normalizeLabel = (label) => {
   if (!label) return '';
