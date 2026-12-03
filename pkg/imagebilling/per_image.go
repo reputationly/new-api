@@ -62,11 +62,33 @@ func extra(req *dto.ImageRequest, key string) json.RawMessage {
 	return req.Extra[key]
 }
 
+// extraFlagEnabled 判断客户端是否**启用了**某个布尔开关。
+//
+// 不能只看「键存在」：ImageRequest.UnmarshalJSON 把未声明字段整体塞进 Extra，
+// 于是 {"layer_decomposition": false}（不少 SDK 固定发这个字段）与
+// {"layer_decomposition": null} 都会被当成「传了」，进而按 31 张预扣——
+// 一个显式关闭的请求被预扣 31 倍，余额不足的正常请求会被闸门直接拒掉。
+func extraFlagEnabled(req *dto.ImageRequest, key string) bool {
+	raw := extra(req, key)
+	if len(raw) == 0 {
+		return false
+	}
+	var flag bool
+	if err := common.Unmarshal(raw, &flag); err == nil {
+		return flag
+	}
+	var text string
+	if err := common.Unmarshal(raw, &text); err == nil {
+		return strings.EqualFold(strings.TrimSpace(text), "true")
+	}
+	return false
+}
+
 func EstimatedOutputCount(req *dto.ImageRequest) int {
 	if req == nil {
 		return 1
 	}
-	if len(extra(req, "layer_decomposition")) > 0 {
+	if extraFlagEnabled(req, "layer_decomposition") {
 		return maxImages(extra(req, "layer_decomposition_options"), 30) + 1
 	}
 	var sequential string

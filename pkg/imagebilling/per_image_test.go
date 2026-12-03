@@ -54,3 +54,25 @@ func TestEstimatePerImage(t *testing.T) {
 	require.InDelta(t, 0.23, est.OutputPrice, 1e-9)
 	require.InDelta(t, 0.56, est.Total, 1e-9)
 }
+
+// 显式关闭层分离（{"layer_decomposition": false} / null）不能被当成启用：
+// Extra 会收下这两个值，按「键存在」判断就会预扣 31 张，余额不足的正常请求被拒。
+func TestEstimatedOutputCountIgnoresDisabledLayerDecomposition(t *testing.T) {
+	for _, raw := range []string{`false`, `null`, `"false"`} {
+		req := &dto.ImageRequest{Extra: map[string]json.RawMessage{
+			"layer_decomposition":         json.RawMessage(raw),
+			"layer_decomposition_options": json.RawMessage(`{"max_images":30}`),
+		}}
+		if got := EstimatedOutputCount(req); got != 1 {
+			t.Fatalf("layer_decomposition=%s 应只算 1 张，得到 %d", raw, got)
+		}
+	}
+
+	enabled := &dto.ImageRequest{Extra: map[string]json.RawMessage{
+		"layer_decomposition":         json.RawMessage(`true`),
+		"layer_decomposition_options": json.RawMessage(`{"max_images":9}`),
+	}}
+	if got := EstimatedOutputCount(enabled); got != 10 {
+		t.Fatalf("启用层分离应算 9+1 张，得到 %d", got)
+	}
+}
