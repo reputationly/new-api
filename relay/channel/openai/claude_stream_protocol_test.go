@@ -102,6 +102,12 @@ func validateClaudeStream(body string) error {
 			if blocks[index] || hasStopReason {
 				return errors.New("DeepSeek Messages stream: block starts after settlement or repeats an index")
 			}
+			if event.ContentBlock != nil && event.ContentBlock.Type == "tool_use" && (event.ContentBlock.Id == "" || event.ContentBlock.Name == "") {
+				return errors.New("DeepSeek Messages stream: empty tool identity")
+			}
+			if index != len(blocks) {
+				return fmt.Errorf("content_block_start index %d is not the next block index %d", index, len(blocks))
+			}
 			blocks[index] = true
 		case "content_block_delta", "content_block_stop":
 			index := event.GetIndex()
@@ -256,21 +262,6 @@ func TestClaudeStreamProtocol(t *testing.T) {
 				frameUsage,
 			},
 		},
-		{
-			name: "I arguments-only tool call chunks",
-			frames: []string{
-				`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"{\"cmd\":"}}]}}]}`,
-				`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ls\"}"}}]}}]}`,
-				frameC3,
-				frameUsage,
-			},
-			extra: func(t *testing.T, body string, events []dto.ClaudeResponse) {
-				blocks := toolBlockStarts(events)
-				require.Len(t, blocks, 1)
-				require.Equal(t, 0, blocks[0].GetIndex())
-				require.Equal(t, `{"cmd":"ls"}`, partialJSONByIndex(events)[0])
-			},
-		},
 	}
 
 	for _, test := range tests {
@@ -294,4 +285,17 @@ func TestClaudeStreamLocalUsageCounting(t *testing.T) {
 	_, usage := runClaudeConversion(t, frames)
 	require.NotNil(t, usage)
 	require.Greater(t, usage.CompletionTokens, 0)
+}
+
+func TestClaudeStreamArgumentsOnlyToolCallIsNotStartedWithoutIdentity(t *testing.T) {
+	frames := []string{
+		`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"type":"function","function":{"arguments":"{\"cmd\":"}}]}}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"ls\"}"}}]}}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`,
+		`{"id":"c","object":"chat.completion.chunk","created":1,"model":"m","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}`,
+	}
+	body, _ := runClaudeConversion(t, frames)
+	events := parseClaudeEvents(t, body)
+	require.Empty(t, toolBlockStarts(events))
+	require.ErrorContains(t, validateClaudeStream(body), "delta/stop without an open block")
 }
