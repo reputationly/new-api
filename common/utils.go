@@ -8,6 +8,7 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"math"
 	"math/big"
 	"math/rand"
 	"net"
@@ -333,4 +334,16 @@ func BuildURL(base string, endpoint string) string {
 		return base + endpoint
 	}
 	return u.ResolveReference(ref).String()
+}
+
+// FormatCNYForLog renders a CNY amount in log text with up to 8 decimal places,
+// trimming floating-point noise and trailing zeroes.
+func FormatCNYForLog(amount float64) string {
+	rounded := math.Round(amount*1e8) / 1e8
+	if rounded == 0 {
+		// math.Round can produce negative zero for tiny negative floating-point noise;
+		// normalize it so log text renders 0 rather than -0.
+		rounded = 0
+	}
+	return strconv.FormatFloat(rounded, 'f', -1, 64)
 }

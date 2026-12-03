@@ -257,6 +257,38 @@ func TestRealtimeTieredReserveTracksCumulativeUsageAndSettlesOnce(t *testing.T) 
 	require.Equal(t, 60_000, balance)
 }
 
+func TestRealtimeTieredSettlementUsesServiceTierRuntimeParam(t *testing.T) {
+	truncate(t)
+	const id = 9213
+	seedUser(t, id, 500_000)
+	seedChannel(t, id)
+	c := newTextQuotaCtx(t)
+	c.Request = httptest.NewRequest("GET", "/v1/realtime", nil)
+	info := &relaycommon.RelayInfo{
+		UserId: id, IsPlayground: true, ForcePreConsume: true,
+		ChannelMeta: &relaycommon.ChannelMeta{ChannelId: id},
+		RelayFormat: types.RelayFormatOpenAIRealtime, OriginModelName: "tiered-realtime-st",
+		ServiceTier: "flex", StartTime: time.Now(),
+		TieredBillingSnapshot: &billingexpr.BillingSnapshot{
+			BillingMode: "tiered_expr", ExprVersion: 2, ExprFX: 1, GroupRatio: 1,
+			ExprString: `v2:st == "flex" ? tier("flex", p * 1) : tier("default", p * 2)`,
+			ExprHash:   billingexpr.ExprHashString(`v2:st == "flex" ? tier("flex", p * 1) : tier("default", p * 2)`),
+		},
+	}
+	session := &BillingSession{relayInfo: info, funding: &WalletFunding{userId: id}}
+	info.Billing = session
+	require.Nil(t, session.preConsume(c, 200_000))
+
+	usage := &dto.RealtimeUsage{InputTokens: 100, TotalTokens: 100}
+	usage.InputTokenDetails.TextTokens = 100
+	PostWssConsumeQuota(c, info, info.OriginModelName, usage, "")
+
+	var log model.Log
+	require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", id, model.LogTypeConsume).Take(&log).Error)
+	require.Equal(t, 100_000, log.Quota, "st=flex 必须命中 flex 档；没接运行时参数会按 default 收 200,000")
+	require.Contains(t, log.Other, `"matched_tier":"flex"`)
+}
+
 func TestRealtimeRatioSettlementMatchesWalletTokenAndLog(t *testing.T) {
 	for _, tc := range []struct {
 		name          string

@@ -162,7 +162,7 @@ type optionBatchRequest struct {
 
 var pricingStateKeys = []string{
 	"billing_setting.billing_mode", "billing_setting.billing_expr", "ModelSourceRate", "ModelPriceCurrency", "GroupTimeRatio",
-	"tool_price_setting.currencies",
+	"VideoPricingConfig", "tool_price_setting.currencies",
 }
 
 func parsePricingStringMap(raw string) (map[string]string, error) {
@@ -225,6 +225,22 @@ func validatePricingFinalState(final map[string]string) error {
 	for tool, currency := range toolCurrencies {
 		if currency == billing_setting.CurrencyUSD && rate <= 0 {
 			return fmt.Errorf("工具 %s 使用美元定价，请先设置全局源汇率", tool)
+		}
+	}
+	if rawVideoPricing := strings.TrimSpace(final["VideoPricingConfig"]); rawVideoPricing != "" {
+		var videoPricing map[string]ratio_setting.VideoPriceEntry
+		if err := common.UnmarshalJsonStr(rawVideoPricing, &videoPricing); err != nil {
+			return fmt.Errorf("视频计费矩阵配置不是合法的 JSON：%w", err)
+		}
+		var conflicts []string
+		for name, entry := range videoPricing {
+			if entry.Mode == ratio_setting.VideoPriceModePerImage && modes[name] == billing_setting.BillingModeTieredExpr {
+				conflicts = append(conflicts, name)
+			}
+		}
+		if len(conflicts) > 0 {
+			sort.Strings(conflicts)
+			return fmt.Errorf("模型 %s 不能同时配置按张计费和表达式分段计费，请只保留一种计费方式", strings.Join(conflicts, "、"))
 		}
 	}
 	return checkTimePriceVsExprs(final["GroupTimeRatio"], exprs)

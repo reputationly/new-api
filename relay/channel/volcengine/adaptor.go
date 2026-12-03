@@ -10,13 +10,17 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	channelconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/pkg/arkruntime"
+	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/claude"
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/types"
 
@@ -86,7 +90,7 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 	}
 
 	if len(request.Metadata) > 0 {
-		if err = json.Unmarshal(request.Metadata, &volcRequest); err != nil {
+		if err = common.Unmarshal(request.Metadata, &volcRequest); err != nil {
 			return nil, fmt.Errorf("error unmarshalling metadata to volcengine request: %w", err)
 		}
 	}
@@ -97,7 +101,7 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 		info.IsStream = true
 	}
 
-	jsonData, err := json.Marshal(volcRequest)
+	jsonData, err := common.Marshal(volcRequest)
 	if err != nil {
 		return nil, fmt.Errorf("error marshalling volcengine request: %w", err)
 	}
@@ -108,7 +112,28 @@ func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInf
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
 	switch info.RelayMode {
 	case constant.RelayModeImagesGenerations:
-		return request, nil
+		if len(request.Extra) == 0 {
+			return request, nil
+		}
+		base, err := common.Marshal(request)
+		if err != nil {
+			return nil, err
+		}
+		merged := map[string]json.RawMessage{}
+		if err := common.Unmarshal(base, &merged); err != nil {
+			return nil, err
+		}
+		for key, value := range request.Extra {
+			if key == "stream" {
+				var stream bool
+				if err := common.Unmarshal(value, &stream); err == nil && stream {
+					return nil, types.NewErrorWithStatusCode(errors.New("图片流式输出暂不支持"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+				}
+				continue
+			}
+			merged[key] = value
+		}
+		return merged, nil
 	// 根据官方文档,并没有发现豆包生图支持表单请求:https://www.volcengine.com/docs/82379/1824121
 	//case constant.RelayModeImagesEdits:
 	//
@@ -299,12 +324,26 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 	}
 
 	req.Set("Authorization", "Bearer "+info.ApiKey)
+	if info.RelayMode == constant.RelayModeResponses && info.ResponsesUsageInfo != nil {
+		if _, ok := info.ResponsesUsageInfo.BuiltInTools["doubao_app"]; ok {
+			req.Set("ark-beta-doubao-app", "true")
+		}
+		if _, ok := info.ResponsesUsageInfo.BuiltInTools["image_process"]; ok {
+			req.Set("ark-beta-image-process", "true")
+		}
+		if _, ok := info.ResponsesUsageInfo.BuiltInTools["mcp"]; ok {
+			req.Set("ark-beta-mcp", "true")
+		}
+	}
 	return nil
 }
 
 func (a *Adaptor) ConvertOpenAIRequest(c *gin.Context, info *relaycommon.RelayInfo, request *dto.GeneralOpenAIRequest) (any, error) {
 	if request == nil {
 		return nil, errors.New("request is nil")
+	}
+	if err := rejectUnsupportedArkCapability(info, request); err != nil {
+		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 
 	if !model_setting.ShouldPreserveThinkingSuffix(info.OriginModelName) &&
@@ -335,7 +374,49 @@ func (a *Adaptor) SupportsNativeChat(info *relaycommon.RelayInfo) bool {
 	return true
 }
 
+func arkTieredUsesVar(modelName, variable string) bool {
+	if billing_setting.GetBillingMode(modelName) != billing_setting.BillingModeTieredExpr {
+		return false
+	}
+	return func() bool {
+		expr, _ := billing_setting.GetBillingExpr(modelName)
+		return billingexpr.UsedVars(expr)[variable]
+	}()
+}
+
+func rejectUnsupportedArkCapability(info *relaycommon.RelayInfo, request any) error {
+	if info == nil || info.ChannelType != channelconstant.ChannelTypeVolcEngine {
+		return nil
+	}
+	modelName := info.OriginModelName
+	tier := arkruntime.ArkServiceTierFromRequest(request)
+	if info.ChannelOtherSettings.AllowServiceTier && tier != "default" && !arkTieredUsesVar(modelName, "st") {
+		return fmt.Errorf("模型 %s 未配置服务档位计费，不支持 service_tier=%s", modelName, tier)
+	}
+	if cache := arkruntime.ArkCachingFromRequest(request); cache.Enabled && !arkTieredUsesVar(modelName, "cs") {
+		return fmt.Errorf("模型 %s 未配置显式缓存存储计费，不支持 caching.type=enabled", modelName)
+	}
+	return nil
+}
+
+// 这里的 service_tier / caching / knowledge_search 只在结构体转换路径生效；
+// PassThroughBodyEnabled 会绕过转换直接透传原始请求体，这些 adaptor 级闸门不会运行，
+// 但 controller 层的 web_search 渠道开关仍会在进入上游前执行。
 func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.OpenAIResponsesRequest) (any, error) {
+	var tools []struct {
+		Type string `json:"type"`
+	}
+	if len(request.Tools) > 0 {
+		_ = common.Unmarshal(request.Tools, &tools)
+	}
+	for _, tool := range tools {
+		if tool.Type == "knowledge_search" {
+			return nil, types.NewErrorWithStatusCode(errors.New("知识库属于平台方舟账号，暂不对外开放"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+	}
+	if err := rejectUnsupportedArkCapability(info, &request); err != nil {
+		return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
 	return request, nil
 }
 

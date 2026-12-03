@@ -32,6 +32,10 @@ import {
 import { IconCopy, IconDelete, IconPlus } from '@douyinfe/semi-icons';
 import { useTranslation } from 'react-i18next';
 import { API, copy, showError, showSuccess } from '../../../helpers';
+import {
+  ARK_TOOL_DEFAULT_PRICES,
+  arkToolLabel,
+} from '../../../helpers/arkBilling';
 
 const { Text } = Typography;
 
@@ -47,6 +51,7 @@ const DEFAULT_PRICES = {
   'web_search_preview:gpt-4.1-mini*': 25.0,
   file_search: 2.5,
   google_search: 14.0,
+  ...ARK_TOOL_DEFAULT_PRICES,
 };
 
 function rowsToObject(rows) {
@@ -219,6 +224,16 @@ export default function ToolPriceSettings({ options, refresh }) {
       ),
     },
     {
+      title: t('说明'),
+      dataIndex: 'description',
+      width: 220,
+      render: (_, record) => (
+        <Text size='small' type='tertiary'>
+          {record.key.startsWith('ark_') ? t(arkToolLabel(record.key)) : '-'}
+        </Text>
+      ),
+    },
+    {
       title: t('价格'),
       dataIndex: 'price',
       width: 160,
@@ -274,6 +289,9 @@ export default function ToolPriceSettings({ options, refresh }) {
               <Text strong>{t('格式')}：</Text>
               <code>web_search_preview</code> {t('为默认价格')}，
               <code>web_search_preview:gpt-4o*</code> {t('为模型前缀覆盖')}
+            </div>
+            <div>
+              {t('方舟补充：官方 MCP 不收附加费；图像处理公测期免费，收费前官方会提前两周通知。')}
             </div>
             <div>
               <code>image_generation_high_1024x1024</code>{' '}

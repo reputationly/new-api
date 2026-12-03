@@ -28,6 +28,22 @@ var defaultToolPrices = map[string]float64{
 	"web_search_preview": 10.0 * usdToCNY, // $10    OpenAI web search preview (default: reasoning models)
 	"file_search":        2.5 * usdToCNY,  // $2.5   OpenAI file search (Responses API)
 	"google_search":      14.0 * usdToCNY, // $14    Gemini Grounding with Google Search
+
+	// VolcEngine Ark list prices, ¥/1K calls.
+	"ark_web_search.doubao":           20,
+	"ark_web_search.search_engine":    4,
+	"ark_web_search.toutiao":          6,
+	"ark_web_search.douyin":           6,
+	"ark_web_search.moji":             6,
+	"ark_web_search":                  20,
+	"ark_doubao_app.chat":             100,
+	"ark_doubao_app.deep_chat":        200,
+	"ark_doubao_app.ai_search":        200,
+	"ark_doubao_app.reasoning_search": 500,
+	"ark_doubao_app":                  500,
+	"ark_mcp":                         0,
+	"ark_image_process":               0,
+	"ark_video_web_search":            20,
 }
 
 var defaultToolPriceOverrides = map[string]float64{
@@ -138,6 +154,27 @@ func GetToolPriceWithCurrency(toolName, modelName string) (float64, bool) {
 	return price.amount, price.usd
 }
 
+// LookupToolPriceForModel returns the configured amount, whether it is USD-denominated,
+// and whether any rule actually exists. A configured zero price returns found=true.
+func LookupToolPriceForModel(toolName, modelName string) (float64, bool, bool) {
+	price, found := resolveToolPriceLookup(toolName, modelName)
+	return price.amount, price.usd, found
+}
+
+func ResolveToolPriceCNYLookup(toolName, modelName string, rate float64, hasRate bool) (float64, bool, bool, error) {
+	amount, usd, found := LookupToolPriceForModel(toolName, modelName)
+	if !found {
+		return 0, false, false, nil
+	}
+	if !usd {
+		return amount, false, true, nil
+	}
+	if !hasRate {
+		return 0, true, true, fmt.Errorf("工具 %s 使用美元定价: %w", toolName, billing_setting.ErrModelSourceRateUnavailable)
+	}
+	return amount * rate, true, true, nil
+}
+
 func ResolveToolPriceCNY(toolName, modelName string, rate float64, hasRate bool) (float64, bool, error) {
 	amount, usd := GetToolPriceWithCurrency(toolName, modelName)
 	if !usd {
@@ -165,37 +202,44 @@ func ParseToolPriceCurrencies(raw string) (map[string]string, error) {
 }
 
 func resolveToolPrice(toolName, modelName string) toolPrice {
+	price, _ := resolveToolPriceLookup(toolName, modelName)
+	return price
+}
+
+func resolveToolPriceLookup(toolName, modelName string) (toolPrice, bool) {
 	idx := currentIndex.Load()
 	if idx == nil {
 		if v, ok := defaultToolPrices[toolName]; ok {
-			return toolPrice{amount: v}
+			return toolPrice{amount: v}, true
 		}
-		return fallbackToolPrice(toolName, modelName)
+		return fallbackToolPriceLookup(toolName, modelName)
 	}
 
 	if entries, ok := idx.prefixes[toolName]; ok && modelName != "" {
 		for _, e := range entries {
 			if strings.HasPrefix(modelName, e.prefix) {
-				return e.price
+				return e.price, true
 			}
 		}
 	}
 
 	if p, ok := idx.defaults[toolName]; ok {
-		return p
+		return p, true
 	}
-	return fallbackToolPrice(toolName, modelName)
+	return fallbackToolPriceLookup(toolName, modelName)
 }
 
-func fallbackToolPrice(toolName, modelName string) toolPrice {
+func fallbackToolPriceLookup(toolName, modelName string) (toolPrice, bool) {
 	if toolName == "gemini_audio_input" {
-		return toolPrice{amount: GetGeminiInputAudioPricePerMillionTokens(modelName)}
+		amount := GetGeminiInputAudioPricePerMillionTokens(modelName)
+		return toolPrice{amount: amount}, amount > 0
 	}
 	if qualitySize, ok := strings.CutPrefix(toolName, "image_generation_"); ok {
 		quality, size, _ := strings.Cut(qualitySize, "_")
-		return toolPrice{amount: GetGPTImage1PriceOnceCall(quality, size)}
+		amount := GetGPTImage1PriceOnceCall(quality, size)
+		return toolPrice{amount: amount}, amount > 0
 	}
-	return toolPrice{}
+	return toolPrice{}, false
 }
 
 func ImageGenerationToolName(quality, size string) string {

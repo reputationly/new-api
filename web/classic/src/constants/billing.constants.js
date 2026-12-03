@@ -30,6 +30,20 @@ export const BILLING_VARS = [
     isBase: true,
   },
   {
+    key: 'st',
+    field: null,
+    tierField: null,
+    label: '服务档位',
+    shortLabel: '服务档位',
+    side: 'condition',
+    isConditionOnly: true,
+    enumValues: [
+      { value: 'default', label: '常规' },
+      { value: 'flex', label: '低优(flex)' },
+      { value: 'fast', label: '低延迟(fast)' },
+    ],
+  },
+  {
     key: 'len',
     field: null,
     tierField: null,
@@ -102,7 +116,20 @@ export const BILLING_VARS = [
     side: 'output',
     group: 'media',
   },
+  {
+    key: 'cs',
+    field: 'cacheStoragePrice',
+    tierField: 'cache_storage_unit_cost',
+    label: '缓存存储价格',
+    shortLabel: '缓存存储',
+    side: 'input',
+    group: 'cache',
+    unit: '元/M tokens/小时',
+  },
 ];
+
+export const BILLING_SERVICE_TIER_OPTIONS =
+  BILLING_VARS.find((v) => v.key === 'st')?.enumValues || [];
 
 export const BILLING_VAR_KEYS = BILLING_VARS.map((v) => v.key);
 

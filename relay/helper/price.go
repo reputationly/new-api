@@ -4,11 +4,15 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/pkg/arkruntime"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
+	"github.com/QuantumNous/new-api/pkg/imagebilling"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -86,6 +90,15 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	modelPrice, usePrice := ratio_setting.GetModelPrice(info.OriginModelName, false)
 
 	groupRatioInfo := HandleGroupRatio(c, info)
+
+	// per_image 是同步图片的终价模式：没有 ModelPrice/ModelRatio 也必须能定价，
+	// 预扣按请求声明的最大产出数估算，结算时按 data[] 实收重算。
+	if imageReq, ok := info.Request.(*dto.ImageRequest); ok {
+		if priceData, ok := perImageModelPriceData(info, imageReq, groupRatioInfo, currency, factor); ok {
+			info.PriceData = priceData
+			return priceData, nil
+		}
+	}
 
 	// Check if this model uses tiered_expr billing
 	if billing_setting.GetBillingMode(info.OriginModelName) == billing_setting.BillingModeTieredExpr {
@@ -204,6 +217,34 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	}
 	info.PriceData = priceData
 	return priceData, nil
+}
+
+func perImageModelPriceData(info *relaycommon.RelayInfo, req *dto.ImageRequest, groupRatioInfo types.GroupRatioInfo, currency string, factor float64) (types.PriceData, bool) {
+	entry, ok := ratio_setting.GetVideoPricing(info.OriginModelName)
+	if !ok || entry.Mode != ratio_setting.VideoPriceModePerImage || entry.PerImage == nil {
+		return types.PriceData{}, false
+	}
+	effective := entry.ScalePrices(factor)
+	est := imagebilling.EstimatePerImage(effective.PerImage, req)
+	quota := int(math.Round(est.Total * common.QuotaPerYuan * groupRatioInfo.GroupRatio *
+		types.ScaleComponent("per_call", groupRatioInfo.TimeFactors)))
+	freeModel := false
+	if !operation_setting.GetQuotaSetting().EnableFreeModelPreConsume && groupRatioInfo.GroupRatio == 0 {
+		quota = 0
+		freeModel = true
+	}
+	priceData := types.PriceData{
+		PricingCurrency:   currency,
+		FreeModel:         freeModel,
+		ModelPrice:        est.Total,
+		GroupRatioInfo:    groupRatioInfo,
+		UsePrice:          true,
+		QuotaToPreConsume: quota,
+	}
+	if currency == billing_setting.CurrencyUSD {
+		priceData.ModelSourceRate = factor
+	}
+	return priceData, true
 }
 
 // ModelPriceHelperPerCall 按次/按量计费的 PriceHelper (MJ、Task)
@@ -347,6 +388,24 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptT
 		return types.PriceData{}, err
 	}
 
+	serviceTier := arkruntime.NormalizeArkServiceTier("")
+	if info != nil && info.Request != nil {
+		serviceTier = arkruntime.ArkServiceTierFromRequest(info.Request)
+	}
+	if info != nil {
+		info.ServiceTier = serviceTier
+	}
+	cacheInfo := arkruntime.ArkCachingFromRequest(info.Request)
+	estimatedCS := float64(0)
+	if cacheInfo.Enabled {
+		estimatedCS = arkruntime.ArkEstimateCacheStorageTokenHours(promptTokens, cacheInfo.ExpireAt, time.Now())
+		if info != nil {
+			info.ArkCachingRequestEnabled = true
+			info.ArkCachingRequestExpireAt = cacheInfo.ExpireAt
+			info.ArkCacheStorageTokenHours = estimatedCS
+		}
+	}
+
 	// fx：表达式引用 fx 表示系数写的是美元目录价，必须取到全局源汇率。
 	// 取不到就**拒绝这次请求**：默认 0 会白送，默认 1 会少收一个汇率倍数，
 	// 两种都比报错糟得多（错误至少可以立刻发现）。
@@ -364,6 +423,8 @@ func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptT
 		P:   float64(promptTokens),
 		C:   float64(estimatedCompletionTokens),
 		Len: float64(promptTokens),
+		ST:  serviceTier,
+		CS:  estimatedCS,
 		FX:  exprFX,
 	}, requestInput)
 	if err != nil {
@@ -438,16 +499,26 @@ func freezeToolPrices(modelName string) (map[string]float64, map[string]bool, fl
 	usdPrices := make(map[string]bool)
 	var usedRate float64
 	rate, hasRate := billing_setting.GetModelSourceRate()
-	names := []string{"web_search_preview", "web_search", "file_search", "gemini_audio_input"}
+	names := []string{
+		"web_search_preview", "web_search", "file_search", "gemini_audio_input",
+		"ark_web_search", "ark_web_search.doubao", "ark_web_search.search_engine",
+		"ark_web_search.toutiao", "ark_web_search.douyin", "ark_web_search.moji",
+		"ark_doubao_app", "ark_doubao_app.chat", "ark_doubao_app.deep_chat",
+		"ark_doubao_app.ai_search", "ark_doubao_app.reasoning_search",
+		"ark_mcp", "ark_image_process", "ark_video_web_search",
+	}
 	for _, quality := range []string{"low", "medium", "high"} {
 		for _, size := range []string{"1024x1024", "1024x1536", "1536x1024"} {
 			names = append(names, operation_setting.ImageGenerationToolName(quality, size))
 		}
 	}
 	for _, name := range names {
-		amount, usd, err := operation_setting.ResolveToolPriceCNY(name, modelName, rate, hasRate)
+		amount, usd, found, err := operation_setting.ResolveToolPriceCNYLookup(name, modelName, rate, hasRate)
 		if err != nil {
 			return nil, nil, 0, err
+		}
+		if !found {
+			continue
 		}
 		if usd {
 			usdPrices[name] = true

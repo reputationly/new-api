@@ -164,6 +164,7 @@ func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, mod
 
 	var tieredResult *billingexpr.TieredResult
 	tieredParams := realtimeTieredParams(usage)
+	tieredParams = FillTieredRuntimeTokenParams(relayInfo, usage.InputTokens, usage.InputTokenDetails.CachedTokens, usage.OutputTokens, tieredParams)
 	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, tieredParams)
 	if tieredOk {
 		tieredResult = tieredRes
@@ -280,6 +281,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	}
 	var tieredResult *billingexpr.TieredResult
 	tieredParams := BuildTieredTokenParams(usage, false, tieredUsedVars)
+	tieredParams = FillTieredRuntimeParams(relayInfo, usage, tieredParams)
 	tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, tieredParams)
 	if tieredOk {
 		tieredResult = tieredRes

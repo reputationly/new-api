@@ -11,10 +11,12 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/imagebilling"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -41,6 +43,157 @@ func applyImageNRatio(info *relaycommon.RelayInfo, request *dto.ImageRequest) ui
 		}
 	}
 	return imageN
+}
+
+func perImageConfig(info *relaycommon.RelayInfo) (*ratio_setting.PerImagePricing, bool) {
+	if info == nil {
+		return nil, false
+	}
+	entry, ok := ratio_setting.GetVideoPricing(info.OriginModelName)
+	if !ok || entry.Mode != ratio_setting.VideoPriceModePerImage || entry.PerImage == nil {
+		return nil, false
+	}
+	effective := entry.ScalePrices(info.PriceData.ModelPriceFactor())
+	return effective.PerImage, true
+}
+
+func applyPerImagePricing(c *gin.Context, info *relaycommon.RelayInfo, request *dto.ImageRequest) bool {
+	cfg, ok := perImageConfig(info)
+	if !ok || request == nil {
+		return false
+	}
+
+	inputCount := imagebilling.ReferenceCount(request.Image)
+	if info.ImageResponseInputImagesSet {
+		inputCount = info.ImageResponseInputImages
+	}
+	fallbackPixels := imagebilling.Pixels(request.Size)
+	topTier := cfg.Tiers[len(cfg.Tiers)-1]
+	tierCounts := map[int]int{}
+	outputTotal := 0.0
+	successCount := 0
+	determined := false
+
+	if info.ImageResponseDataCaptured {
+		determined = true
+		for _, item := range info.ImageResponseData {
+			if len(item.Error) > 0 || (item.Url == "" && item.B64Json == "") {
+				continue
+			}
+			pixels := fallbackPixels
+			if item.Size != "" {
+				pixels = imagebilling.Pixels(item.Size)
+			}
+			tier, hit := cfg.PriceForPixels(pixels)
+			if !hit {
+				continue
+			}
+			if pixels > topTier.MaxPixels {
+				logger.LogWarn(c, fmt.Sprintf("per_image 图片像素 %d 超过最高档 %d，按最高档计费", pixels, topTier.MaxPixels))
+			}
+			tierCounts[tier.MaxPixels]++
+			outputTotal += tier.Price
+			successCount++
+		}
+	} else if info.ImageResponseGeneratedImagesSet {
+		determined = true
+		successCount = info.ImageResponseGeneratedImages
+		if info.ImageResponseGeneratedImages > 0 {
+			if tier, hit := cfg.PriceForPixels(fallbackPixels); hit {
+				tierCounts[tier.MaxPixels] = info.ImageResponseGeneratedImages
+				outputTotal = float64(info.ImageResponseGeneratedImages) * tier.Price
+			}
+		}
+	}
+
+	if !determined {
+		// 响应既没留下 data[]，usage.generated_images 也不可用。此时不能把订单静默结算成 0：
+		// 保留预扣金额，并把反算失败显式打进系统日志。
+		common.SysError("per_image settlement could not capture image data or generated_images; keeping pre-consumed quota, model=" + info.OriginModelName)
+		keepQuota := info.FinalPreConsumedQuota
+		if keepQuota == 0 {
+			keepQuota = info.PriceData.QuotaToPreConsume
+		}
+		denominator := common.QuotaPerYuan * info.PriceData.GroupRatioInfo.GroupRatio *
+			types.ScaleComponent("per_call", info.PriceData.GroupRatioInfo.TimeFactors)
+		if denominator > 0 {
+			info.PriceData.ModelPrice = float64(keepQuota) / denominator
+		} else {
+			info.PriceData.ModelPrice = imagebilling.EstimatePerImage(cfg, request).Total
+		}
+	} else {
+		inputTotal := float64(inputCount) * cfg.InputImage
+		if successCount == 0 {
+			// 一张成功产物都没有时整单为 0：方舟官方口径是因审核等原因未成功输出的
+			// 图片不计费。这里不同于我们自己的输出审核分支——那种情况下上游已经成功
+			// 生成并计过费，不能因为本地拦截而把上游成本抹掉。参考图费用在零成功产物时
+			// 是否仍被方舟收取尚未对账确认（待对账），当前按不单独保留处理。
+			inputTotal = 0
+		}
+		info.PriceData.ModelPrice = outputTotal + inputTotal
+	}
+
+	counts := make([]relaycommon.ImagePerImageTierCount, 0, len(tierCounts))
+	for _, tier := range cfg.Tiers {
+		if count := tierCounts[tier.MaxPixels]; count > 0 {
+			counts = append(counts, relaycommon.ImagePerImageTierCount{MaxPixels: tier.MaxPixels, Price: tier.Price, Count: count})
+		}
+	}
+	info.ImagePerImageBilling = &relaycommon.ImagePerImageBilling{
+		TierCounts: counts,
+		InputCount: inputCount,
+		InputPrice: cfg.InputImage,
+	}
+	info.PriceData.UsePrice = true
+	delete(info.PriceData.OtherRatios, "n")
+	return true
+}
+
+func perImageWanPixelsLabel(maxPixels int) string {
+	return common.FormatCNYForLog(float64(maxPixels) / 10000)
+}
+
+func perImageLogPixelRangeLabel(info *relaycommon.RelayInfo, counts []relaycommon.ImagePerImageTierCount, index int) string {
+	tier := counts[index]
+	previousMax := 0
+	isFirst := index == 0
+	if cfg, ok := perImageConfig(info); ok {
+		for i, configured := range cfg.Tiers {
+			if configured.MaxPixels == tier.MaxPixels {
+				isFirst = i == 0
+				if i > 0 {
+					previousMax = cfg.Tiers[i-1].MaxPixels
+				}
+				break
+			}
+		}
+	} else if index > 0 {
+		previousMax = counts[index-1].MaxPixels
+	}
+	upper := perImageWanPixelsLabel(tier.MaxPixels)
+	if isFirst {
+		return "≤" + upper + "万像素"
+	}
+	return ">" + perImageWanPixelsLabel(previousMax) + "万 ~ ≤" + upper + "万像素"
+}
+
+func appendPerImageLogContent(logContent []string, info *relaycommon.RelayInfo) []string {
+	if info == nil || info.ImagePerImageBilling == nil {
+		return logContent
+	}
+	counts := info.ImagePerImageBilling.TierCounts
+	parts := make([]string, 0, len(counts))
+	for i, tier := range counts {
+		parts = append(parts, fmt.Sprintf("%s %d 张 × ¥%s", perImageLogPixelRangeLabel(info, counts, i), tier.Count, common.FormatCNYForLog(tier.Price)))
+	}
+	line := "按张计费"
+	if len(parts) > 0 {
+		line += "：" + strings.Join(parts, "，")
+	}
+	if info.ImagePerImageBilling.InputCount > 0 {
+		line += fmt.Sprintf("，参考图 %d 张 × ¥%s", info.ImagePerImageBilling.InputCount, common.FormatCNYForLog(info.ImagePerImageBilling.InputPrice))
+	}
+	return append(logContent, line)
 }
 
 func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
@@ -157,11 +310,12 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		// 于是「不退款」这个决定会被框架默认行为悄悄推翻。
 		if relaycommon.IsOutputModerationBlocked(c) {
 			if u, ok := usage.(*dto.Usage); ok && u != nil {
-				// 与成功路径用同一个乘数。少了这一步，同一个请求审核触发就按 1 张
-				// 收费、没触发按 n 张收费——「照常计费」就成了「打 1/n 折」。
 				blockedN := applyImageNRatio(info, request)
-				service.PostTextConsumeQuota(c, info, u,
-					[]string{"产物未通过内容安全检查", fmt.Sprintf("生成数量 %d", blockedN)})
+				extra := []string{"产物未通过内容安全检查", fmt.Sprintf("生成数量 %d", blockedN)}
+				if applyPerImagePricing(c, info, request) {
+					extra = appendPerImageLogContent(extra, info)
+				}
+				service.PostTextConsumeQuota(c, info, u, extra)
 			}
 		}
 		// reset status code 重置状态码
@@ -200,6 +354,9 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		logContent = append(logContent, fmt.Sprintf("生成数量 %d", imageN))
 	}
 
+	if applyPerImagePricing(c, info, request) {
+		logContent = appendPerImageLogContent(logContent, info)
+	}
 	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), logContent)
 	// 同步生图也进任务日志（见 image_sync_task.go）。必须在结算之后：任务记录的 quota
 	// 由 PostTextConsumeQuota 算出并留在 context 里。

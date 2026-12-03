@@ -338,3 +338,23 @@ func TestVideoPricing_ZeroRowWithoutFallbackStillMisses(t *testing.T) {
 	_, ok := e.LookupPerSecond("1080p")
 	require.False(t, ok)
 }
+
+func TestVideoPricing_TokenEstimateValidate(t *testing.T) {
+	valid := `{"m":{"mode":"token","token":{"720p":{"without_video":1}},"estimate":{"enabled":true,"max_output_seconds":30,"max_reference_video_seconds":30,"pixel_profile":"seedance_2_5"}}}`
+	require.NoError(t, UpdateVideoPricingByJSONString(valid))
+	entry, ok := GetVideoPricing("m")
+	require.True(t, ok)
+	require.NotNil(t, entry.Estimate)
+	require.Equal(t, TokenEstimatePixelSeedance25, entry.Estimate.PixelProfile)
+
+	bad := []string{
+		`{"m":{"mode":"per_second","per_second":{"720p":1},"estimate":{"enabled":true,"max_output_seconds":30,"max_reference_video_seconds":30,"pixel_profile":"seedance_2_5"}}}`,
+		`{"m":{"mode":"token","token":{"720p":{"without_video":1}},"estimate":{"enabled":true,"max_output_seconds":0,"max_reference_video_seconds":30,"pixel_profile":"seedance_2_5"}}}`,
+		`{"m":{"mode":"token","token":{"720p":{"without_video":1}},"estimate":{"enabled":true,"max_output_seconds":30,"max_reference_video_seconds":601,"pixel_profile":"seedance_2_5"}}}`,
+		`{"m":{"mode":"token","token":{"720p":{"without_video":1}},"estimate":{"enabled":true,"max_output_seconds":30,"max_reference_video_seconds":30,"pixel_profile":"bad"}}}`,
+	}
+	for _, raw := range bad {
+		require.Error(t, UpdateVideoPricingByJSONString(raw), raw)
+	}
+	t.Cleanup(func() { _ = UpdateVideoPricingByJSONString("") })
+}

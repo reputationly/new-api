@@ -188,6 +188,7 @@ type ImageResponse struct {
 // ImageUsage 是官方 image 接口的 usage 形状，只用于图片响应。
 type ImageUsage struct {
 	GeneratedImages     int                     `json:"generated_images"`
+	InputImages         int                     `json:"input_images,omitempty"`
 	TotalTokens         int                     `json:"total_tokens"`
 	InputTokens         int                     `json:"input_tokens"`
 	OutputTokens        int                     `json:"output_tokens"`
@@ -204,10 +205,12 @@ type ImageOutputTokenDetails struct {
 	ImageTokens int `json:"image_tokens"`
 }
 type ImageData struct {
+	Size string `json:"size,omitempty"`
 	// 与 OpenAI 一致：url 与 b64_json 只出现有值的那个，空值不落盘。
 	// 少了 omitempty，gemini 渠道回 url 时会同时带一个 "b64_json":""，
 	// 反过来回 b64 时会带 "url":""——对严格校验的客户端是噪音。
-	Url           string `json:"url,omitempty"`
-	B64Json       string `json:"b64_json,omitempty"`
-	RevisedPrompt string `json:"revised_prompt,omitempty"`
+	Url           string          `json:"url,omitempty"`
+	B64Json       string          `json:"b64_json,omitempty"`
+	RevisedPrompt string          `json:"revised_prompt,omitempty"`
+	Error         json.RawMessage `json:"error,omitempty"`
 }

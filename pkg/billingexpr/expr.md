@@ -46,11 +46,15 @@ Powered by [expr-lang/expr](https://github.com/expr-lang/expr). Expressions are 
 | `img_o` | 图片输出 token 数 |
 | `ao` | 音频输出 token 数 |
 
-**汇率变量：**
+**运行上下文变量：**
 
 | 变量 | 含义 |
 |------|------|
+| `st` | 本次实际上游服务档位字符串（如 `default` / `flex` / `fast`）。预扣时取请求 `service_tier` 的归一化值（空或 `auto` 归一为 `default`），结算时优先取上游响应回显 |
+| `cs` | 显式缓存存储量，单位 token·小时。仅在 Responses 请求与响应都回显 `caching.type == "enabled"` 时非 0；按 `input_tokens - cached_tokens + output_tokens` 乘跨自然小时账期数计算 |
 | `fx` | 本模型的**源货币汇率**（上游美元目录价 → 人民币），来自 `ModelSourceRate` |
+
+`st` 与 `cs` 是运行上下文变量，不是 token 子类别：**不参与 `p` / `c` 的自动排除**。
 
 `fx` 让表达式可以只写上游的美元目录价，汇率集中维护在「模型计费编辑器 → 源货币汇率」：
 

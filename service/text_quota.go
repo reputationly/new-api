@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 
@@ -59,6 +60,9 @@ type textQuotaSummary struct {
 	ImageGenerationCallPrice float64
 	ImageGenerationTool      string
 	ToolCallSurchargeQuota   decimal.Decimal
+	ArkToolUsage             map[string]int
+	ArkToolPrices            map[string]float64
+	ArkDoubaoAppTokenWaived  bool
 }
 
 func cacheWriteTokensTotal(summary textQuotaSummary) int {
@@ -161,6 +165,9 @@ func appendTextToolLogPrice(other map[string]interface{}, prices types.PriceData
 }
 
 func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaSummary, tieredQuota int, tieredResult *billingexpr.TieredResult) int {
+	if summary.ArkDoubaoAppTokenWaived {
+		return int(summary.ToolCallSurchargeQuota.Round(0).IntPart())
+	}
 	if summary.ToolCallSurchargeQuota.IsZero() {
 		return tieredQuota
 	}
@@ -176,6 +183,108 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 	}
 
 	return tieredQuota + int(summary.ToolCallSurchargeQuota.Round(0).IntPart())
+}
+
+func arkDoubaoAppRequested(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) bool {
+	if relayInfo == nil || relayInfo.ChannelMeta == nil || relayInfo.ChannelType != constant.ChannelTypeVolcEngine {
+		return false
+	}
+	if usage != nil && usage.ToolUsage["doubao_app"] > 0 {
+		return true
+	}
+	if relayInfo.ResponsesUsageInfo != nil {
+		if tool, ok := relayInfo.ResponsesUsageInfo.BuiltInTools["doubao_app"]; ok && tool != nil {
+			return true
+		}
+	}
+	return false
+}
+
+func arkWebSearchSubSource(relayInfo *relaycommon.RelayInfo) string {
+	if relayInfo == nil {
+		return "search_engine"
+	}
+	if _, ok := relayInfo.Request.(*dto.GeneralOpenAIRequest); ok {
+		return "doubao"
+	}
+	req, ok := relayInfo.Request.(*dto.OpenAIResponsesRequest)
+	if !ok {
+		return "search_engine"
+	}
+	for _, tool := range req.GetToolsMap() {
+		if common.Interface2String(tool["type"]) != "web_search" {
+			continue
+		}
+		sources, _ := tool["sources"].([]any)
+		if len(sources) == 1 && common.Interface2String(sources[0]) == "doubao" {
+			return "doubao"
+		}
+		return "search_engine"
+	}
+	return "search_engine"
+}
+
+func calculateArkToolSurcharge(relayInfo *relaycommon.RelayInfo, usage *dto.Usage, groupRatio float64) (decimal.Decimal, map[string]int, map[string]float64, bool) {
+	usageOut := map[string]int{}
+	priceOut := map[string]float64{}
+	if relayInfo == nil || usage == nil || relayInfo.ChannelMeta == nil || relayInfo.ChannelType != constant.ChannelTypeVolcEngine {
+		return decimal.Zero, usageOut, priceOut, false
+	}
+	waived := arkDoubaoAppRequested(relayInfo, usage)
+	toolPrice := func(key string) (float64, bool) {
+		if relayInfo.PriceData.ToolPrices != nil {
+			if v, ok := relayInfo.PriceData.ToolPrices[key]; ok {
+				return v, true
+			}
+		}
+		rate, hasRate := billing_setting.GetModelSourceRate()
+		amount, _, found, err := operation_setting.ResolveToolPriceCNYLookup(key, relayInfo.OriginModelName, rate, hasRate)
+		if err != nil || !found {
+			return 0, false
+		}
+		return amount, true
+	}
+	add := decimal.Zero
+	dGroup := decimal.NewFromFloat(groupRatio)
+	dQY := decimal.NewFromInt(common.QuotaPerYuan)
+	charge := func(key string, n int) {
+		if n <= 0 {
+			return
+		}
+		price, found := toolPrice(key)
+		if !found {
+			common.SysError("Ark tool price missing: model=" + relayInfo.OriginModelName + ", key=" + key)
+			price = 0
+		}
+		usageOut[key] += n
+		priceOut[key] = price
+		add = add.Add(decimal.NewFromFloat(price).Mul(decimal.NewFromInt(int64(n))).Div(decimal.NewFromInt(1000)).Mul(dGroup).Mul(dQY))
+	}
+	chargeWithFallback := func(tool, sub string, n int) {
+		key := "ark_" + tool + "." + sub
+		if _, found := toolPrice(key); found {
+			charge(key, n)
+			return
+		}
+		charge("ark_"+tool, n)
+	}
+	for tool, count := range usage.ToolUsage {
+		if count <= 0 {
+			continue
+		}
+		if details := usage.ToolUsageDetails[tool]; len(details) > 0 {
+			for sub, n := range details {
+				chargeWithFallback(tool, sub, n)
+			}
+			continue
+		}
+		if tool == "web_search" {
+			chargeWithFallback(tool, arkWebSearchSubSource(relayInfo), count)
+		} else {
+			charge("ark_"+tool, count)
+		}
+	}
+	return add, usageOut, priceOut, waived
 }
 
 func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage) textQuotaSummary {
@@ -269,6 +378,9 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 	// 工具附加费 / Gemini 音频等价格路径已经乘过 QuotaPerYuan，在本行之后相加，不得再乘。
 	ratio := dModelRatio.Mul(dGroupRatio).Mul(dQuotaPerMillionTokens)
 	summary.ToolCallSurchargeQuota = calculateTextToolCallSurcharge(ctx, relayInfo, &summary)
+	arkSurcharge, arkUsage, arkPrices, arkWaived := calculateArkToolSurcharge(relayInfo, usage, summary.GroupRatio)
+	summary.ToolCallSurchargeQuota = summary.ToolCallSurchargeQuota.Add(arkSurcharge)
+	summary.ArkToolUsage, summary.ArkToolPrices, summary.ArkDoubaoAppTokenWaived = arkUsage, arkPrices, arkWaived
 
 	var audioInputQuota decimal.Decimal
 	if !relayInfo.PriceData.UsePrice {
@@ -355,7 +467,12 @@ func calculateTextQuotaSummary(ctx *gin.Context, relayInfo *relaycommon.RelayInf
 		summary.Quota = int(quotaCalculateDecimal.Round(0).IntPart())
 	}
 
-	if summary.TotalTokens == 0 {
+	if summary.ArkDoubaoAppTokenWaived && summary.TotalTokens > 0 {
+		// 豆包助手的底层模型 token 不单独计费；只保留按次工具费。
+		summary.Quota = int(summary.ToolCallSurchargeQuota.Round(0).IntPart())
+	}
+
+	if summary.TotalTokens == 0 && relayInfo.ImagePerImageBilling == nil {
 		summary.Quota = 0
 	} else if !ratio.IsZero() && summary.Quota == 0 {
 		summary.Quota = 1
@@ -398,6 +515,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 			tieredUsedVars = billingexpr.UsedVars(snap.ExprString)
 		}
 		tieredParams = BuildTieredTokenParams(usage, summary.IsClaudeUsageSemantic, tieredUsedVars)
+		tieredParams = FillTieredRuntimeParams(relayInfo, usage, tieredParams)
 		tieredOk, tieredQuota, tieredRes := TryTieredSettle(relayInfo, tieredParams)
 		if tieredOk {
 			tieredBillingApplied = true
@@ -422,7 +540,7 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		extraContent = append(extraContent, fmt.Sprintf("Image Generation Call 花费 %s", decimal.NewFromFloat(summary.ImageGenerationCallPrice).Mul(decimal.NewFromFloat(summary.GroupRatio)).StringFixed(9)))
 	}
 
-	if summary.TotalTokens == 0 {
+	if summary.TotalTokens == 0 && relayInfo.ImagePerImageBilling == nil {
 		extraContent = append(extraContent, "上游没有返回计费信息，无法扣费（可能是上游超时）")
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
 	} else {
@@ -460,6 +578,9 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	} else {
 		other = GenerateTextOtherInfo(ctx, relayInfo, summary.ModelRatio, summary.GroupRatio, summary.CompletionRatio, summary.CacheTokens, summary.CacheRatio, summary.ModelPrice, relayInfo.PriceData.GroupRatioInfo.GroupSpecialRatio)
 	}
+	if relayInfo.UpstreamRequestID != "" {
+		other["upstream_request_id"] = relayInfo.UpstreamRequestID
+	}
 	if adminRejectReason != "" {
 		other["reject_reason"] = adminRejectReason
 	}
@@ -467,6 +588,12 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		other["image"] = true
 		other["image_ratio"] = summary.ImageRatio
 		other["image_output"] = summary.ImageTokens
+	}
+	if pi := relayInfo.ImagePerImageBilling; pi != nil {
+		other["image_price_mode"] = "per_image"
+		other["image_tier_counts"] = pi.TierCounts
+		other["image_input_count"] = pi.InputCount
+		other["image_input_price"] = pi.InputPrice
 	}
 	if summary.WebSearchCallCount > 0 {
 		other["web_search"] = true
@@ -516,6 +643,13 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		// reliable total input value and tagged the usage source. Do not infer it from
 		// prompt/cache fields here, otherwise old upstream payloads may be double-counted.
 		other["input_tokens_total"] = usage.InputTokens
+	}
+	if len(summary.ArkToolUsage) > 0 {
+		other["ark_tool_usage"] = summary.ArkToolUsage
+		other["ark_tool_prices"] = summary.ArkToolPrices
+	}
+	if summary.ArkDoubaoAppTokenWaived {
+		other["ark_doubao_app_token_waived"] = true
 	}
 	if tieredBillingApplied {
 		InjectTieredBillingInfo(other, relayInfo, tieredResult)

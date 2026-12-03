@@ -36,3 +36,23 @@ export const formatPriceWithCeiling = (value, precision = 2) => {
       : Math.round(scaled);
   return (settled / factor).toFixed(precision);
 };
+
+/**
+ * 按显示精度四舍五入，远离零——与后端 decimal.Round(0) 同向。
+ * 计费日志有多处依赖这个边界行为，放在这里供 render/Ark 明细共用。
+ */
+export const roundToDisplay = (value, digits = 9) => {
+  const num = Number(value);
+  if (!Number.isFinite(num) || num === 0) return num;
+  const factor = 10 ** digits;
+  const scaled = num * factor;
+  const corrected = scaled + scaled * Number.EPSILON;
+  return (Math.sign(corrected) * Math.round(Math.abs(corrected))) / factor;
+};
+
+/** 金额的去尾零格式；小于 1e-6 的数不能用 Number() 转，否则会落成指数计数法。 */
+export const formatCompactAmount = (value, digits = 9) => {
+  const fixed = roundToDisplay(value, digits).toFixed(digits);
+  if (!fixed.includes('.')) return fixed;
+  return fixed.replace(/0+$/, '').replace(/\.$/, '');
+};

@@ -74,7 +74,7 @@ func TestVideoMatrix_ReconcilesWithSupplierBill(t *testing.T) {
 		Resolution: "720p",
 	})
 
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "", 0))
 
 	// 供应商账单：216900 / 1M × ¥46 = ¥9.9774
 	supplierCNY := float64(seedanceTokens) / 1e6 * seedanceCNYRate
@@ -99,7 +99,7 @@ func TestVideoMatrix_ResolutionChangesPrice(t *testing.T) {
 		task := makeVideoTask(t, 9002, 1, 0, &model.TaskVideoBilling{
 			Mode: "token", UnitPrice: cny, Resolution: resolution,
 		})
-		require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+		require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "", 0))
 		return task.Quota
 	}
 
@@ -118,7 +118,7 @@ func TestVideoMatrix_GroupRatioScales(t *testing.T) {
 		Mode: "token", UnitPrice: seedanceCNYRate, Resolution: "720p",
 	})
 	task.PrivateData.BillingContext.GroupRatio = 0.5
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "", 0))
 
 	full := float64(seedanceTokens) / 1e6 * (seedanceCNYRate) * common.QuotaPerYuan
 	require.InDelta(t, full*0.5, float64(task.Quota), 1.0)
@@ -143,7 +143,7 @@ func TestVideoMatrix_UsesFrozenGroupRatioNotCurrentConfig(t *testing.T) {
 	// 结算前把配置改成完全不同的值——不该影响这一单
 	setGroupRatio(t, "default", 2.0)
 
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "", 0))
 
 	full := float64(seedanceTokens) / 1e6 * (seedanceCNYRate) * common.QuotaPerYuan
 	require.InDelta(t, full*0.3, float64(task.Quota), 1.0)
@@ -165,7 +165,7 @@ func TestVideoMatrix_ZeroGroupRatioStaysFree(t *testing.T) {
 	})
 	task.PrivateData.BillingContext.GroupRatio = 0 // 免费分组
 
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "", 0))
 	require.Equal(t, 0, task.Quota, "提交时免费的任务不该在结算时被补扣")
 }
 
@@ -178,7 +178,7 @@ func TestVideoMatrix_LoggedGroupRatioMatchesCharged(t *testing.T) {
 		Mode: "token", UnitPrice: seedanceCNYRate, Resolution: "720p",
 	})
 	task.PrivateData.BillingContext.GroupRatio = 0.8
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "", 0))
 
 	other := taskBillingOther(task)
 	loggedRatio := other["group_ratio"].(float64)
@@ -202,7 +202,7 @@ func TestVideoMatrix_MissesFallThrough(t *testing.T) {
 	for name, vb := range cases {
 		t.Run(name, func(t *testing.T) {
 			task := makeVideoTask(t, 9004, 1, 123, vb)
-			require.False(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+			require.False(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "", 0))
 			require.Equal(t, 123, task.Quota, "未命中时不该改动额度")
 		})
 	}
@@ -211,7 +211,7 @@ func TestVideoMatrix_MissesFallThrough(t *testing.T) {
 		task := makeVideoTask(t, 9004, 1, 123, &model.TaskVideoBilling{
 			Mode: "token", UnitPrice: 1, Resolution: "720p",
 		})
-		require.False(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 0, ""))
+		require.False(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 0, "", 0))
 		require.Equal(t, 123, task.Quota)
 	})
 }
@@ -226,7 +226,7 @@ func TestVideoMatrix_WorksWithoutModelRatio(t *testing.T) {
 	task := makeVideoTask(t, 9005, 1, 0, &model.TaskVideoBilling{
 		Mode: "token", UnitPrice: seedanceCNYRate, Resolution: "1080p",
 	})
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "", 0))
 	require.Greater(t, task.Quota, 0)
 }
 
@@ -262,7 +262,7 @@ func TestVideoMatrix_IgnoresExchangeRate(t *testing.T) {
 		task := makeVideoTask(t, 9007, 1, 0, &model.TaskVideoBilling{
 			Mode: "token", UnitPrice: seedanceCNYRate, Resolution: "720p",
 		})
-		require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+		require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "", 0))
 		require.InDeltaf(t, supplierCNY, quotaToCNY(task.Quota), 0.0001, "rate=%v", rate)
 	}
 }
@@ -525,7 +525,7 @@ func TestDeferredBilling_RecordsFinalAmountOnce(t *testing.T) {
 	task.PrivateData.BillingContext.GroupRatio = 1.0
 	require.Equal(t, 0, getUserUsedQuota(t, uid), "前置：提交时未记账")
 
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 50638, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 50638, "", 0))
 
 	require.Equal(t, task.Quota, getUserUsedQuota(t, uid), "已用额度 = 实收")
 	require.Equal(t, 1, getUserRequestCount(t, uid), "次数在这里才计，且只计一次")
@@ -550,7 +550,7 @@ func TestVideoMatrix_LogCarriesCompletionTokens(t *testing.T) {
 	})
 	task.PrivateData.BillingContext.GroupRatio = 1.0
 
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 50638, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 50638, "", 0))
 
 	var log model.Log
 	require.NoError(t, model.DB.Order("id desc").First(&log).Error)
@@ -577,7 +577,7 @@ func TestDeferredBilling_RecordsEvenWhenDeltaIsZero(t *testing.T) {
 	})
 	task.PrivateData.BillingContext.GroupRatio = 1.0
 
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 50638, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 50638, "", 0))
 	require.Equal(t, int64(1), countLogs(t))
 	require.Equal(t, task.Quota, getUserUsedQuota(t, uid))
 }
@@ -595,7 +595,7 @@ func TestDeferredBilling_ZeroQuotaStillRecords(t *testing.T) {
 	})
 	task.PrivateData.BillingContext.GroupRatio = 0
 
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 50638, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 50638, "", 0))
 
 	require.Equal(t, int64(1), countLogs(t), "免费任务也要有一条记录")
 	var log model.Log
@@ -620,7 +620,7 @@ func TestDeferredBilling_TruncatedToZeroRefundsPreConsumed(t *testing.T) {
 	task.PrivateData.BillingContext.GroupRatio = 0.0000001
 
 	// 100 / 1e6 × 6.3 × QuotaPerYuan(1e9) × 1e-7 = 0.063 → round → 0
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 100, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, 100, "", 0))
 
 	require.Equal(t, 0, task.Quota)
 	require.Equal(t, initQuota+preConsumed, getUserQuota(t, uid), "预扣必须退回")
@@ -752,7 +752,7 @@ func TestVideoMatrix_ResolvesPriceFromUpstreamResolution(t *testing.T) {
 	task := makeVideoTask(t, uid, uid, 873287, &model.TaskVideoBilling{Mode: "token"})
 	task.PrivateData.BillingContext.GroupRatio = 1.0
 
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "720p"))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "720p", 0))
 
 	require.Equal(t, expectedSeedanceQuota(), task.Quota, "与同参数的文生视频同价")
 	require.Equal(t, int64(1), countLogs(t), "只有一条日志，不是「消费 + 退款」两条")
@@ -782,7 +782,7 @@ func TestVideoMatrix_UpstreamResolutionKeepsVideoInputColumn(t *testing.T) {
 	})
 	task.PrivateData.BillingContext.GroupRatio = 1.0
 
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "720p"))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "720p", 0))
 
 	other := taskBillingOther(task)
 	require.Equal(t, true, other["video_has_input"])
@@ -808,7 +808,7 @@ func TestVideoMatrix_UpstreamResolutionMisses(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			task := makeVideoTask(t, uid, uid, 123, &model.TaskVideoBilling{Mode: "token"})
 			require.False(t, RecalculateTaskQuotaByVideoMatrix(
-				context.Background(), task, seedanceTokens, resolution))
+				context.Background(), task, seedanceTokens, resolution, 0))
 			require.Equal(t, 123, task.Quota, "未命中时不该改动额度")
 		})
 	}
@@ -847,7 +847,7 @@ func TestDeferredBilling_LogCarriesPointsConsumed(t *testing.T) {
 	task.PrivateData.PointsConsumed = points
 	task.PrivateData.BillingContext.GroupRatio = 1.0
 
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "", 0))
 
 	var log model.Log
 	require.NoError(t, model.DB.Order("id desc").First(&log).Error)
@@ -938,7 +938,7 @@ func TestVideoMatrix_FallsBackToStarRowWithoutUpstreamResolution(t *testing.T) {
 	task := makeVideoTask(t, uid, uid, 873287, &model.TaskVideoBilling{Mode: "token"})
 	task.PrivateData.BillingContext.GroupRatio = 1.0
 
-	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+	require.True(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "", 0))
 
 	expected := int(math.Round(float64(seedanceTokens) / 1e6 * starCNY * common.QuotaPerYuan))
 	require.Equal(t, expected, task.Quota)
@@ -959,7 +959,7 @@ func TestVideoMatrix_NoStarRowStillMissesWithoutResolution(t *testing.T) {
 	task := makeVideoTask(t, uid, uid, 873287, &model.TaskVideoBilling{Mode: "token"})
 	task.PrivateData.BillingContext.GroupRatio = 1.0
 
-	require.False(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, ""))
+	require.False(t, RecalculateTaskQuotaByVideoMatrix(context.Background(), task, seedanceTokens, "", 0))
 	require.Zero(t, task.PrivateData.BillingContext.VideoBilling.UnitPrice)
 }
 

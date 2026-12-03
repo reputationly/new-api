@@ -1106,3 +1106,29 @@ func BenchmarkExprRunCached(b *testing.B) {
 		billingexpr.RunExpr(benchComplexExpr, params)
 	}
 }
+
+func TestArkServiceTierAndCacheStorageVars(t *testing.T) {
+	expr := `v2:st == "flex" ? tier("flex", p * 3 + c * 15 + cs * 0.000001) : tier("default", p * 6 + c * 30 + cs * 0.000001)`
+	cost, trace, err := billingexpr.RunExpr(expr, billingexpr.TokenParams{P: 1000, C: 100, ST: "flex", CS: 2000})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trace.MatchedTier != "flex" {
+		t.Fatalf("tier=%q", trace.MatchedTier)
+	}
+	want := 1000*3 + 100*15 + 2000*0.000001
+	if math.Abs(cost-float64(want)) > 1e-6 {
+		t.Fatalf("cost=%v want=%v", cost, want)
+	}
+
+	cost, trace, err = billingexpr.RunExpr(expr, billingexpr.TokenParams{P: 1000, C: 100, ST: "default", CS: 0})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if trace.MatchedTier != "default" {
+		t.Fatalf("tier=%q", trace.MatchedTier)
+	}
+	if math.Abs(cost-float64(1000*6+100*30)) > 1e-6 {
+		t.Fatalf("cost=%v", cost)
+	}
+}

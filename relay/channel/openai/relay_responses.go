@@ -17,6 +17,21 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+func captureArkResponseBillingInfo(info *relaycommon.RelayInfo, response *dto.OpenAIResponsesResponse) {
+	if info == nil || response == nil {
+		return
+	}
+	if response.ServiceTier != "" {
+		info.ServiceTier = response.ServiceTier
+	}
+	captureUpstreamRequestID(info, response.ID)
+	if response.Caching != nil && strings.EqualFold(response.Caching.Type, "enabled") {
+		info.ArkCachingResponseEnabled = true
+		info.ArkCachingResponseCreatedAt = float64(response.CreatedAt)
+		info.ArkCachingResponseExpireAt = float64(response.ExpireAt)
+	}
+}
+
 func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
@@ -33,6 +48,8 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if oaiError := responsesResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
+
+	captureArkResponseBillingInfo(info, &responsesResponse)
 
 	if responsesResponse.HasImageGenerationCall() {
 		c.Set("image_generation_call", true)
@@ -53,6 +70,8 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		// 是 PromptTokensDetails：必须整体搬过来，只搬 cached_tokens 会让缓存写入
 		// 按普通输入价结算。
 		usage.PromptTokensDetails.MergeInputDetails(responsesResponse.Usage.InputTokensDetails)
+		usage.ToolUsage = responsesResponse.Usage.ToolUsage
+		usage.ToolUsageDetails = responsesResponse.Usage.ToolUsageDetails
 	}
 	if info == nil || info.ResponsesUsageInfo == nil || info.ResponsesUsageInfo.BuiltInTools == nil {
 		return &usage, nil
@@ -91,8 +110,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		sendResponsesStreamData(c, streamResponse, data)
 		switch streamResponse.Type {
-		case "response.completed":
+		case "response.completed", "response.created":
 			if streamResponse.Response != nil {
+				captureArkResponseBillingInfo(info, streamResponse.Response)
 				if streamResponse.Response.Usage != nil {
 					if streamResponse.Response.Usage.InputTokens != 0 {
 						usage.PromptTokens = streamResponse.Response.Usage.InputTokens
@@ -104,6 +124,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 						usage.TotalTokens = streamResponse.Response.Usage.TotalTokens
 					}
 					usage.PromptTokensDetails.MergeInputDetails(streamResponse.Response.Usage.InputTokensDetails)
+					usage.ToolUsage = streamResponse.Response.Usage.ToolUsage
+					usage.ToolUsageDetails = streamResponse.Response.Usage.ToolUsageDetails
 				}
 				if streamResponse.Response.HasImageGenerationCall() {
 					c.Set("image_generation_call", true)

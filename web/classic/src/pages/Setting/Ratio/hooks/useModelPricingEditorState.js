@@ -154,6 +154,7 @@ const parseOptionJSON = (rawValue) => {
 export const VIDEO_MODE_TOKEN = 'token';
 export const VIDEO_MODE_PER_CALL = 'per_call';
 export const VIDEO_MODE_PER_SECOND = 'per_second';
+export const VIDEO_MODE_PER_IMAGE = 'per_image';
 export const VIDEO_COL_WITH_VIDEO = 'with_video';
 export const VIDEO_COL_WITHOUT_VIDEO = 'without_video';
 
@@ -220,6 +221,13 @@ export const emptyVideoMatrix = () => ({
   seconds: [...VIDEO_DEFAULT_SECONDS],
   // cells[分辨率||列] = 人民币价格字符串（列为 with_video/without_video 或秒数）
   cells: {},
+  // per_image：像素上限按 MP 输入，单价 ¥/张；与视频矩阵的 cells 形态不同。
+  perImageTiers: [{ maxPixelsMP: '', price: '' }],
+  perImageInputPrice: '',
+  estimateEnabled: false,
+  estimateMaxOutputSeconds: '',
+  estimateMaxReferenceVideoSeconds: '',
+  estimatePixelProfile: '',
 });
 
 /**
@@ -227,6 +235,13 @@ export const emptyVideoMatrix = () => ({
  *
  * 货币边界：后端存的就是人民币，界面直接填、直接存，不经任何汇率换算。
  */
+const parseEstimateState = (estimate) => ({
+  estimateEnabled: Boolean(estimate?.enabled),
+  estimateMaxOutputSeconds: estimate?.max_output_seconds ? String(estimate.max_output_seconds) : '',
+  estimateMaxReferenceVideoSeconds: estimate?.max_reference_video_seconds || estimate?.max_reference_video_seconds === 0 ? String(estimate.max_reference_video_seconds) : '',
+  estimatePixelProfile: estimate ? (estimate.pixel_profile === 'seedance_2_5' ? 'seedance_2_5' : 'seedance_2_0') : '',
+});
+
 export const parseVideoMatrixEntry = (entry) => {
   if (!entry || typeof entry !== 'object') return null;
   // 未知 mode 一律回落 token（既有行为）。回落到 per_second 会让整表落进另一个
@@ -234,6 +249,22 @@ export const parseVideoMatrixEntry = (entry) => {
   let mode = VIDEO_MODE_TOKEN;
   if (entry.mode === VIDEO_MODE_PER_CALL) mode = VIDEO_MODE_PER_CALL;
   else if (entry.mode === VIDEO_MODE_PER_SECOND) mode = VIDEO_MODE_PER_SECOND;
+  else if (entry.mode === VIDEO_MODE_PER_IMAGE) {
+    const tiers = (entry.per_image?.tiers || []).map((tier) => ({
+      maxPixelsMP: formatDisplayPrice(Number(tier.max_pixels) / 1000000),
+      price: formatDisplayPrice(Number(tier.price)),
+    }));
+    return {
+      ...emptyVideoMatrix(),
+      mode: VIDEO_MODE_PER_IMAGE,
+      perImageTiers: tiers.length
+        ? tiers
+        : [{ maxPixelsMP: '', price: '' }],
+      perImageInputPrice: formatDisplayPrice(
+        Number(entry.per_image?.input_image) || 0,
+      ),
+    };
+  }
 
   // per_second 的后端表是一维的，先升成二维再走同一套解析
   let table;
@@ -266,12 +297,63 @@ export const parseVideoMatrixEntry = (entry) => {
         ? [...cols].sort((a, b) => Number(a) - Number(b))
         : [...VIDEO_DEFAULT_SECONDS],
     cells,
+    ...parseEstimateState(entry.estimate),
   };
+};
+
+const serializeEstimate = (matrix) => {
+  if (matrix.mode !== VIDEO_MODE_TOKEN || !matrix.estimateEnabled) return undefined;
+  return {
+    enabled: true,
+    max_output_seconds: Number(matrix.estimateMaxOutputSeconds) || 0,
+    max_reference_video_seconds: Number(matrix.estimateMaxReferenceVideoSeconds) || 0,
+    pixel_profile: matrix.estimatePixelProfile === 'seedance_2_5' ? 'seedance_2_5' : 'seedance_2_0',
+  };
+};
+
+
+export const validateVideoMatrixComplete = (matrix, t) => {
+  if (!matrix || matrix.mode !== VIDEO_MODE_PER_IMAGE) return;
+  (matrix.perImageTiers || []).forEach((row, index) => {
+    const maxPixelsFilled = String(row?.maxPixelsMP ?? '').trim() !== '';
+    const priceFilled = String(row?.price ?? '').trim() !== '';
+    if (maxPixelsFilled !== priceFilled) {
+      throw new Error(t('第 {{index}} 档未填完整', { index: index + 1 }));
+    }
+  });
 };
 
 /** 序列化回后端的 VideoPriceEntry；一格都没填时返回 null（不写进配置）。 */
 export const serializeVideoMatrix = (matrix) => {
   if (!matrix) return null;
+  if (matrix.mode === VIDEO_MODE_PER_IMAGE) {
+    const tiers = (matrix.perImageTiers || [])
+      .map((row) => {
+        const mp = Number(row.maxPixelsMP);
+        const price = Number(row.price);
+        if (!(mp > 0) || !(price > 0)) return null;
+        return {
+          max_pixels: Math.round(mp * 1000000),
+          price: toNormalizedNumber(price),
+        };
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.max_pixels - b.max_pixels);
+    if (!tiers.length) return null;
+    // 后端要求像素上限严格递增；相同上限没有意义，直接丢弃后一档会把运营填的
+    // 价格静默弄丢，所以这里保留并交给后端报错——保存失败比错价落库好。
+    const inputImage = Number(matrix.perImageInputPrice);
+    return {
+      mode: VIDEO_MODE_PER_IMAGE,
+      per_image: {
+        tiers,
+        input_image:
+          Number.isFinite(inputImage) && inputImage >= 0
+            ? toNormalizedNumber(inputImage)
+            : 0,
+      },
+    };
+  }
   let cols;
   if (matrix.mode === VIDEO_MODE_TOKEN) {
     cols = [VIDEO_COL_WITHOUT_VIDEO, VIDEO_COL_WITH_VIDEO];
@@ -300,7 +382,10 @@ export const serializeVideoMatrix = (matrix) => {
   if (!Object.keys(table).length) return null;
 
   if (matrix.mode === VIDEO_MODE_TOKEN) {
-    return { mode: VIDEO_MODE_TOKEN, token: table };
+    const out = { mode: VIDEO_MODE_TOKEN, token: table };
+    const estimate = serializeEstimate(matrix);
+    if (estimate) out.estimate = estimate;
+    return out;
   }
   if (matrix.mode === VIDEO_MODE_PER_SECOND) {
     // 拍回一维：后端的 PerSecond 是 map[string]float64，多一层会 unmarshal 失败
@@ -489,6 +574,12 @@ export const isBasePricingUnset = (model) =>
       [VIDEO_MODE_PER_CALL, VIDEO_MODE_PER_SECOND].includes(
         model.videoMatrix?.mode,
       ) && hasAnyVideoMatrixCell(model.videoMatrix)
+    ) ||
+    (
+      model.videoMatrix?.mode === VIDEO_MODE_PER_IMAGE &&
+      (model.videoMatrix.perImageTiers || []).some(
+        (row) => Number(row.maxPixelsMP) > 0 && Number(row.price) > 0,
+      )
     )
   );
 
@@ -1582,6 +1673,7 @@ export function useModelPricingEditorState({
               ),
             );
           }
+          validateVideoMatrixComplete(model.videoMatrix, t);
           const entry = serializeVideoMatrix(model.videoMatrix);
           if (entry) {
             videoOutput.VideoPricingConfig[model.name] = entry;

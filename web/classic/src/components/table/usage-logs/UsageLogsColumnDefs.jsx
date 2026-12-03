@@ -44,6 +44,8 @@ import {
   getEntitlementLogInfo,
   entitlementTagText,
 } from '../../../helpers/entitlementLog';
+import { buildArkLogDetails } from '../../../helpers/arkBilling';
+import { parseTiersFromExpr } from '../../../helpers/billingExprTerms';
 import { IconHelpCircle } from '@douyinfe/semi-icons';
 import { CircleAlert, Route, Sparkles } from 'lucide-react';
 
@@ -475,11 +477,18 @@ function appendTimeRuleSegment(summary, other, t) {
 }
 
 function getUsageLogDetailSummary(record, text, billingDisplayMode, t) {
-  return appendTimeRuleSegment(
-    buildUsageLogDetailSummary(record, text, billingDisplayMode, t),
-    getLogOther(record.other),
-    t,
-  );
+  const other = normalizeLogPricing(getLogOther(record.other));
+  const summary = buildUsageLogDetailSummary(record, text, billingDisplayMode, t);
+  if (summary && record.type === 2) {
+    summary.segments = [
+      ...summary.segments,
+      ...buildArkLogDetails(other, parseTiersFromExpr).map((line) => ({
+        text: line,
+        tone: 'secondary',
+      })),
+    ];
+  }
+  return appendTimeRuleSegment(summary, getLogOther(record.other), t);
 }
 
 function buildUsageLogDetailSummary(record, text, billingDisplayMode, t) {

@@ -23,7 +23,8 @@ const videoMatrixCfg = `{
     "token": {
       "720p":  { "with_video": 4.6027, "without_video": 7.5616 },
       "1080p": { "with_video": 5.0959, "without_video": 8.3836 }
-    }
+    },
+    "estimate": {"enabled": true, "max_output_seconds": 30, "max_reference_video_seconds": 30, "pixel_profile": "seedance_2_5"}
   },
   "kling-v2-master": {
     "mode": "per_call",
@@ -74,7 +75,7 @@ func TestApplyVideoPricingFreezesConvertedTokenMatrix(t *testing.T) {
 	info.VideoPricingAtSubmit = &entry
 	info.PriceData.PricingCurrency = "USD"
 	info.PriceData.ModelSourceRate = 6.8
-	require.False(t, applyVideoPricing(c, info))
+	require.True(t, applyVideoPricing(c, info))
 	require.NotNil(t, info.VideoBilling)
 	original, hit := entry.LookupToken("720p", false)
 	require.True(t, hit)
@@ -228,9 +229,8 @@ func TestApplyVideoPricing_Misses(t *testing.T) {
 // token 模式查不到单价时仍要冻结 Mode——它是「上游返回用量计费」的判据。
 //
 // 图生视频、参考生视频按设计不下发 size（画幅跟随输入图），供应商的 resolution
-// 本就是可选参数、ratio=adaptive 时画幅跟随输入、draft 还会强制 480p。不冻的话
-// 这些玩法整单退回改造前的路径：使用日志变回「一条消费 + 一条退款」，且按
-// ModelRatio 而非矩阵单价收费，与供应商账单对不上。
+// 本就是可选参数、ratio=adaptive 时画幅跟随输入、draft 还会强制 480p。显式估算
+// 已给出完整预扣时不再回退旧锚点，结算仍按上游回执补查单价。
 func TestApplyVideoPricing_TokenModeFreezesWithoutResolution(t *testing.T) {
 	cases := map[string]relaycommon.TaskSubmitReq{
 		"不下发 size（图生视频）": {},
@@ -241,9 +241,7 @@ func TestApplyVideoPricing_TokenModeFreezesWithoutResolution(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			c, info := videoPricingCtx(t, "doubao-seedance-2-0-260128", req)
 
-			// 返回 false 是刻意的：单价未知，预扣必须继续走 EstimateBilling + OtherRatios
-			// 那条老锚点，否则预扣会塌成一个不含时长维度的数。
-			require.False(t, applyVideoPricing(c, info))
+			require.True(t, applyVideoPricing(c, info), "显式估算已经是完整预扣，不能再走 OtherRatios")
 
 			require.NotNil(t, info.VideoBilling, "必须冻结，否则延迟记账不生效")
 			require.Equal(t, ratio_setting.VideoPriceModeToken, info.VideoBilling.Mode)
@@ -259,7 +257,7 @@ func TestApplyVideoPricing_TokenModeFreezesVideoInputWithoutResolution(t *testin
 		Metadata: map[string]any{"reference_videos": []any{"https://a/v.mp4"}},
 	})
 
-	require.False(t, applyVideoPricing(c, info))
+	require.True(t, applyVideoPricing(c, info))
 	require.NotNil(t, info.VideoBilling)
 	require.True(t, info.VideoBilling.HasVideoInput)
 }
@@ -564,4 +562,118 @@ func TestApplyVideoPricing_SRPerSecondUsesExactProbedSeconds(t *testing.T) {
 	require.Equal(t, 6, info.VideoBilling.Seconds, "列名仍用取整值")
 	require.InDelta(t, 5.167, info.VideoBilling.DeliveredSeconds, 1e-9, "计费乘数是精确秒数")
 	require.Equal(t, int(math.Round(0.2*5.167*common.QuotaPerYuan)), info.PriceData.Quota)
+}
+
+func seedancePreconsumeInfo(model string) *relaycommon.RelayInfo {
+	return &relaycommon.RelayInfo{
+		OriginModelName: model,
+		ChannelMeta:     &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeVolcEngine},
+	}
+}
+
+func seedance25Estimate() *ratio_setting.TokenEstimate {
+	return &ratio_setting.TokenEstimate{Enabled: true, MaxOutputSeconds: 30, MaxReferenceVideoSeconds: 30, PixelProfile: ratio_setting.TokenEstimatePixelSeedance25}
+}
+
+func TestArkSeedanceEstimateTokensOfficialShape(t *testing.T) {
+	tokens := seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 5,
+		Metadata: map[string]any{"ratio": "16:9"},
+	}, seedance25Estimate(), "720p", false)
+	require.Equal(t, int64(108000), tokens)
+	require.InDelta(t, 7.56, float64(tokens)/1e6*70, 1e-9)
+
+	// 2.5 的 480p 16:9 是 854×480（5s=48000 tokens, ¥3.36）；本表取 2.0/2.5 并集后更大的 864×496。
+	official480Tokens := math.Ceil(5 * 854 * 480 * 24 / 1024.0)
+	require.Equal(t, 48038.0, official480Tokens)
+	require.InDelta(t, 3.36, official480Tokens/1e6*70, 0.003)
+	tokens = seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 5,
+		Metadata: map[string]any{"ratio": "16:9"},
+	}, seedance25Estimate(), "480p", false)
+	require.Equal(t, int64(48038), tokens)
+}
+
+func TestArkSeedanceEstimateTokensFallbacks(t *testing.T) {
+	// adaptive/缺失比例取该分辨率最大面积；720p 最大为 4:3 1112×834。
+	tokens := seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 5,
+		Metadata: map[string]any{"ratio": "adaptive"},
+	}, seedance25Estimate(), "720p", false)
+	require.Equal(t, int64(math.Ceil(5.0*1112*834*24/1024)), tokens)
+
+	// duration=-1/缺失按 2.5 的模型上限 30s；空 resolution 按 Ark 默认 720p；draft 强制 480p。
+	tokens = seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: -1,
+		Metadata: map[string]any{"ratio": "16:9"},
+	}, seedance25Estimate(), "", false)
+	require.Equal(t, int64(math.Ceil(30.0*1280*720*24/1024)), tokens)
+	tokens = seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 5,
+		Metadata: map[string]any{"ratio": "16:9", "draft": true},
+	}, seedance25Estimate(), "1080p", false)
+	require.Equal(t, int64(48038), tokens)
+
+	// 参考视频无法探测时，整段参考视频时长按 2.5 的上限 30s 兜底。
+	tokens = seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 4,
+		Metadata: map[string]any{"ratio": "16:9", "reference_videos": []any{"https://invalid.example/no.mp4"}},
+	}, seedance25Estimate(), "480p", true)
+	require.Equal(t, int64(math.Ceil(34.0*854*480*24/1024)), tokens)
+}
+
+func TestApplyVideoPricingArkSeedancePreconsumeQuota(t *testing.T) {
+	c, info := videoPricingCtx(t, "doubao-seedance-2-0-260128",
+		relaycommon.TaskSubmitReq{Size: "1280x720", Duration: 5, Metadata: map[string]any{"ratio": "16:9"}})
+	info.ChannelMeta = &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeVolcEngine}
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+
+	require.True(t, applyVideoPricing(c, info))
+	require.Equal(t, int64(108000), info.VideoBilling.PreconsumeTokensEst)
+	expected := int(math.Round(108000.0 / 1e6 * 7.5616 * common.QuotaPerYuan))
+	require.Equal(t, expected, info.PriceData.Quota)
+}
+
+func TestApplyVideoPricingEstimateAbsentKeepsLegacyAnchor(t *testing.T) {
+	for _, estimateJSON := range []string{"", `,"estimate":{"enabled":false}`} {
+		cfg := `{"m":{"mode":"token","token":{"720p":{"without_video":1}}` + estimateJSON + `}}`
+		require.NoError(t, ratio_setting.UpdateVideoPricingByJSONString(cfg))
+		gin.SetMode(gin.TestMode)
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Set("task_request", relaycommon.TaskSubmitReq{Size: "1280x720", Duration: 5})
+		info := &relaycommon.RelayInfo{OriginModelName: "m", TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+		info.PriceData = types.PriceData{GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}, Quota: 123456}
+		require.True(t, applyVideoPricing(c, info))
+		require.Equal(t, 123456, info.PriceData.Quota)
+		require.Zero(t, info.VideoBilling.PreconsumeTokensEst)
+	}
+	t.Cleanup(func() { _ = ratio_setting.UpdateVideoPricingByJSONString("") })
+}
+
+func TestApplyVideoPricingSeedanceEstimateMatrixMissSkipsVideoInputRatio(t *testing.T) {
+	cfg := `{"seedance20-miss":{"mode":"token","token":{"720p":{"with_video":4.6027}},"estimate":{"enabled":true,"max_output_seconds":15,"max_reference_video_seconds":15,"pixel_profile":"seedance_2_0"}}}`
+	require.NoError(t, ratio_setting.UpdateVideoPricingByJSONString(cfg))
+	t.Cleanup(func() { _ = ratio_setting.UpdateVideoPricingByJSONString("") })
+
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Set("task_request", relaycommon.TaskSubmitReq{
+		Size:     "1920x1080", // 矩阵只配 720p，提交时必定 miss，结算再由上游回执补查。
+		Duration: 4,
+		Metadata: map[string]any{
+			"ratio":            "16:9",
+			"reference_videos": []any{"https://invalid.example/no.mp4"},
+		},
+	})
+	info := &relaycommon.RelayInfo{OriginModelName: "seedance20-miss", TaskRelayInfo: &relaycommon.TaskRelayInfo{}}
+	info.PriceData = types.PriceData{GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+
+	require.True(t, applyVideoPricing(c, info), "显式估算后必须跳过适配器 EstimateBilling/OtherRatios")
+	require.NotNil(t, info.VideoBilling)
+	require.Zero(t, info.VideoBilling.UnitPrice, "单价仍留给结算侧按上游分辨率补查")
+	expectedTokens := int64(math.Ceil((4.0 + 15.0) * 1920 * 1080 * 24 / 1024))
+	require.Equal(t, expectedTokens, info.VideoBilling.PreconsumeTokensEst)
+	expectedQuota := int(math.Round(float64(expectedTokens) / 1e6 * 4.6027 * common.QuotaPerYuan))
+	require.Equal(t, expectedQuota, info.PriceData.Quota, "预扣就是估算本身，不能再乘 video_input≈0.607")
+	require.False(t, info.PriceData.UsePrice)
 }

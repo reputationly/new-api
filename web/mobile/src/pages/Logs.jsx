@@ -12,6 +12,8 @@ import {
   getEntitlementLogInfo,
   entitlementTagText,
 } from '@classic/helpers/entitlementLog';
+import { buildArkLogDetails } from '@classic/helpers/arkBilling';
+import { parseTiersFromExpr } from '@classic/helpers/billingExprTerms';
 
 import { showError } from '../shims/classic-utils';
 import { renderQuota } from '../utils/quota';
@@ -105,6 +107,8 @@ const Logs = () => {
             const other = otherOf(log);
             const timeRule = other?.time_rule || '';
             const ent = log.type === 2 ? getEntitlementLogInfo(other) : null;
+            const arkLines =
+              log.type === 2 ? buildArkLogDetails(other, parseTiersFromExpr) : [];
             return (
               <List.Item
                 key={`${log.id || idx}`}
@@ -140,6 +144,14 @@ const Logs = () => {
                       ' · 历史汇率估算'}
                   </span>
                 )}
+                {arkLines.map((line) => (
+                  <div
+                    key={line}
+                    style={{ fontSize: 12, color: 'var(--adm-color-weak)' }}
+                  >
+                    {line}
+                  </div>
+                ))}
                 {log.content && (
                   <div
                     style={{

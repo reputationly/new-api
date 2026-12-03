@@ -466,7 +466,7 @@ func ChatCompletionsResponseToResponsesResponse(resp *dto.OpenAITextResponse, id
 	out := &dto.OpenAIResponsesResponse{
 		ID:        "resp_" + id,
 		Object:    "response",
-		CreatedAt: created,
+		CreatedAt: dto.UnixTimestamp(created),
 		Status:    json.RawMessage(`"completed"`),
 		Model:     resp.Model,
 		Output:    output,

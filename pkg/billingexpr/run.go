@@ -63,6 +63,8 @@ func runProgram(prog *vm.Program, params TokenParams, request RequestInput) (flo
 		"img_o": params.ImgO,
 		"ai":    params.AI,
 		"ao":    params.AO,
+		"st":    params.ST,
+		"cs":    params.CS,
 		"fx":    params.FX,
 		"tier": func(name string, value float64) float64 {
 			trace.MatchedTier = name

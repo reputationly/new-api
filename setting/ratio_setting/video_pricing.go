@@ -24,6 +24,7 @@ const (
 	VideoPriceModeToken     = "token"
 	VideoPriceModePerCall   = "per_call"
 	VideoPriceModePerSecond = "per_second"
+	VideoPriceModePerImage  = "per_image"
 
 	VideoPriceKeyWithVideo    = "with_video"
 	VideoPriceKeyWithoutVideo = "without_video"
@@ -52,11 +53,35 @@ const (
 //
 // 适用:时长连续的模型。minimax-h3 是 4~15 秒、LTX-2.5 的 1080p 到 17.7 秒,
 // 穷举成 PerCall 要 92 格,按秒只要 6 格。
+type PerImageTier struct {
+	MaxPixels int     `json:"max_pixels"`
+	Price     float64 `json:"price"`
+}
+
+type PerImagePricing struct {
+	Tiers      []PerImageTier `json:"tiers"`
+	InputImage float64        `json:"input_image"`
+}
+
+type TokenEstimate struct {
+	Enabled                  bool   `json:"enabled"`
+	MaxOutputSeconds         int    `json:"max_output_seconds"`
+	MaxReferenceVideoSeconds int    `json:"max_reference_video_seconds"`
+	PixelProfile             string `json:"pixel_profile"`
+}
+
+const (
+	TokenEstimatePixelSeedance25 = "seedance_2_5"
+	TokenEstimatePixelSeedance20 = "seedance_2_0"
+)
+
 type VideoPriceEntry struct {
 	Mode      string                        `json:"mode"`
 	Token     map[string]map[string]float64 `json:"token,omitempty"`
 	PerCall   map[string]map[string]float64 `json:"per_call,omitempty"`
 	PerSecond map[string]float64            `json:"per_second,omitempty"`
+	PerImage  *PerImagePricing              `json:"per_image,omitempty"`
+	Estimate  *TokenEstimate                `json:"estimate,omitempty"`
 }
 
 func (e VideoPriceEntry) ScalePrices(factor float64) VideoPriceEntry {
@@ -83,7 +108,15 @@ func (e VideoPriceEntry) ScalePrices(factor float64) VideoPriceEntry {
 		}
 		return out
 	}
-	return VideoPriceEntry{Mode: e.Mode, Token: scaleMatrix(e.Token), PerCall: scaleMatrix(e.PerCall), PerSecond: scaleRow(e.PerSecond)}
+	out := VideoPriceEntry{Mode: e.Mode, Token: scaleMatrix(e.Token), PerCall: scaleMatrix(e.PerCall), PerSecond: scaleRow(e.PerSecond), Estimate: e.Estimate}
+	if e.PerImage != nil {
+		pi := &PerImagePricing{InputImage: e.PerImage.InputImage * factor, Tiers: make([]PerImageTier, len(e.PerImage.Tiers))}
+		for i, tier := range e.PerImage.Tiers {
+			pi.Tiers[i] = PerImageTier{MaxPixels: tier.MaxPixels, Price: tier.Price * factor}
+		}
+		out.PerImage = pi
+	}
+	return out
 }
 
 var videoPricingMap = types.NewRWMap[string, VideoPriceEntry]()
@@ -145,6 +178,21 @@ func (e VideoPriceEntry) LookupPerCall(resolution string, seconds int) (float64,
 		return 0, false
 	}
 	return lookupCell(e.PerCall, resolution, strconv.Itoa(seconds))
+}
+
+// PricePerImageForPixels returns the per-image tier price for a pixel count.
+// Counts above the largest configured tier deliberately use that highest tier;
+// the caller logs the anomaly rather than under-billing an oversized image.
+func (p *PerImagePricing) PriceForPixels(pixels int) (PerImageTier, bool) {
+	if p == nil || len(p.Tiers) == 0 {
+		return PerImageTier{}, false
+	}
+	for _, tier := range p.Tiers {
+		if pixels <= tier.MaxPixels {
+			return tier, true
+		}
+	}
+	return p.Tiers[len(p.Tiers)-1], true
 }
 
 // LookupPerSecond 查 $/秒。仅 per_second 模式有效。
@@ -251,6 +299,22 @@ func leadingDigits(s string) string {
 }
 
 func (e VideoPriceEntry) validate(model string) error {
+	if e.Estimate != nil {
+		if e.Mode != VideoPriceModeToken {
+			return fmt.Errorf("模型 %s: 预扣估算仅支持 token 模式", model)
+		}
+		if e.Estimate.Enabled {
+			if e.Estimate.MaxOutputSeconds < 1 || e.Estimate.MaxOutputSeconds > 600 {
+				return fmt.Errorf("模型 %s: 预扣估算 max_output_seconds 必须在 1~600", model)
+			}
+			if e.Estimate.MaxReferenceVideoSeconds < 0 || e.Estimate.MaxReferenceVideoSeconds > 600 {
+				return fmt.Errorf("模型 %s: 预扣估算 max_reference_video_seconds 必须在 0~600", model)
+			}
+			if e.Estimate.PixelProfile != TokenEstimatePixelSeedance25 && e.Estimate.PixelProfile != TokenEstimatePixelSeedance20 {
+				return fmt.Errorf("模型 %s: 预扣估算 pixel_profile 只能是 %s / %s", model, TokenEstimatePixelSeedance25, TokenEstimatePixelSeedance20)
+			}
+		}
+	}
 	switch e.Mode {
 	case VideoPriceModeToken:
 		return validateTable(model, e.Token, func(col string) error {
@@ -271,6 +335,24 @@ func (e VideoPriceEntry) validate(model string) error {
 			}
 			return nil
 		})
+	case VideoPriceModePerImage:
+		if e.PerImage == nil || len(e.PerImage.Tiers) == 0 {
+			return fmt.Errorf("模型 %s: per_image 模式必须配置非空 tiers", model)
+		}
+		last := 0
+		for _, tier := range e.PerImage.Tiers {
+			if tier.MaxPixels <= 0 || tier.MaxPixels <= last {
+				return fmt.Errorf("模型 %s: per_image tiers 的 max_pixels 必须严格递增且大于 0", model)
+			}
+			if math.IsNaN(tier.Price) || math.IsInf(tier.Price, 0) || tier.Price <= 0 {
+				return fmt.Errorf("模型 %s: per_image tier 价格非法(%v)", model, tier.Price)
+			}
+			last = tier.MaxPixels
+		}
+		if math.IsNaN(e.PerImage.InputImage) || math.IsInf(e.PerImage.InputImage, 0) || e.PerImage.InputImage < 0 {
+			return fmt.Errorf("模型 %s: per_image input_image 价格非法(%v)", model, e.PerImage.InputImage)
+		}
+		return nil
 	case VideoPriceModePerSecond:
 		// 一维表,复用 validateTable 要先包一层——包出来的假列名不参与校验,
 		// 单价的合法性判据(非负、非 NaN/Inf)与二维表逐字一致。
@@ -284,8 +366,8 @@ func (e VideoPriceEntry) validate(model string) error {
 		}
 		return nil
 	default:
-		return fmt.Errorf("模型 %s: 计费模式只能是 %s / %s / %s,收到 %q",
-			model, VideoPriceModeToken, VideoPriceModePerCall, VideoPriceModePerSecond, e.Mode)
+		return fmt.Errorf("模型 %s: 计费模式只能是 %s / %s / %s / %s,收到 %q",
+			model, VideoPriceModeToken, VideoPriceModePerCall, VideoPriceModePerSecond, VideoPriceModePerImage, e.Mode)
 	}
 }
 

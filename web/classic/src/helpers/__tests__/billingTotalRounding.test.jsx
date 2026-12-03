@@ -374,6 +374,36 @@ describe('F2.1-4 buildVideoMatrixDetailRows 的计费过程行', () => {
     expectTotalMatchesChargeColumn(text, 1 * 0.5);
   });
 
+  it('按 token：把视频联网搜索附加费并入计费过程合计', () => {
+    const text = processRowText(
+      buildVideoMatrixDetailRows({
+        video_price_mode: 'token',
+        video_unit_price: 77,
+        completion_tokens: 1000,
+        group_ratio: 1,
+        ark_video_web_search_count: 2,
+        ark_video_web_search_price: 20,
+      }),
+    );
+    expect(text).toBe(
+      '1,000 × ¥77 / 1M Tokens × 1 = ¥0.077 + 视频联网搜索 2 次 × ¥0.02 = ¥0.117',
+    );
+  });
+
+  it('按 token：视频联网搜索附加费同样乘分组倍率', () => {
+    const text = processRowText(
+      buildVideoMatrixDetailRows({
+        video_price_mode: 'token',
+        video_unit_price: 77,
+        completion_tokens: 1000,
+        group_ratio: 0.5,
+        ark_video_web_search_count: 2,
+        ark_video_web_search_price: 20,
+      }),
+    );
+    expect(text).toContain('视频联网搜索 2 次 × ¥0.02 × 0.5 = ¥0.0585');
+  });
+
   // 边界样例：5 tokens × ¥0.0001/1M = 0.5 quota → 向上 1 quota = ¥0.000000001
   it('按 token：.5 边界向上（合计 ¥0.000000001，不是 ¥0）', () => {
     const opts = {
@@ -449,6 +479,22 @@ describe('F2.1-5 renderVideoMatrixPriceSimple 的算式金额', () => {
     const text = formulaText(renderVideoMatrixPriceSimple(opts));
     expect(text.endsWith(`= ¥${compactAmount((12345 / 1e6) * 46 * 0.5)}`)).toBe(
       true,
+    );
+  });
+
+  it('摘要算式同样并入视频联网搜索附加费', () => {
+    const text = formulaText(
+      renderVideoMatrixPriceSimple({
+        video_price_mode: 'token',
+        video_unit_price: 77,
+        completion_tokens: 1000,
+        group_ratio: 1,
+        ark_video_web_search_count: 2,
+        ark_video_web_search_price: 20,
+      }),
+    );
+    expect(text).toBe(
+      '1,000 × ¥77 / 1M tokens × 1 = ¥0.077 + 视频联网搜索 2 次 × ¥0.02 = ¥0.117',
     );
   });
 

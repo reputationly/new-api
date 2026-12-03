@@ -106,3 +106,72 @@ export const flattenVideoMatrix = (videoPricing, groupRatio) => {
   );
   return rows;
 };
+
+/**
+ * 把按张图片阶梯价摊平成展示行。
+ *
+ * 返回结构刻意与视频矩阵不同：per_image 不是「分辨率 × 场景」二维矩阵，
+ * 而是一维像素上限阶梯，另有一个参考图单价。强行塞进 flattenVideoMatrix 会
+ * 造出没有语义的假分辨率/假列。
+ */
+export const flattenPerImagePricing = (videoPricing, groupRatio) => {
+  if (videoPricing?.mode !== 'per_image') return null;
+  const raw = Number(groupRatio);
+  const gr = Number.isFinite(raw) && raw >= 0 ? raw : 1;
+  const discounted = gr < 1;
+  const tiers = (videoPricing.per_image?.tiers || [])
+    .map((tier) => {
+      const base = Number(tier.price);
+      const maxPixels = Number(tier.max_pixels);
+      if (!Number.isFinite(base) || base <= 0 || !(maxPixels > 0)) return null;
+      return {
+        maxPixels,
+        megaPixels: maxPixels / 1000000,
+        priceCNY: base * gr,
+        originalPriceCNY: discounted ? base : null,
+      };
+    })
+    .filter(Boolean)
+    .sort((a, b) => a.maxPixels - b.maxPixels);
+  if (!tiers.length) return null;
+  const inputBase = Number(videoPricing.per_image?.input_image);
+  return {
+    tiers,
+    inputImage: Number.isFinite(inputBase)
+      ? {
+          priceCNY: inputBase * gr,
+          originalPriceCNY: discounted ? inputBase : null,
+        }
+      : null,
+  };
+};
+
+/** 卡片摘要需要的纯数据区间；格式化留给各端，避免这里引 UI/文案依赖。 */
+export const perImagePriceRange = (videoPricing, groupRatio) => {
+  const flat = flattenPerImagePricing(videoPricing, groupRatio);
+  if (!flat) return null;
+  const prices = flat.tiers.map((tier) => tier.priceCNY);
+  const originals = flat.tiers
+    .map((tier) => tier.originalPriceCNY)
+    .filter((value) => value !== null && value !== undefined);
+  return {
+    lo: Math.min(...prices),
+    hi: Math.max(...prices),
+    originalLo: originals.length === flat.tiers.length ? Math.min(...originals) : null,
+    originalHi: originals.length === flat.tiers.length ? Math.max(...originals) : null,
+    tierCount: flat.tiers.length,
+    inputImagePrice: flat.inputImage?.priceCNY,
+  };
+};
+
+/** 像素区间的可读范围：第一档含 0，其余从上一档上限之后开始。 */
+export const perImagePixelRangeLabel = (tiers, index) => {
+  const tier = tiers[index];
+  if (!tier) return '';
+  const wanPixels = (value) =>
+    Number((Number(value.megaPixels) * 100).toFixed(4));
+  const upper = wanPixels(tier);
+  if (index === 0) return `≤${upper}万像素`;
+  const lower = wanPixels(tiers[index - 1]);
+  return `>${lower}万 ~ ≤${upper}万像素`;
+};

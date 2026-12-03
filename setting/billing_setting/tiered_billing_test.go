@@ -117,3 +117,8 @@ func TestParseGlobalModelSourceRate_NullIsEmpty(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, 6.8, rate)
 }
+
+func TestValidateBillingExprJSONAcceptsArkRuntimeVars(t *testing.T) {
+	expr := `{"ark-model":"v2:st == \"flex\" ? tier(\"flex\", p * 3 + cs * 0.000001) : tier(\"default\", p * 6 + cs * 0.000001)"}`
+	require.NoError(t, ValidateBillingExprJSON(expr))
+}

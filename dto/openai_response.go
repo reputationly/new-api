@@ -3,6 +3,7 @@ package dto
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/types"
@@ -23,12 +24,13 @@ func (s *SimpleResponse) GetOpenAIError() *types.OpenAIError {
 }
 
 type TextResponse struct {
-	Id      string                     `json:"id"`
-	Object  string                     `json:"object"`
-	Created int64                      `json:"created"`
-	Model   string                     `json:"model"`
-	Choices []OpenAITextResponseChoice `json:"choices"`
-	Usage   `json:"usage"`
+	Id          string                     `json:"id"`
+	Object      string                     `json:"object"`
+	Created     int64                      `json:"created"`
+	Model       string                     `json:"model"`
+	ServiceTier string                     `json:"service_tier,omitempty"`
+	Choices     []OpenAITextResponseChoice `json:"choices"`
+	Usage       `json:"usage"`
 }
 
 type OpenAITextResponseChoice struct {
@@ -38,13 +40,14 @@ type OpenAITextResponseChoice struct {
 }
 
 type OpenAITextResponse struct {
-	Id      string                     `json:"id"`
-	Model   string                     `json:"model"`
-	Object  string                     `json:"object"`
-	Created any                        `json:"created"`
-	Choices []OpenAITextResponseChoice `json:"choices"`
-	Error   any                        `json:"error,omitempty"`
-	Usage   `json:"usage"`
+	Id          string                     `json:"id"`
+	Model       string                     `json:"model"`
+	ServiceTier string                     `json:"service_tier,omitempty"`
+	Object      string                     `json:"object"`
+	Created     any                        `json:"created"`
+	Choices     []OpenAITextResponseChoice `json:"choices"`
+	Error       any                        `json:"error,omitempty"`
+	Usage       `json:"usage"`
 }
 
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构
@@ -144,6 +147,7 @@ type ChatCompletionsStreamResponse struct {
 	Object            string                                `json:"object"`
 	Created           int64                                 `json:"created"`
 	Model             string                                `json:"model"`
+	ServiceTier       string                                `json:"service_tier,omitempty"`
 	SystemFingerprint *string                               `json:"system_fingerprint"`
 	Choices           []ChatCompletionsStreamResponseChoice `json:"choices"`
 	Usage             *Usage                                `json:"usage"`
@@ -191,6 +195,7 @@ func (c *ChatCompletionsStreamResponse) Copy() *ChatCompletionsStreamResponse {
 		Object:            c.Object,
 		Created:           c.Created,
 		Model:             c.Model,
+		ServiceTier:       c.ServiceTier,
 		SystemFingerprint: c.SystemFingerprint,
 		Choices:           choices,
 		Usage:             c.Usage,
@@ -221,12 +226,14 @@ type CompletionsStreamResponse struct {
 }
 
 type Usage struct {
-	PromptTokens         int    `json:"prompt_tokens"`
-	CompletionTokens     int    `json:"completion_tokens"`
-	TotalTokens          int    `json:"total_tokens"`
-	PromptCacheHitTokens int    `json:"prompt_cache_hit_tokens,omitempty"`
-	UsageSemantic        string `json:"usage_semantic,omitempty"`
-	UsageSource          string `json:"usage_source,omitempty"`
+	PromptTokens         int                       `json:"prompt_tokens"`
+	CompletionTokens     int                       `json:"completion_tokens"`
+	TotalTokens          int                       `json:"total_tokens"`
+	PromptCacheHitTokens int                       `json:"prompt_cache_hit_tokens,omitempty"`
+	UsageSemantic        string                    `json:"usage_semantic,omitempty"`
+	UsageSource          string                    `json:"usage_source,omitempty"`
+	ToolUsage            map[string]int            `json:"tool_usage,omitempty"`
+	ToolUsageDetails     map[string]map[string]int `json:"tool_usage_details,omitempty"`
 
 	PromptTokensDetails    InputTokenDetails  `json:"prompt_tokens_details"`
 	CompletionTokenDetails OutputTokenDetails `json:"completion_tokens_details"`
@@ -353,29 +360,57 @@ type OutputTokenDetails struct {
 	ReasoningTokens int `json:"reasoning_tokens"`
 }
 
+// UnixTimestamp accepts integer or floating-point Unix timestamps from upstreams,
+// but marshals integral values as plain integers (never exponent notation).
+type UnixTimestamp float64
+
+func (t *UnixTimestamp) UnmarshalJSON(data []byte) error {
+	var f float64
+	if err := common.Unmarshal(data, &f); err != nil {
+		return err
+	}
+	*t = UnixTimestamp(f)
+	return nil
+}
+
+func (t UnixTimestamp) MarshalJSON() ([]byte, error) {
+	f := float64(t)
+	if math.Trunc(f) == f {
+		return common.Marshal(int64(f))
+	}
+	return common.Marshal(f)
+}
+
+type ResponseCachingInfo struct {
+	Type string `json:"type,omitempty"`
+}
+
 type OpenAIResponsesResponse struct {
-	ID                 string             `json:"id"`
-	Object             string             `json:"object"`
-	CreatedAt          int                `json:"created_at"`
-	Status             json.RawMessage    `json:"status"`
-	Error              any                `json:"error,omitempty"`
-	IncompleteDetails  *IncompleteDetails `json:"incomplete_details,omitempty"`
-	Instructions       json.RawMessage    `json:"instructions"`
-	MaxOutputTokens    int                `json:"max_output_tokens"`
-	Model              string             `json:"model"`
-	Output             []ResponsesOutput  `json:"output"`
-	ParallelToolCalls  bool               `json:"parallel_tool_calls"`
-	PreviousResponseID json.RawMessage    `json:"previous_response_id"`
-	Reasoning          *Reasoning         `json:"reasoning"`
-	Store              bool               `json:"store"`
-	Temperature        float64            `json:"temperature"`
-	ToolChoice         json.RawMessage    `json:"tool_choice"`
-	Tools              []map[string]any   `json:"tools"`
-	TopP               float64            `json:"top_p"`
-	Truncation         json.RawMessage    `json:"truncation"`
-	Usage              *Usage             `json:"usage"`
-	User               json.RawMessage    `json:"user"`
-	Metadata           json.RawMessage    `json:"metadata"`
+	ID                 string               `json:"id"`
+	Object             string               `json:"object"`
+	CreatedAt          UnixTimestamp        `json:"created_at"`
+	ServiceTier        string               `json:"service_tier,omitempty"`
+	Caching            *ResponseCachingInfo `json:"caching,omitempty"`
+	ExpireAt           UnixTimestamp        `json:"expire_at,omitempty"`
+	Status             json.RawMessage      `json:"status"`
+	Error              any                  `json:"error,omitempty"`
+	IncompleteDetails  *IncompleteDetails   `json:"incomplete_details,omitempty"`
+	Instructions       json.RawMessage      `json:"instructions"`
+	MaxOutputTokens    int                  `json:"max_output_tokens"`
+	Model              string               `json:"model"`
+	Output             []ResponsesOutput    `json:"output"`
+	ParallelToolCalls  bool                 `json:"parallel_tool_calls"`
+	PreviousResponseID json.RawMessage      `json:"previous_response_id"`
+	Reasoning          *Reasoning           `json:"reasoning"`
+	Store              bool                 `json:"store"`
+	Temperature        float64              `json:"temperature"`
+	ToolChoice         json.RawMessage      `json:"tool_choice"`
+	Tools              []map[string]any     `json:"tools"`
+	TopP               float64              `json:"top_p"`
+	Truncation         json.RawMessage      `json:"truncation"`
+	Usage              *Usage               `json:"usage"`
+	User               json.RawMessage      `json:"user"`
+	Metadata           json.RawMessage      `json:"metadata"`
 }
 
 // GetOpenAIError 从动态错误类型中提取OpenAIError结构

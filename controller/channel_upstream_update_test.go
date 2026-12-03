@@ -1,10 +1,16 @@
 package controller
 
 import (
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
 
@@ -182,4 +188,94 @@ func TestShouldSendUpstreamModelUpdateNotification(t *testing.T) {
 	require.True(t, shouldSendUpstreamModelUpdateNotification(baseTime+10000, 0, 4))
 	require.True(t, shouldSendUpstreamModelUpdateNotification(baseTime+90000, 7, 0))
 	require.True(t, shouldSendUpstreamModelUpdateNotification(baseTime+90001, 0, 0))
+}
+
+func TestVolcengineFetchModelsUsesArkV3ModelsURL(t *testing.T) {
+	var paths []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"data":[{"id":"doubao-test"}]}`))
+	}))
+	defer server.Close()
+
+	baseURL := server.URL
+	key := "test-key"
+	ch := &model.Channel{Type: constant.ChannelTypeVolcEngine, BaseURL: &baseURL, Key: key}
+	models, err := fetchChannelUpstreamModelIDs(ch)
+	require.NoError(t, err)
+	require.Equal(t, []string{"doubao-test"}, models)
+
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	body := strings.NewReader(`{"base_url":"` + server.URL + `","type":45,"key":"test-key"}`)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", body)
+	c.Request.Header.Set("Content-Type", "application/json")
+	FetchModels(c)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	require.Len(t, paths, 2)
+	require.Equal(t, "/api/v3/models", paths[0])
+	require.Equal(t, "/api/v3/models", paths[1])
+}
+
+func TestBuildFetchModelsHeadersBaiduV2HeaderOverrideAppliesAfterAppID(t *testing.T) {
+	headerOverride := `{"appid":"override-appid","Authorization":"Bearer {api_key}"}`
+	ch := &model.Channel{Type: constant.ChannelTypeBaiduV2, HeaderOverride: &headerOverride}
+
+	headers, err := buildFetchModelsHeaders(ch, "token-only|appid-123")
+	require.NoError(t, err)
+	require.Equal(t, "Bearer token-only", headers.Get("Authorization"))
+	require.Equal(t, "override-appid", headers.Get("appid"))
+}
+
+func TestBaiduV2FetchModelsUsesV2ModelsURLAndHeaders(t *testing.T) {
+	type observedRequest struct {
+		path          string
+		authorization string
+		appid         string
+	}
+	var observed []observedRequest
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		observed = append(observed, observedRequest{
+			path:          r.URL.Path,
+			authorization: r.Header.Get("Authorization"),
+			appid:         r.Header.Get("appid"),
+		})
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"object":"list","data":[{"id":"ernie-4.5-turbo-128k","object":"model"},{"id":"deepseek-v3.2","object":"model"}]}`))
+	}))
+	defer server.Close()
+
+	baseURL := server.URL
+	ch := &model.Channel{Type: constant.ChannelTypeBaiduV2, BaseURL: &baseURL, Key: "token-only"}
+	models, err := fetchChannelUpstreamModelIDs(ch)
+	require.NoError(t, err)
+	require.Equal(t, []string{"ernie-4.5-turbo-128k", "deepseek-v3.2"}, models)
+
+	gin.SetMode(gin.TestMode)
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	body := strings.NewReader(`{"base_url":"` + server.URL + `","type":46,"key":"token-only|appid-123"}`)
+	c.Request = httptest.NewRequest(http.MethodPost, "/api/channel/fetch_models", body)
+	c.Request.Header.Set("Content-Type", "application/json")
+	FetchModels(c)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	var response struct {
+		Success bool     `json:"success"`
+		Data    []string `json:"data"`
+	}
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+	require.True(t, response.Success)
+	require.Equal(t, []string{"ernie-4.5-turbo-128k", "deepseek-v3.2"}, response.Data)
+
+	require.Len(t, observed, 2)
+	for _, req := range observed {
+		require.Equal(t, "/v2/models", req.path)
+		require.Equal(t, "Bearer token-only", req.authorization)
+	}
+	require.Empty(t, observed[0].appid)
+	require.Equal(t, "appid-123", observed[1].appid)
 }

@@ -50,6 +50,7 @@ import {
   BILLING_EXTRA_VARS,
   BILLING_CACHE_VAR_MAP,
   BILLING_CONDITION_VARS,
+  BILLING_SERVICE_TIER_OPTIONS,
 } from '../../../../constants';
 import {
   createEmptyCondition,
@@ -86,10 +87,12 @@ function priceToUnitCost(price) {
 }
 
 const OPS = ['<', '<=', '>', '>='];
+const ST_OPS = ['=='];
 const VAR_OPTIONS = [
   { value: 'len', label: 'len (长度)' },
   { value: 'p', label: 'p (输入)' },
   { value: 'c', label: 'c (输出)' },
+  { value: 'st', label: 'st (服务档位)' },
 ];
 
 const CACHE_MODE_TIMED = 'timed';
@@ -112,7 +115,11 @@ function buildConditionStr(conditions) {
   if (!conditions || conditions.length === 0) return '';
   return conditions
     .filter((c) => c.var && c.op && c.value != null && c.value !== '')
-    .map((c) => `${c.var} ${c.op} ${c.value}`)
+    .map((c) =>
+      c.var === 'st'
+        ? `${c.var} ${c.op} ${JSON.stringify(String(c.value))}`
+        : `${c.var} ${c.op} ${c.value}`,
+    )
     .join(' && ');
 }
 
@@ -175,7 +182,7 @@ function buildTierBodyExpr(tier) {
   return parts.join(' + ');
 }
 
-function generateExprFromVisualConfig(config) {
+export function generateExprFromVisualConfig(config) {
   if (!config || !config.tiers || config.tiers.length === 0)
     return 'p * 0 + c * 0';
   const tiers = config.tiers;
@@ -211,7 +218,7 @@ function generateExprFromVisualConfig(config) {
 // Reverse-parse an Expr string back into visual config
 // ---------------------------------------------------------------------------
 
-function tryParseVisualConfig(exprStr) {
+export function tryParseVisualConfig(exprStr) {
   if (!exprStr) return null;
   try {
     const versionMatch = exprStr.match(/^v\d+:([\s\S]*)$/);
@@ -242,7 +249,9 @@ function tryParseVisualConfig(exprStr) {
     }
 
     // Multi-tier: cond1 ? tier(body) : cond2 ? tier(body) : tier(body)
-    const condGroup = `((?:(?:p|c|len)\\s*(?:<|<=|>|>=)\\s*[\\d.eE+]+)(?:\\s*&&\\s*(?:p|c|len)\\s*(?:<|<=|>|>=)\\s*[\\d.eE+]+)*)`;
+    const numericCond = '(?:p|c|len)\\s*(?:<|<=|>|>=)\\s*[\\d.eE+]+';
+    const stCond = 'st\\s*==\\s*"[^"]*"';
+    const condGroup = `((?:(?:${numericCond}|${stCond}))(?:\\s*&&\\s*(?:${numericCond}|${stCond}))*)`;
     const tierRe = new RegExp(
       `(?:${condGroup}\\s*\\?\\s*)?tier\\("([^"]*)",\\s*${bodyPat}\\)`,
       'g',
@@ -258,6 +267,11 @@ function tryParseVisualConfig(exprStr) {
           const cm = cp.trim().match(/^(p|c|len)\s*(<|<=|>|>=)\s*([\d.eE+]+)$/);
           if (cm) {
             conditions.push({ var: cm[1], op: cm[2], value: Number(cm[3]) });
+            continue;
+          }
+          const sm = cp.trim().match(/^st\s*==\s*"([^"]*)"$/);
+          if (sm) {
+            conditions.push({ var: 'st', op: '==', value: sm[1] });
           }
         }
       }
@@ -304,7 +318,13 @@ function ConditionRow({ cond, onChange, onRemove, t }) {
       <Select
         size='small'
         value={cond.var || 'len'}
-        onChange={(val) => onChange({ ...cond, var: val })}
+        onChange={(val) =>
+          onChange(
+            val === 'st'
+              ? { ...cond, var: val, op: '==', value: 'default' }
+              : { ...cond, var: val, op: '<', value: 200000 },
+          )
+        }
       >
         {VAR_OPTIONS.map((v) => (
           <Select.Option key={v.value} value={v.value}>
@@ -318,18 +338,32 @@ function ConditionRow({ cond, onChange, onRemove, t }) {
         onChange={(val) => onChange({ ...cond, op: val })}
         style={{ width: 70 }}
       >
-        {OPS.map((op) => (
+        {(cond.var === 'st' ? ST_OPS : OPS).map((op) => (
           <Select.Option key={op} value={op}>
             {op}
           </Select.Option>
         ))}
       </Select>
-      <InputNumber
-        size='small'
-        min={0}
-        value={cond.value ?? ''}
-        onChange={(val) => onChange({ ...cond, value: val })}
-      />
+      {cond.var === 'st' ? (
+        <Select
+          size='small'
+          value={cond.value || 'default'}
+          onChange={(val) => onChange({ ...cond, value: val })}
+        >
+          {BILLING_SERVICE_TIER_OPTIONS.map((opt) => (
+            <Select.Option key={opt.value} value={opt.value}>
+              {t(opt.label)}
+            </Select.Option>
+          ))}
+        </Select>
+      ) : (
+        <InputNumber
+          size='small'
+          min={0}
+          value={cond.value ?? ''}
+          onChange={(val) => onChange({ ...cond, value: val })}
+        />
+      )}
       <Button
         icon={<IconDelete />}
         type='danger'
@@ -356,7 +390,7 @@ function ConditionRow({ cond, onChange, onRemove, t }) {
 // Price input that preserves intermediate text like "7." or "0.5"
 // ---------------------------------------------------------------------------
 
-function PriceInput({ unitCost, field, index, onUpdate, placeholder }) {
+function PriceInput({ unitCost, field, index, onUpdate, placeholder, suffix }) {
   const priceFromModel = unitCostToPrice(unitCost);
   const [text, setText] = useState(
     priceFromModel === 0 ? '' : String(priceFromModel),
@@ -385,7 +419,7 @@ function PriceInput({ unitCost, field, index, onUpdate, placeholder }) {
     <Input
       value={text}
       placeholder={placeholder || '0'}
-      suffix={PRICE_SUFFIX}
+      suffix={suffix || PRICE_SUFFIX}
       onChange={handleChange}
       style={{ width: '100%', marginTop: 2 }}
     />
@@ -400,11 +434,13 @@ const CACHE_FIELDS_TIMED = [
   { field: 'cache_read_unit_cost', labelKey: '缓存命中价格' },
   { field: 'cache_create_unit_cost', labelKey: '缓存创建价格（5分钟）' },
   { field: 'cache_create_1h_unit_cost', labelKey: '缓存创建价格（1小时）' },
+  { field: 'cache_storage_unit_cost', labelKey: '缓存存储价格', suffix: '¥/M tokens/小时' },
 ];
 
 const CACHE_FIELDS_GENERIC = [
   { field: 'cache_read_unit_cost', labelKey: '缓存命中价格' },
   { field: 'cache_create_unit_cost', labelKey: '缓存创建价格' },
+  { field: 'cache_storage_unit_cost', labelKey: '缓存存储价格', suffix: '¥/M tokens/小时' },
 ];
 
 function ExtendedPriceBlock({ tier, index, onUpdate, t }) {
@@ -483,6 +519,7 @@ function ExtendedPriceBlock({ tier, index, onUpdate, t }) {
                   field={cf.field}
                   index={index}
                   onUpdate={onUpdate}
+                  suffix={cf.suffix}
                 />
               </div>
             ))}
@@ -537,14 +574,16 @@ function VisualTierCard({
 }) {
   const conditions = tier.conditions || [];
 
-  const varLabel = { len: t('长度'), p: t('输入'), c: t('输出') };
+  const varLabel = { len: t('长度'), p: t('输入'), c: t('输出'), st: t('服务档位') };
   const condSummary = useMemo(() => {
     if (conditions.length === 0) return t('无条件（兜底档）');
     return conditions
       .filter((c) => c.var && c.op && c.value != null)
       .map(
         (c) =>
-          `${varLabel[c.var] || c.var} ${c.op} ${formatTokenHint(c.value)}`,
+          c.var === 'st'
+            ? `${varLabel.st} == ${BILLING_SERVICE_TIER_OPTIONS.find((opt) => opt.value === c.value)?.label || c.value}`
+            : `${varLabel[c.var] || c.var} ${c.op} ${formatTokenHint(c.value)}`,
       )
       .join(' && ');
   }, [conditions, t]);
@@ -870,6 +909,26 @@ const PRESET_GROUPS = [
     ],
   },
   {
+    group: '火山方舟',
+    presets: [
+      {
+        key: 'doubao-seed-evolving',
+        label: '豆包 Seed Evolving',
+        expr: 'v2:tier("default", p * 6 + c * 30 + cr * 1.2 + cs * 0.017)',
+      },
+      {
+        key: 'doubao-seed-2-1-pro',
+        label: '豆包 Seed 2.1 Pro',
+        expr: 'v2:st == "flex" ? tier("flex", p * 3 + c * 15 + cr * 1.2) : tier("default", p * 6 + c * 30 + cr * 1.2 + cs * 0.017)',
+      },
+      {
+        key: 'doubao-seed-2-1-lite',
+        label: '豆包 Seed 2.1 Lite',
+        expr: 'v2:st == "flex" ? tier("flex", p * 0.4 + c * 1.35 + cr * 0.16 + ai * 6) : st == "fast" ? tier("fast", p * 1.6 + c * 5.4 + cr * 0.32 + ai * 24 + cs * 0.017) : tier("default", p * 0.8 + c * 2.7 + cr * 0.16 + ai * 12 + cs * 0.017)',
+      },
+    ],
+  },
+  {
     group: '请求条件',
     presets: [
       {
@@ -1089,7 +1148,8 @@ function RawExprEditor({ exprString, onChange, t }) {
               {t('输出 Token')}), <code>len</code> ({t('输入长度')}),{' '}
               <code>cr</code> ({t('缓存命中')}), <code>cc</code> (
               {t('缓存创建（短 TTL）')}), <code>cc1h</code> (
-              {t('缓存创建（长 TTL）')}), <code>fx</code> (
+              {t('缓存创建（长 TTL）')}), <code>cs</code> (
+              {t('显式缓存存储')}, token·小时), <code>fx</code> (
               {t('本模型源货币汇率')})
             </div>
             <div>
@@ -1122,7 +1182,7 @@ function RawExprEditor({ exprString, onChange, t }) {
 const EXTRA_ESTIMATOR_FIELDS = BILLING_EXTRA_VARS.map((v) => ({
   var: v.key,
   stateKey: v.field.replace('Price', 'Tokens'),
-  labelKey: `${v.shortLabel} Token (${v.key})`,
+  labelKey: v.key === 'cs' ? `${v.shortLabel} token·小时 (${v.key})` : `${v.shortLabel} Token (${v.key})`,
 }));
 
 function CacheTokenEstimatorInputs({
@@ -1171,7 +1231,7 @@ function CacheTokenEstimatorInputs({
 // Cost estimator (works with any Expr string)
 // ---------------------------------------------------------------------------
 
-function evalExprLocally(exprStr, p, c, extraTokenValues, fx = 0) {
+export function evalExprLocally(exprStr, p, c, extraTokenValues, fx = 0) {
   try {
     let matchedTier = '';
     const tierFn = (name, value) => {
@@ -1187,6 +1247,7 @@ function evalExprLocally(exprStr, p, c, extraTokenValues, fx = 0) {
       c,
       len,
       fx,
+      st: 'default',
       tier: tierFn,
       max: Math.max,
       min: Math.min,
@@ -1584,6 +1645,7 @@ const LLM_PROMPT_TEMPLATE = `你是一个 AI API 计费表达式设计助手。�
 - cr — 缓存命中（读取）token 数
 - cc — 缓存创建 token 数（短 TTL：Claude 5分钟 / 网宿 30分钟）
 - cc1h — 缓存创建 token 数（长 TTL：Claude 1小时 / 网宿 12小时）
+- cs — 显式缓存存储量，单位 token·小时
 - img — 图片输入 token 数
 - ai — 音频输入 token 数
 

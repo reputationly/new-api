@@ -893,7 +893,10 @@ type OpenAIResponsesRequest struct {
 	Reasoning          *Reasoning      `json:"reasoning,omitempty"`
 	// ServiceTier specifies upstream service level and may affect billing.
 	// This field is filtered by default and can be enabled via channel setting allow_service_tier.
-	ServiceTier string `json:"service_tier,omitempty"`
+	ServiceTier string          `json:"service_tier,omitempty"`
+	Thinking    json.RawMessage `json:"thinking,omitempty"`
+	Caching     json.RawMessage `json:"caching,omitempty"`
+	ExpireAt    json.RawMessage `json:"expire_at,omitempty"`
 	// Store controls whether upstream may store request/response data.
 	// This field is allowed by default and can be disabled via channel setting disable_store.
 	Store                json.RawMessage `json:"store,omitempty"`

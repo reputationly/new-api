@@ -187,11 +187,19 @@ func smokeTestExpr(exprStr string, fx float64) error {
 	if smokeFX <= 0 {
 		smokeFX = 1
 	}
-	vectors := []billingexpr.TokenParams{
+	baseVectors := []billingexpr.TokenParams{
 		{P: 0, C: 0, Len: 0, FX: smokeFX},
 		{P: 1000, C: 1000, Len: 1000, FX: smokeFX},
 		{P: 100000, C: 100000, Len: 100000, FX: smokeFX},
 		{P: 1000000, C: 1000000, Len: 1000000, FX: smokeFX},
+	}
+	vectors := make([]billingexpr.TokenParams, 0, len(baseVectors)*3)
+	for _, serviceTier := range []string{"default", "flex", "fast"} {
+		for _, vector := range baseVectors {
+			vector.ST = serviceTier
+			vector.CS = 1000
+			vectors = append(vectors, vector)
+		}
 	}
 	requests := []billingexpr.RequestInput{
 		{},

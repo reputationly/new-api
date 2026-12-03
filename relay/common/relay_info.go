@@ -80,6 +80,7 @@ type ChannelMeta struct {
 	ChannelSetting       dto.ChannelSettings
 	ChannelOtherSettings dto.ChannelOtherSettings
 	UpstreamModelName    string
+	UpstreamRequestID    string
 	IsModelMapped        bool
 	SupportStreamOptions bool // 是否支持流式选项
 }
@@ -87,6 +88,18 @@ type ChannelMeta struct {
 type TokenCountMeta struct {
 	//promptTokens int
 	estimatePromptTokens int
+}
+
+type ImagePerImageTierCount struct {
+	MaxPixels int     `json:"max_pixels"`
+	Price     float64 `json:"price"`
+	Count     int     `json:"count"`
+}
+
+type ImagePerImageBilling struct {
+	TierCounts []ImagePerImageTierCount
+	InputCount int
+	InputPrice float64
 }
 
 type RelayInfo struct {
@@ -180,6 +193,23 @@ type RelayInfo struct {
 	ParamOverrideAudit                    []string
 
 	PriceData types.PriceData
+
+	// Ark service-tier / explicit-cache runtime state. ServiceTier is the normalized
+	// requested tier at pre-consume and is overwritten by a non-empty upstream echo.
+	ServiceTier                     string
+	ArkCachingRequestEnabled        bool
+	ArkCachingRequestExpireAt       float64
+	ArkCachingResponseEnabled       bool
+	ArkCachingResponseCreatedAt     float64
+	ArkCachingResponseExpireAt      float64
+	ArkCacheStorageTokenHours       float64
+	ImageResponseData               []dto.ImageData
+	ImageResponseDataCaptured       bool
+	ImageResponseInputImages        int
+	ImageResponseInputImagesSet     bool
+	ImageResponseGeneratedImages    int
+	ImageResponseGeneratedImagesSet bool
+	ImagePerImageBilling            *ImagePerImageBilling
 
 	// TieredBillingSnapshot is a frozen snapshot of tiered billing rules
 	// captured at pre-consume time. Non-nil only when billing mode is "tiered_expr".
@@ -737,6 +767,9 @@ type VideoBillingContext struct {
 	// DeliveredSeconds 真实交付秒数（H3 这类有帧栅格的引擎族才有值）。
 	// 0 = 与 Seconds 等价；按秒计价的模型用它算钱，per_call 仍按 Seconds 查列。
 	DeliveredSeconds float64
+	// PreconsumeTokensEst 是 Ark Seedance 提交侧按官方像素公式预估的 token 数。
+	// 只用于预扣与对账展示，结算仍按上游 completion_tokens 差额结算。
+	PreconsumeTokensEst int64
 }
 
 type TaskSubmitReq struct {
@@ -873,8 +906,9 @@ type TaskInfo struct {
 	// PromptTokens / ImageTokens 让「按量计费的异步图片任务」也能按分量倍率结算：
 	// 输入文本走 model_ratio、输入图片（i2i）走 image_ratio、输出走 completion_ratio，
 	// 与同步链路 service.calculateTextQuotaSummary 同一口径。视频任务不填这两项。
-	PromptTokens int `json:"prompt_tokens,omitempty"`
-	ImageTokens  int `json:"image_tokens,omitempty"`
+	PromptTokens   int            `json:"prompt_tokens,omitempty"`
+	ImageTokens    int            `json:"image_tokens,omitempty"`
+	VideoToolUsage map[string]int `json:"video_tool_usage,omitempty"`
 	// Resolution 上游回执里的**实际**出片档位（如 720p）。视频计费矩阵在提交时
 	// 定不出分辨率（图生视频不下发 size、ratio=adaptive 画幅跟随输入、draft 强制 480p）
 	// 时用它补查单价，见 service.RecalculateTaskQuotaByVideoMatrix。

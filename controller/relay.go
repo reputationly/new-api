@@ -24,6 +24,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/minimaxv2"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/moderation"
+	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
 
@@ -35,6 +36,9 @@ import (
 )
 
 func relayHandler(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	if gateErr := rejectArkWebSearchIfNeeded(c, info.Request); gateErr != nil {
+		return gateErr
+	}
 	var err *types.NewAPIError
 	switch info.RelayMode {
 	case relayconstant.RelayModeImagesGenerations, relayconstant.RelayModeImagesEdits:
@@ -679,6 +683,27 @@ func RelayTask(c *gin.Context) {
 			break
 		}
 		c.Request.Body = io.NopCloser(bodyStorage)
+		var taskBody struct {
+			Metadata map[string]any   `json:"metadata"`
+			Tools    []map[string]any `json:"tools"`
+		}
+		if bodyBytes, readErr := bodyStorage.Bytes(); readErr == nil {
+			_ = common.Unmarshal(bodyBytes, &taskBody)
+		}
+		_, _ = bodyStorage.Seek(0, io.SeekStart)
+		c.Request.Body = io.NopCloser(bodyStorage)
+		if len(taskBody.Tools) > 0 {
+			if taskBody.Metadata == nil {
+				taskBody.Metadata = map[string]any{}
+			}
+			if taskBody.Metadata["tools"] == nil {
+				taskBody.Metadata["tools"] = taskBody.Tools
+			}
+		}
+		if gateErr := rejectTaskArkWebSearchIfNeeded(channel.Type, channel.GetOtherSettings(), taskBody.Metadata); gateErr != nil {
+			taskErr = &dto.TaskError{Code: string(types.ErrorCodeInvalidRequest), Message: gateErr.Error(), StatusCode: gateErr.StatusCode, LocalError: true, Error: gateErr.Err}
+			break
+		}
 
 		result, taskErr = relay.RelayTaskSubmit(c, relayInfo)
 		if taskErr == nil {
@@ -774,11 +799,12 @@ func RelayTask(c *gin.Context) {
 			OtherRatios:     relayInfo.PriceData.OtherRatios,
 			OriginModelName: relayInfo.OriginModelName,
 			// 与消费日志的 count_billing 同源，见 service.IsTaskPerCallBilling
-			PriceUnit:      common.PriceUnitCNY,
-			PerCallBilling: service.IsTaskPerCallBilling(relayInfo),
-			DeferredUsage:  service.IsDeferredUsageBilling(relayInfo),
-			VideoBilling:   freezeVideoBilling(relayInfo),
-			TimeRule:       relayInfo.PriceData.GroupRatioInfo.TimeRuleLog(),
+			PriceUnit:              common.PriceUnitCNY,
+			PerCallBilling:         service.IsTaskPerCallBilling(relayInfo),
+			DeferredUsage:          service.IsDeferredUsageBilling(relayInfo),
+			VideoBilling:           freezeVideoBilling(relayInfo),
+			ArkVideoWebSearchPrice: freezeArkVideoWebSearchPrice(relayInfo),
+			TimeRule:               relayInfo.PriceData.GroupRatioInfo.TimeRuleLog(),
 		}
 		// 聚合模型:把流水线状态与增强记录随任务持久化。任务本身记的是展开后的生成段
 		// 模型(计费/日志按它走),对外那个聚合模型名只存在这里 —— 响应回显与排障都靠它。
@@ -824,6 +850,29 @@ func RelayTask(c *gin.Context) {
 	}
 }
 
+// freezeArkVideoWebSearchPrice 在 Seedance 任务提交时冻结联网搜索单价（¥/千次）。
+// 任务可能几分钟后才结算，期间运营改价不能让在途订单换价；找不到配置时保持 nil，
+// 结算侧按 0 收费并 SysError，而不是临时重读一个可能已经变过的价格。
+func freezeArkVideoWebSearchPrice(relayInfo *relaycommon.RelayInfo) *float64 {
+	if relayInfo == nil || relayInfo.TaskRelayInfo == nil || relayInfo.ChannelMeta == nil {
+		return nil
+	}
+	if relayInfo.ChannelType != constant.ChannelTypeVolcEngine && relayInfo.ChannelType != constant.ChannelTypeDoubaoVideo {
+		return nil
+	}
+	rate, hasRate := billing_setting.GetModelSourceRate()
+	price, _, found, err := operation_setting.ResolveToolPriceCNYLookup("ark_video_web_search", relayInfo.OriginModelName, rate, hasRate)
+	if err != nil {
+		common.SysError("freeze ark_video_web_search price failed: " + err.Error())
+		return nil
+	}
+	if !found {
+		return nil
+	}
+	v := price
+	return &v
+}
+
 // freezeVideoBilling 把提交时算出的视频计费维度与单价落进任务记录，
 // 供几百秒后的异步轮询结算使用（那时请求体已不在，无从重新解析）。
 // 未命中矩阵时返回 nil，轮询阶段照旧走 ModelRatio × OtherRatios。
@@ -833,13 +882,14 @@ func freezeVideoBilling(relayInfo *relaycommon.RelayInfo) *model.TaskVideoBillin
 	}
 	v := relayInfo.VideoBilling
 	return &model.TaskVideoBilling{
-		TokenPrices:      v.TokenPrices,
-		Mode:             v.Mode,
-		UnitPrice:        v.UnitPrice,
-		Resolution:       v.Resolution,
-		Seconds:          v.Seconds,
-		HasVideoInput:    v.HasVideoInput,
-		DeliveredSeconds: v.DeliveredSeconds,
+		TokenPrices:         v.TokenPrices,
+		Mode:                v.Mode,
+		UnitPrice:           v.UnitPrice,
+		Resolution:          v.Resolution,
+		Seconds:             v.Seconds,
+		HasVideoInput:       v.HasVideoInput,
+		DeliveredSeconds:    v.DeliveredSeconds,
+		PreconsumeTokensEst: v.PreconsumeTokensEst,
 	}
 }
 

@@ -171,11 +171,28 @@ func GetAllChannels(c *gin.Context) {
 	return
 }
 
+func splitBaiduV2Key(key string) (token string, appid string) {
+	parts := strings.Split(key, "|")
+	token = parts[0]
+	if len(parts) > 1 {
+		appid = parts[1]
+	}
+	return token, appid
+}
+
 func buildFetchModelsHeaders(channel *model.Channel, key string) (http.Header, error) {
 	var headers http.Header
+	effectiveKey := key
 	switch channel.Type {
 	case constant.ChannelTypeAnthropic:
 		headers = GetClaudeAuthHeader(key)
+	case constant.ChannelTypeBaiduV2:
+		token, appid := splitBaiduV2Key(key)
+		effectiveKey = token
+		headers = GetAuthHeader(token)
+		if appid != "" {
+			headers.Set("appid", appid)
+		}
 	default:
 		headers = GetAuthHeader(key)
 	}
@@ -190,7 +207,7 @@ func buildFetchModelsHeaders(channel *model.Channel, key string) (http.Header, e
 			return nil, fmt.Errorf("invalid header override for key %s", k)
 		}
 		if strings.Contains(str, "{api_key}") {
-			str = strings.ReplaceAll(str, "{api_key}", key)
+			str = strings.ReplaceAll(str, "{api_key}", effectiveKey)
 		}
 		headers.Set(k, str)
 	}
@@ -1135,6 +1152,16 @@ func FetchModels(c *gin.Context) {
 
 	client := &http.Client{}
 	url := fmt.Sprintf("%s/v1/models", baseURL)
+	if req.Type == constant.ChannelTypeVolcEngine {
+		if plan, ok := constant.ChannelSpecialBases[baseURL]; ok && plan.OpenAIBaseURL != "" {
+			url = fmt.Sprintf("%s/v1/models", plan.OpenAIBaseURL)
+		} else {
+			url = fmt.Sprintf("%s/api/v3/models", baseURL)
+		}
+	}
+	if req.Type == constant.ChannelTypeBaiduV2 {
+		url = fmt.Sprintf("%s/v2/models", baseURL)
+	}
 
 	request, err := http.NewRequest("GET", url, nil)
 	if err != nil {
@@ -1145,7 +1172,15 @@ func FetchModels(c *gin.Context) {
 		return
 	}
 
-	request.Header.Set("Authorization", "Bearer "+key)
+	authorizationKey := key
+	if req.Type == constant.ChannelTypeBaiduV2 {
+		token, appid := splitBaiduV2Key(key)
+		authorizationKey = token
+		if appid != "" {
+			request.Header.Set("appid", appid)
+		}
+	}
+	request.Header.Set("Authorization", "Bearer "+authorizationKey)
 	service.ApplyOutboundUserAgent(request.Header)
 
 	response, err := client.Do(request)
