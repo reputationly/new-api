@@ -123,31 +123,36 @@ type RelayInfo struct {
 	IsStream               bool
 	IsGeminiBatchEmbedding bool
 	IsPlayground           bool
-	UsePrice               bool
-	RelayMode              int
-	OriginModelName        string
-	RequestURLPath         string
-	RequestHeaders         map[string]string
-	ShouldIncludeUsage     bool
-	DisablePing            bool // 是否禁止向下游发送自定义 Ping
-	ClientWs               *websocket.Conn
-	TargetWs               *websocket.Conn
-	InputAudioFormat       string
-	OutputAudioFormat      string
-	RealtimeTools          []dto.RealTimeTool
-	IsFirstRequest         bool
-	AudioUsage             bool
-	ReasoningEffort        string
-	UserSetting            dto.UserSetting
-	UserEmail              string
-	UserQuota              int
-	UserPoints             int // 积分余额(quota unit)，供混扣可用性判断/信任旁路/日志使用
-	PointsConsumed         int // 本次消费中积分抵扣的 quota unit，结算后写入
-	CreditConsumed         int // 本次消费中由授信承担的 quota unit（结算时由透支结转得出）
-	RelayFormat            types.RelayFormat
-	SendResponseCount      int
-	ReceivedResponseCount  int
-	FinalPreConsumedQuota  int // 最终预消耗的配额
+	// LayeredImage 标记本次图片请求走"分层"链路：上游不是任务 API，而是引擎的
+	// chat/completions（只有它返回 N+1 张真 RGBA 分层，任务 API 按契约只存第一张）。
+	// 由 ConvertImageRequest 依据请求里的 layers 置位，GetRequestURL / DoResponse 读取。
+	// 转换先于拼 URL，所以这里能作为两者之间的传递通道。
+	LayeredImage          bool
+	UsePrice              bool
+	RelayMode             int
+	OriginModelName       string
+	RequestURLPath        string
+	RequestHeaders        map[string]string
+	ShouldIncludeUsage    bool
+	DisablePing           bool // 是否禁止向下游发送自定义 Ping
+	ClientWs              *websocket.Conn
+	TargetWs              *websocket.Conn
+	InputAudioFormat      string
+	OutputAudioFormat     string
+	RealtimeTools         []dto.RealTimeTool
+	IsFirstRequest        bool
+	AudioUsage            bool
+	ReasoningEffort       string
+	UserSetting           dto.UserSetting
+	UserEmail             string
+	UserQuota             int
+	UserPoints            int // 积分余额(quota unit)，供混扣可用性判断/信任旁路/日志使用
+	PointsConsumed        int // 本次消费中积分抵扣的 quota unit，结算后写入
+	CreditConsumed        int // 本次消费中由授信承担的 quota unit（结算时由透支结转得出）
+	RelayFormat           types.RelayFormat
+	SendResponseCount     int
+	ReceivedResponseCount int
+	FinalPreConsumedQuota int // 最终预消耗的配额
 	// ForcePreConsume 为 true 时禁用 BillingSession 的信任额度旁路，
 	// 强制预扣全额。用于异步任务（视频/音乐生成等），因为请求返回后任务仍在运行，
 	// 必须在提交前锁定全额。

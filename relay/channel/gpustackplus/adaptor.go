@@ -24,6 +24,7 @@ package gpustackplus
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -252,6 +253,12 @@ func (a *Adaptor) Init(info *relaycommon.RelayInfo) {
 }
 
 func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
+	// 分层图像走引擎的 chat/completions：只有它返回 N+1 张真 RGBA 分层
+	// （合成图 + N 层，层带透明通道）；任务 API 按 facade 契约只落第一张。
+	// 标记由 ConvertImageRequest 置位，转换先于拼 URL。
+	if info != nil && info.LayeredImage {
+		return fmt.Sprintf("%s/v1/chat/completions", strings.TrimRight(info.ChannelBaseUrl, "/")), nil
+	}
 	return fmt.Sprintf("%s/v1/videos", strings.TrimRight(info.ChannelBaseUrl, "/")), nil
 }
 
@@ -345,6 +352,18 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		if targetShape != nil {
 			body["target_shape"] = targetShape
 		}
+	}
+
+	// 分层图像（Design-Layer 一类）：引擎的 task API 只落一张，拿不到分层。
+	// 走 chat/completions —— 它是唯一返回 N+1 张真 RGBA 分层的入口。
+	// 判据是请求里的 layers（含 dto.ImageRequest.Extra 里未建模的字段）。
+	if n := layersFromImageRequest(request); n >= 2 {
+		layeredBody, lErr := buildLayeredChatBody(c, info, request, modelName, n)
+		if lErr != nil {
+			return nil, lErr
+		}
+		info.LayeredImage = true
+		return layeredBody, nil
 	}
 
 	switch info.RelayMode {
@@ -617,6 +636,12 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	// 但成品是二进制音频、不经 OBS,且用独立信号量。
 	if info.RelayMode == relayconstant.RelayModeAudioSpeech {
 		return a.doSpeechResponse(c, resp, info)
+	}
+	// 分层图像：上游是 chat/completions 的同步响应，不走提交/轮询。
+	// 必须在下面的 RelayMode 判定之前分支——分层请求虽然是 /v1/images/* 进来的，
+	// 但它的上游形态和任务链路完全不同。
+	if info.LayeredImage {
+		return a.doLayeredImageResponse(c, resp, info)
 	}
 	if info.RelayMode != relayconstant.RelayModeImagesGenerations &&
 		info.RelayMode != relayconstant.RelayModeImagesEdits {
@@ -1009,4 +1034,203 @@ func firstNonEmpty(vals ...string) string {
 		}
 	}
 	return ""
+}
+
+// ---- 分层图像（Design-Layer）专用：chat/completions 链路 ----
+
+// layersFromImageRequest 取请求里的拆层数。
+// layers 不在 dto.ImageRequest 的已定义字段里，落在 Extra（未建模字段的兜底）。
+// 同时把数字与数字字符串都收下：客户端/skill 两种写法都出现过。
+func layersFromImageRequest(request dto.ImageRequest) int {
+	raw, ok := request.Extra["layers"]
+	if !ok || len(raw) == 0 {
+		return 0
+	}
+	var n int
+	if err := common.Unmarshal(raw, &n); err == nil {
+		return n
+	}
+	var sv string
+	if err := common.Unmarshal(raw, &sv); err == nil {
+		if v, err := strconv.Atoi(strings.TrimSpace(sv)); err == nil {
+			return v
+		}
+	}
+	return 0
+}
+
+// buildLayeredChatBody 把 OpenAI 图片请求改写成引擎的 chat/completions 请求。
+//
+// 引擎侧契约（真机实测）：messages 里放 text + image_url(data-uri)，
+// modalities=["image"]，分层数量与采样参数都放在 extra_body。
+// 返回体是 choices[0].message.content 的一个数组，每项形如
+// {"type":"image_url","image_url":{"url":"data:image/png;base64,..."}}，
+// 共 N+1 项（合成图在前，随后是 N 层）。
+//
+// 底图必须是 data-uri：引擎在离线集群里不取外链，也不认本机 NFS 路径
+// （那是任务 API 的 input_refs 语义，chat 链路没有这个字段）。
+func buildLayeredChatBody(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest, modelName string, layers int) (map[string]any, error) {
+	imgs, imgFiles, err := collectEditImages(c, request)
+	if err != nil {
+		return nil, err
+	}
+	if len(imgs)+len(imgFiles) == 0 {
+		return nil, errors.New("分层图像生成必须提供参考图:JSON 的 image/images 字段或 multipart 的 image 文件")
+	}
+
+	content := []map[string]any{{"type": "text", "text": request.Prompt}}
+	for _, s := range imgs {
+		uri, uErr := toImageDataURI(s)
+		if uErr != nil {
+			return nil, uErr
+		}
+		content = append(content, map[string]any{
+			"type":      "image_url",
+			"image_url": map[string]any{"url": uri},
+		})
+	}
+	for _, fh := range imgFiles {
+		uri, uErr := multipartImageToDataURI(fh)
+		if uErr != nil {
+			return nil, uErr
+		}
+		content = append(content, map[string]any{
+			"type":      "image_url",
+			"image_url": map[string]any{"url": uri},
+		})
+	}
+
+	extra := map[string]any{"num_layers": layers}
+	if w, h, ok := common.DimsFromSize(request.Size); ok {
+		extra["width"], extra["height"] = w, h
+	}
+	// 采样参数：沿用引擎侧分层模型的推荐档（12 步 / CFG 2.0）。
+	// 允许调用方覆盖——这两个键在请求里也走 Extra。
+	for _, k := range []string{"num_inference_steps", "guidance_scale", "seed"} {
+		if raw, ok := request.Extra[k]; ok && len(raw) > 0 {
+			var v any
+			if common.Unmarshal(raw, &v) == nil {
+				extra[k] = v
+			}
+		}
+	}
+	if _, ok := extra["num_inference_steps"]; !ok {
+		extra["num_inference_steps"] = 12
+	}
+	if _, ok := extra["guidance_scale"]; !ok {
+		// 分层模型的推荐 CFG 是 2.0（Design 是 1.0），别混用。
+		extra["guidance_scale"] = 2.0
+	}
+
+	return map[string]any{
+		"model":      modelName,
+		"messages":   []map[string]any{{"role": "user", "content": content}},
+		"modalities": []string{"image"},
+		"extra_body": extra,
+	}, nil
+}
+
+// toImageDataURI 把底图的几种到达形态统一成 data-uri。
+// 已经是 data-uri 的原样返回；纯 base64 按 png 包装；外链明确报错而不是悄悄透传——
+// 引擎在离线集群里取不到外链，静默透传只会得到一个更难懂的失败。
+func toImageDataURI(raw string) (string, error) {
+	s := strings.TrimSpace(raw)
+	if s == "" {
+		return "", errors.New("参考图为空")
+	}
+	if strings.HasPrefix(s, "data:") {
+		return s, nil
+	}
+	if strings.HasPrefix(s, "http://") || strings.HasPrefix(s, "https://") {
+		return "", fmt.Errorf("分层图像只接受 data-uri 或 base64 参考图，收到外链 %s（引擎在离线集群里取不到外链）", s)
+	}
+	return "data:image/png;base64," + s, nil
+}
+
+// multipartImageToDataURI 把 multipart 上传的参考图转成 data-uri。
+func multipartImageToDataURI(fh *multipart.FileHeader) (string, error) {
+	f, err := fh.Open()
+	if err != nil {
+		return "", err
+	}
+	defer func() { _ = f.Close() }()
+	b, err := io.ReadAll(f)
+	if err != nil {
+		return "", err
+	}
+	ct := fh.Header.Get("Content-Type")
+	if ct == "" {
+		ct = "image/png"
+	}
+	return "data:" + ct + ";base64," + base64.StdEncoding.EncodeToString(b), nil
+}
+
+// doLayeredImageResponse 解析 chat/completions 的多图响应并写回 OpenAI 图片响应。
+//
+// 引擎返回 choices[0].message.content = [ {type:image_url, image_url:{url:data:...}} ... ]，
+// 共 N+1 项：第一项是合成图，其后是 N 层（层带真 alpha）。顺序不能打乱——
+// 下游是按 index 认层的，错一位整条流水线就错位。
+//
+// 多图必须原样全给出去：这条链路存在的唯一理由就是绕过"任务 API 只落一张"的契约。
+func (a *Adaptor) doLayeredImageResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, apiErr *types.NewAPIError) {
+	body, rErr := io.ReadAll(resp.Body)
+	if rErr != nil {
+		return nil, types.NewError(rErr, types.ErrorCodeReadResponseBodyFailed)
+	}
+	defer func() { _ = resp.Body.Close() }()
+
+	var chat struct {
+		Choices []struct {
+			Message struct {
+				Content []struct {
+					Type     string `json:"type"`
+					ImageUrl struct {
+						Url string `json:"url"`
+					} `json:"image_url"`
+				} `json:"content"`
+			} `json:"message"`
+		} `json:"choices"`
+	}
+	if err := common.Unmarshal(body, &chat); err != nil {
+		return nil, types.NewError(fmt.Errorf("分层图像响应无法解析: %w", err), types.ErrorCodeBadResponse)
+	}
+	if len(chat.Choices) == 0 {
+		return nil, types.NewError(errors.New("分层图像响应缺少 choices"), types.ErrorCodeBadResponse)
+	}
+
+	var data []dto.ImageData
+	for _, item := range chat.Choices[0].Message.Content {
+		if item.Type != "image_url" || item.ImageUrl.Url == "" {
+			continue
+		}
+		uri := item.ImageUrl.Url
+		// 只收 data-uri：引擎是本地进程，给不出可公网访问的临时链接。
+		idx := strings.Index(uri, "base64,")
+		if !strings.HasPrefix(uri, "data:") || idx < 0 {
+			return nil, types.NewError(errors.New("分层图像响应里出现了非 data-uri 的图片，无法落盘"), types.ErrorCodeBadResponse)
+		}
+		data = append(data, dto.ImageData{B64Json: uri[idx+len("base64,"):]})
+	}
+	if len(data) == 0 {
+		return nil, types.NewError(errors.New("分层图像响应里没有任何图片"), types.ErrorCodeBadResponse)
+	}
+
+	imgResp := dto.ImageResponse{Created: info.StartTime.Unix(), Data: data}
+	jsonBytes, mErr := common.Marshal(imgResp)
+	if mErr != nil {
+		return nil, types.NewOpenAIError(mErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+	}
+
+	// 逐项搬 OBS 并换成签名 URL（客户端显式要 b64_json 时只在内存里处理）。
+	// 这一步同时给了我们"多产物"能力：RewriteImageResponseToOBS 是按 data[] 逐项处理的。
+	rewritten, keys := service.RewriteImageResponseToOBS(
+		c.Request.Context(), info.UserId, info.ChannelId, info.UsingGroup,
+		firstNonEmpty(info.UpstreamModelName, info.OriginModelName), "", jsonBytes)
+	if len(keys) > 0 {
+		relaycommon.AppendSyncImageOBSKeys(c, keys...)
+	}
+
+	service.IOCopyBytesGracefully(c, resp, rewritten)
+	// 引擎多图任务不报 usage，沿用与单图路径一致的占位值，避免计费按 0 相乘。
+	return &dto.Usage{PromptTokens: 1, TotalTokens: 1}, nil
 }
