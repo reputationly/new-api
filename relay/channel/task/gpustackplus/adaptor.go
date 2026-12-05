@@ -359,6 +359,13 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 			body["aspect_ratio"] = ar
 		}
 	}
+	// 分层图像的拆层数：TaskSubmitReq 只解自己声明的键，所以顶层 layers 到这里
+	// 必须由 req.Layers 显式补回 body，否则引擎收到的是默认层数。
+	// 0 视为未指定（JSON omitempty 下缺失即 0），交给引擎默认；非法值（1/3 以外、
+	// 小于 2 或大于 10）由引擎在提交期返回 400，网关不重复定义阈值。
+	if req.Layers != 0 {
+		body["layers"] = req.Layers
+	}
 	taskType, _ := body["task_type"].(string)
 	// task_type 白名单校验(§N2):它可能来自 metadata,非法值既会让 NFS 写盘路径异常,
 	// 也会被门面拒;就地本地 400,不进后续物化 / 提交。

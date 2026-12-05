@@ -775,12 +775,17 @@ type VideoBillingContext struct {
 }
 
 type TaskSubmitReq struct {
-	Prompt         string                 `json:"prompt"`
-	Model          string                 `json:"model,omitempty"`
-	Mode           string                 `json:"mode,omitempty"`
-	Image          string                 `json:"image,omitempty"`
-	Images         []string               `json:"images,omitempty"`
-	Size           string                 `json:"size,omitempty"`
+	Prompt string   `json:"prompt"`
+	Model  string   `json:"model,omitempty"`
+	Mode   string   `json:"mode,omitempty"`
+	Image  string   `json:"image,omitempty"`
+	Images []string `json:"images,omitempty"`
+	Size   string   `json:"size,omitempty"`
+	// Layers 是分层图像模型的拆层数（Ming-Image-0.2-Design-Layer 用）。
+	// 必须在这里显式声明：本结构只解出自己认识的键，未声明的顶层字段会被静默丢弃，
+	// 于是调用方传了 layers、网关却按默认层数出图，且后端对非法层数（0/1/50）的 400
+	// 也不会发生 —— 表现为「参数没生效」而不是报错。
+	Layers         int                    `json:"layers,omitempty"`
 	Duration       int                    `json:"duration,omitempty"`
 	Seconds        string                 `json:"seconds,omitempty"`
 	InputReference string                 `json:"input_reference,omitempty"`

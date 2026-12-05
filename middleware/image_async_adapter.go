@@ -119,11 +119,20 @@ func ImageAsyncConvert() gin.HandlerFunc {
 		group := stringField(raw, "group")
 		delete(raw, "group")
 
+		// layers 必须提到顶层：引擎的 ImageTaskRequest 只从顶层读它，留在 metadata 里
+		// 等于没传（默认层数出图，且引擎对非法层数的 400 也不会发生）。
+		// 取原值而不是 stringField —— 它可能以数字或数字字符串到达，两种都要认。
+		layers, hasLayers := raw["layers"]
+		delete(raw, "layers")
+
 		unified := map[string]any{
 			"model":    stringField(raw, "model"),
 			"prompt":   stringField(raw, "prompt"),
 			"size":     stringField(raw, "size"),
 			"metadata": raw,
+		}
+		if hasLayers {
+			unified["layers"] = layers
 		}
 		if group != "" {
 			unified["group"] = group
