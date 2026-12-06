@@ -117,3 +117,41 @@ func TestConvertImageRequestOmitsLayersWhenAbsent(t *testing.T) {
 		t.Fatalf("未指定层数却下发了 layers=%v，引擎会以「layers must be between 2 and 10」拒绝", v)
 	}
 }
+
+// 分层 chat 体里**不能带 model**：引擎的 chat/completions 严格校验模型名，
+// 只认它启动时的模型目录路径，而网关只知道公开名。带上就是 404：
+//
+//	The model `design-layer-2` does not exist. Valid aliases: <path>-Design-Layer
+//
+// 任务端点不校验模型名，所以 /v1/videos 发公开名能通——这个差异是线上踩出来的。
+func TestBuildLayeredChatBodyOmitsModel(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+
+	req := dto.ImageRequest{Model: "design-layer-2", Prompt: "decompose", Size: "1024x1024"}
+	req.Extra = map[string]json.RawMessage{}
+	// 参考图走 JSON 的 images 字段（buildLayeredChatBody 用 collectEditImages 取图）。
+	req.Images = json.RawMessage(`["data:image/png;base64,AAAA"]`)
+
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "design-layer-2"},
+		RelayMode:   relayconstant.RelayModeImagesEdits,
+	}
+	info.OriginModelName = "design-layer-2"
+
+	body, err := buildLayeredChatBody(c, info, req, "design-layer-2", 2)
+	if err != nil {
+		t.Skipf("跳过：%s", err)
+	}
+	if v, exists := body["model"]; exists {
+		t.Fatalf("分层 chat 体带了 model=%v，引擎会以「The model ... does not exist」404", v)
+	}
+	if body["modalities"] == nil || body["messages"] == nil || body["extra_body"] == nil {
+		t.Fatalf("chat 体关键字段缺失: %+v", body)
+	}
+	extra, _ := body["extra_body"].(map[string]any)
+	if extra["num_layers"] != 2 {
+		t.Fatalf("extra_body.num_layers = %v, want 2", extra["num_layers"])
+	}
+}

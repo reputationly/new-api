@@ -1139,8 +1139,13 @@ func buildLayeredChatBody(c *gin.Context, info *relaycommon.RelayInfo, request d
 		extra["guidance_scale"] = 2.0
 	}
 
+	// 不带 model：引擎的 chat/completions 严格校验模型名，只认它启动时的模型目录路径
+	// （`/nfs-models/...`），而网关这边只知道公开名 design-layer-2，发过去直接
+	//   404 The model `design-layer-2` does not exist. Valid aliases: <path>-Design-Layer
+	// 任务端点（/v1/videos）不做这个校验，发公开名是通的——这里不能照抄。
+	// 省略 model 时引擎用自己那一个模型（本集群每个实例只服务一个模型），实测正常出 N+1 张。
+	_ = modelName
 	return map[string]any{
-		"model":      modelName,
 		"messages":   []map[string]any{{"role": "user", "content": content}},
 		"modalities": []string{"image"},
 		"extra_body": extra,
