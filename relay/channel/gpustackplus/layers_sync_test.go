@@ -1,6 +1,7 @@
 package gpustackplus
 
 import (
+	"bytes"
 	"encoding/json"
 	"mime/multipart"
 	"net/http"
@@ -15,13 +16,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// 同步图片链路（/v1/images/edits 的 multipart 形态）也必须把 layers 透传出去。
-//
-// 这条路径和任务链路用的是**不同的转换函数**（ConvertImageRequest vs TaskSubmitReq），
-// 所以任务侧修好不代表同步侧也好了——线上实测就是这样：任务侧已通，
-// 但 /v1/images/edits 传 layers=3 仍然只回 1 张、传 layers=0/1/50 仍然 200。
-// enableMediaStorage 临时打开 OBS 开关：ConvertImageRequest 开头有「未启用则拒绝」的前置门
-// （生产已启用），不打开的话这个转换函数根本跑不到构造 body 的那一步。
+// enableMediaStorage 临时打开 OBS 开关：ConvertImageRequest 开头有「未启用则拒绝」的
+// 前置门（生产已启用），不打开的话这个转换函数根本跑不到构造 body 的那一步。
 func enableMediaStorage(t *testing.T) {
 	t.Helper()
 	s := systemsetting.GetMediaStorageSettings()
@@ -30,42 +26,69 @@ func enableMediaStorage(t *testing.T) {
 	t.Cleanup(func() { s.Enabled = prev })
 }
 
-func TestConvertImageRequestCarriesLayersFromForm(t *testing.T) {
+// 同步图片链路（/v1/images/edits 的 multipart 形态）必须走**分层**链路。
+//
+// 这条路径和任务链路用的是不同的转换函数（ConvertImageRequest vs TaskSubmitReq），
+// 所以任务侧修好不代表同步侧也好了。而且要区分两件事：
+//
+//	· 把 layers 写进任务提交体 —— 只让引擎的层数校验生效（0/1/50 → 400）；
+//	· 让请求改打 chat/completions —— 这才是真分层（N+1 张，层带 alpha）。
+//
+// multipart 的 layers 只在表单里、不在 dto.Extra 里，所以路由判据必须也是「表单感知」的，
+// 否则会带着 layers 打进任务 API：校验能触发，但拿到的不是真分层。
+func TestConvertImageRequestRoutesMultipartLayersToChat(t *testing.T) {
 	enableMediaStorage(t)
 	gin.SetMode(gin.TestMode)
+
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	if err := w.WriteField("layers", "3"); err != nil {
+		t.Fatal(err)
+	}
+	fw, err := w.CreateFormFile("image", "ref.png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fw.Write([]byte("\x89PNG\r\n\x1a\n-fake-png-body")); err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
-	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
-	// gin 的 PostForm 读的是 c.Request.PostForm；真实链路里 ParseMultipartForm 会同时填好
-	// MultipartForm 与 PostForm 两个字段，测试里必须都造出来，否则测的是「没解析表单」而不是被测逻辑。
-	c.Request.MultipartForm = &multipart.Form{Value: map[string][]string{"layers": {"3"}}}
-	c.Request.PostForm = map[string][]string{"layers": {"3"}}
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", &buf)
+	c.Request.Header.Set("Content-Type", w.FormDataContentType())
 
 	req := dto.ImageRequest{Model: "design-layer-2", Prompt: "decompose", Size: "1024x1024"}
 	req.Extra = map[string]json.RawMessage{}
 
-	// 用 t2i 形态：t2i 不会把输入图物化到 NFS（单测里没有可写路径），
-	// 而 layers 的转发与 relay mode 无关。
 	info := &relaycommon.RelayInfo{
 		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "design-layer-2"},
-		RelayMode:   relayconstant.RelayModeImagesGenerations,
+		RelayMode:   relayconstant.RelayModeImagesEdits,
 	}
 	info.OriginModelName = "design-layer-2"
 
 	converted, err := (&Adaptor{}).ConvertImageRequest(c, info, req)
 	if err != nil {
-		// OBS 未启用是渠道的前置门（生产已启用），单测环境没有，不是被测行为。
-		t.Skipf("跳过：%s", err)
+		t.Fatalf("ConvertImageRequest: %s", err)
+	}
+	if !info.LayeredImage {
+		t.Fatal("multipart 的 layers=3 没有走分层链路 —— 会拿到平铺/单张，不是真分层")
 	}
 	body, ok := converted.(map[string]any)
 	if !ok {
-		t.Fatalf("转换结果类型 = %T", converted)
+		t.Fatalf("分层链路应产出 chat 体，实际 %T", converted)
 	}
-	got, exists := body["layers"]
-	if !exists {
-		t.Fatal("layers 没进同步提交体 —— 调用方传 3 层，引擎只会出默认层数")
+	extra, ok := body["extra_body"].(map[string]any)
+	if !ok {
+		t.Fatalf("chat 体缺少 extra_body: %v", body)
 	}
-	if v, ok := got.(int); !ok || v != 3 {
-		t.Fatalf("layers = %v (%T), want 3", got, got)
+	if got := extra["num_layers"]; got != 3 {
+		t.Fatalf("extra_body.num_layers = %v (%T), want 3", got, got)
+	}
+	if _, isTask := body["task_type"]; isTask {
+		t.Fatal("分层请求不应产出任务提交体")
 	}
 }
 

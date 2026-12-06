@@ -366,8 +366,10 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 
 	// 分层图像（Design-Layer 一类）：引擎的 task API 只落一张，拿不到分层。
 	// 走 chat/completions —— 它是唯一返回 N+1 张真 RGBA 分层的入口。
-	// 判据是请求里的 layers（含 dto.ImageRequest.Extra 里未建模的字段）。
-	if n := layersFromImageRequest(request); n >= 2 {
+	// 判据与下面写 body 用的是**同一个**来源 imageLayersFrom（Extra 或 multipart 表单）：
+	// 只读 Extra 的话，multipart 的 /v1/images/edits 会带着 layers 打进任务 API，
+	// 校验能触发、但拿到的不是真分层——这种分叉比不传更难查。
+	if n, ok := imageLayersFrom(c, request); ok && n >= 2 {
 		layeredBody, lErr := buildLayeredChatBody(c, info, request, modelName, n)
 		if lErr != nil {
 			return nil, lErr
@@ -564,17 +566,9 @@ func imageSeedFrom(c *gin.Context, request dto.ImageRequest) (int64, bool) {
 // JSON 请求 → dto.Extra["layers"];multipart(edits)→ 表单字段 layers。
 // 数字与数字字符串两种到达形态都认(客户端/skill 两种写法都出现过)。
 func imageLayersFrom(c *gin.Context, request dto.ImageRequest) (int, bool) {
-	if raw, ok := request.Extra["layers"]; ok && len(raw) > 0 {
-		var v *int
-		if err := common.Unmarshal(raw, &v); err == nil && v != nil {
-			return *v, true
-		}
-		var sv string
-		if err := common.Unmarshal(raw, &sv); err == nil {
-			if n, err := strconv.Atoi(strings.TrimSpace(sv)); err == nil {
-				return n, true
-			}
-		}
+	// JSON：解析规则与计费侧同源，避免「路由认、计费不认」这种分叉
+	if n, ok := imagebilling.LayersWithPresence(&request); ok {
+		return n, true
 	}
 	if s := strings.TrimSpace(c.PostForm("layers")); s != "" {
 		if n, err := strconv.Atoi(s); err == nil {
@@ -1071,14 +1065,6 @@ func firstNonEmpty(vals ...string) string {
 }
 
 // ---- 分层图像（Design-Layer）专用：chat/completions 链路 ----
-
-// layersFromImageRequest 取请求里的拆层数。
-// layers 不在 dto.ImageRequest 的已定义字段里，落在 Extra（未建模字段的兜底）；
-// 数字与数字字符串都收下，这条规则由 imagebilling.Layers 单点维护——
-// 计费侧（按张预扣）和路由侧（改打 chat/completions）必须用同一份判据。
-func layersFromImageRequest(request dto.ImageRequest) int {
-	return imagebilling.Layers(&request)
-}
 
 // layeredBadRequest 把分层链路的**客户端**错误包装成 400 + skip-retry。
 //

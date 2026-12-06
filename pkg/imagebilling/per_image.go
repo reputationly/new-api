@@ -87,24 +87,35 @@ func extraFlagEnabled(req *dto.ImageRequest, key string) bool {
 	return false
 }
 
-// Layers 取请求里的拆层数（分层图像模型用）。数字与数字字符串两种写法都出现过，
-// 都要认，否则调用方传了 layers 却被当成「未指定」，退化成默认层数而且不报错。
-func Layers(req *dto.ImageRequest) int {
+// LayersWithPresence 取请求里的拆层数（分层图像模型用），并告诉调用方字段是否存在。
+//
+// 数字与数字字符串两种写法都出现过，都要认，否则调用方传了 layers 却被当成
+// 「未指定」，退化成默认层数而且不报错。
+//
+// 必须把「显式传 0」和「没传」分开：分层链路要把 0 原样送到引擎，由引擎回
+// 400（合法区间 2~10）—— 混成「未指定」的话，用户填错的层数会被静默忽略。
+func LayersWithPresence(req *dto.ImageRequest) (int, bool) {
 	raw := extra(req, "layers")
 	if len(raw) == 0 {
-		return 0
+		return 0, false
 	}
 	var n int
 	if err := common.Unmarshal(raw, &n); err == nil {
-		return n
+		return n, true
 	}
 	var text string
 	if err := common.Unmarshal(raw, &text); err == nil {
 		if v, err := strconv.Atoi(strings.TrimSpace(text)); err == nil {
-			return v
+			return v, true
 		}
 	}
-	return 0
+	return 0, false
+}
+
+// Layers 只要值，用于分不清「0」与「未传」也无所谓的场景（例如估算张数）。
+func Layers(req *dto.ImageRequest) int {
+	n, _ := LayersWithPresence(req)
+	return n
 }
 
 // LayeredOutputCount 返回分层图像请求的产出张数：N 张层 + 1 张合成图；非分层返回 0。

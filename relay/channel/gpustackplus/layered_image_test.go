@@ -4,12 +4,15 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/types"
+
+	"github.com/gin-gonic/gin"
 )
 
 func layeredReq(extra map[string]string) dto.ImageRequest {
@@ -24,21 +27,30 @@ func layeredReq(extra map[string]string) dto.ImageRequest {
 
 // layers 在 dto.ImageRequest 里没有建模字段，只能落在 Extra；数字与数字字符串两种写法都要认，
 // 否则调用方传 layers=3 却被当成未指定，退化成默认层数——而且不报错。
-func TestLayersFromImageRequestAcceptsNumberAndString(t *testing.T) {
+//
+// 另外「显式传 0」必须是 ok=true：路由要把它送到引擎、由引擎回 400，
+// 和「压根没传」混为一谈的话，用户填错的层数会被静默忽略。
+func TestImageLayersFromAcceptsNumberAndString(t *testing.T) {
 	cases := []struct {
-		name string
-		raw  map[string]string
-		want int
+		name   string
+		raw    map[string]string
+		want   int
+		wantOK bool
 	}{
-		{"数字", map[string]string{"layers": `3`}, 3},
-		{"数字字符串", map[string]string{"layers": `"4"`}, 4},
-		{"缺失", map[string]string{}, 0},
-		{"非法", map[string]string{"layers": `"abc"`}, 0},
+		{"数字", map[string]string{"layers": `3`}, 3, true},
+		{"数字字符串", map[string]string{"layers": `"4"`}, 4, true},
+		{"显式 0", map[string]string{"layers": `0`}, 0, true},
+		{"缺失", map[string]string{}, 0, false},
+		{"非法", map[string]string{"layers": `"abc"`}, 0, false},
 	}
-	for _, c := range cases {
-		t.Run(c.name, func(t *testing.T) {
-			if got := layersFromImageRequest(layeredReq(c.raw)); got != c.want {
-				t.Fatalf("layers = %d, want %d", got, c.want)
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gin.SetMode(gin.TestMode)
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+			got, ok := imageLayersFrom(c, layeredReq(tc.raw))
+			if got != tc.want || ok != tc.wantOK {
+				t.Fatalf("imageLayersFrom = (%d, %v), want (%d, %v)", got, ok, tc.want, tc.wantOK)
 			}
 		})
 	}
