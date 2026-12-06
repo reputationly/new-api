@@ -1059,6 +1059,16 @@ func layersFromImageRequest(request dto.ImageRequest) int {
 	return 0
 }
 
+// layeredBadRequest 把分层链路的**客户端**错误包装成 400 + skip-retry。
+//
+// 不包装的话它会经 ImageHelper 的 ConvertRequestFailed 走 types.NewError 的默认状态码
+// 500：用户少传一张参考图、或给了外链，网关却回「服务端故障」——既误导用户，
+// 也把用户填错算进 5xx 指标（默认自动重试状态码范围含 500–503）。
+func layeredBadRequest(err error) error {
+	return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest,
+		http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+}
+
 // buildLayeredChatBody 把 OpenAI 图片请求改写成引擎的 chat/completions 请求。
 //
 // 引擎侧契约（真机实测）：messages 里放 text + image_url(data-uri)，
@@ -1072,17 +1082,17 @@ func layersFromImageRequest(request dto.ImageRequest) int {
 func buildLayeredChatBody(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest, modelName string, layers int) (map[string]any, error) {
 	imgs, imgFiles, err := collectEditImages(c, request)
 	if err != nil {
-		return nil, err
+		return nil, layeredBadRequest(err)
 	}
 	if len(imgs)+len(imgFiles) == 0 {
-		return nil, errors.New("分层图像生成必须提供参考图:JSON 的 image/images 字段或 multipart 的 image 文件")
+		return nil, layeredBadRequest(errors.New("分层图像生成必须提供参考图:JSON 的 image/images 字段或 multipart 的 image 文件"))
 	}
 
 	content := []map[string]any{{"type": "text", "text": request.Prompt}}
 	for _, s := range imgs {
 		uri, uErr := toImageDataURI(s)
 		if uErr != nil {
-			return nil, uErr
+			return nil, layeredBadRequest(uErr)
 		}
 		content = append(content, map[string]any{
 			"type":      "image_url",
@@ -1092,7 +1102,7 @@ func buildLayeredChatBody(c *gin.Context, info *relaycommon.RelayInfo, request d
 	for _, fh := range imgFiles {
 		uri, uErr := multipartImageToDataURI(fh)
 		if uErr != nil {
-			return nil, uErr
+			return nil, layeredBadRequest(uErr)
 		}
 		content = append(content, map[string]any{
 			"type":      "image_url",

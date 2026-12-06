@@ -2,10 +2,14 @@ package gpustackplus
 
 import (
 	"encoding/json"
+	"errors"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/types"
 )
 
 func layeredReq(extra map[string]string) dto.ImageRequest {
@@ -79,4 +83,44 @@ func TestToImageDataURIRejectsRemoteURL(t *testing.T) {
 	if uri, _ := toImageDataURI("data:image/png;base64,AAAA"); uri != "data:image/png;base64,AAAA" {
 		t.Fatalf("已是 data-uri 时应原样返回，得到 %q", uri)
 	}
+}
+
+// 分层链路的客户端错误必须是 400 + skip-retry，不能落到 ConvertRequestFailed 的默认 500：
+// 用户少传参考图却看到「服务端故障」，而且 500 在默认自动重试范围里（500–503）。
+func TestLayeredChatBodyClientErrorsAreBadRequest(t *testing.T) {
+	c := newGinCtx()
+	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
+
+	_, err := buildLayeredChatBody(c, info, layeredReq(nil), "design-layer-2", 2)
+	apiErr := requireBadRequest(t, err)
+	if !strings.Contains(apiErr.Error(), "参考图") {
+		t.Fatalf("缺参考图的错误应说明原因，得到 %q", apiErr.Error())
+	}
+
+	// 外链底图：引擎在离线集群里取不到，必须明确拒绝而不是透传
+	withURL := layeredReq(nil)
+	withURL.Image = json.RawMessage(`"https://example.com/a.png"`)
+	_, err = buildLayeredChatBody(c, info, withURL, "design-layer-2", 2)
+	apiErr2 := requireBadRequest(t, err)
+	if !strings.Contains(apiErr2.Error(), "外链") {
+		t.Fatalf("外链错误应说明原因，得到 %q", apiErr2.Error())
+	}
+}
+
+func requireBadRequest(t *testing.T, err error) *types.NewAPIError {
+	t.Helper()
+	if err == nil {
+		t.Fatal("应当返回错误，实际放行")
+	}
+	var apiErr *types.NewAPIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("错误应当是 *types.NewAPIError（否则 ImageHelper 会包成 500），得到 %T", err)
+	}
+	if apiErr.StatusCode != http.StatusBadRequest {
+		t.Fatalf("状态码 = %d, want 400", apiErr.StatusCode)
+	}
+	if !types.IsSkipRetryError(apiErr) {
+		t.Fatal("客户端错误不应触发跨渠道重试")
+	}
+	return apiErr
 }
