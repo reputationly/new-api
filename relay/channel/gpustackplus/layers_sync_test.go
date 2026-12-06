@@ -121,9 +121,9 @@ func TestConvertImageRequestOmitsLayersWhenAbsent(t *testing.T) {
 // 分层 chat 体**必须带 model**：门面（GPUStack）靠它选路由，缺了直接
 // 400 Missing 'model' field。
 //
-// 引擎侧则只认自己启动时的模型名——所以部署时必须给分层模型加
-// --served-model-name <公开名>，让引擎的别名与门面路由名对齐。
-// 没有别名时发公开名会得到 404 The model ... does not exist. Valid aliases: <path>-....
+// 引擎侧只认自己启动时的模型名，而门面拒收给它改名的参数（--served-model-name 会被
+// GPUStack 拒绝），所以对齐靠部署侧放宽引擎校验：模型 env 加
+// VLLM_SKIP_MODEL_NAME_VALIDATION=1；不加时发公开名是 404 The model ... does not exist。
 func TestBuildLayeredChatBodyCarriesModel(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())

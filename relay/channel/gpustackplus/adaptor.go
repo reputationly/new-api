@@ -1141,11 +1141,15 @@ func buildLayeredChatBody(c *gin.Context, info *relaycommon.RelayInfo, request d
 
 	// model 必须带：门面（GPUStack）靠它选路由，缺了直接 400 Missing 'model' field。
 	//
-	// 而引擎的 chat/completions 又只认自己启动时的模型名——这要求部署侧给分层模型加上
-	// --served-model-name <公开名>，让引擎接受的别名与门面路由名一致。没有别名时，
-	// 发公开名会得到：
-	//   404 The model `design-layer-2` does not exist. Valid aliases: <path>-Design-Layer
-	// 加上别名后同一个请求正常返回 N+1 张、第 2 张约 50% 全透明（真分层）。
+	// 而引擎的 chat/completions 只认自己启动时的模型名，门面又拒收给它改名的参数
+	// （--served-model-name 会被 GPUStack 拒：The model name is automatically set from
+	// your deployment configuration）。所以对齐只能靠**部署侧放宽引擎的校验**：
+	//
+	//   模型 env 加 VLLM_SKIP_MODEL_NAME_VALIDATION=1
+	//
+	// 不加时发公开名会得到 404 The model `design-layer-2` does not exist. Valid aliases:
+	// <path>-Design-Layer；加上后同一个请求正常返回 N+1 张、第 2 张约 50% 全透明（真分层）。
+	// 任务端点（/v1/videos）本来就不校验模型名，所以它一直不需要这个开关。
 	return map[string]any{
 		"model":      modelName,
 		"messages":   []map[string]any{{"role": "user", "content": content}},
