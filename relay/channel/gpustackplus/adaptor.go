@@ -324,6 +324,15 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		body["negative_prompt"] = np
 	}
 
+	// 分层图像的拆层数。与 seed / negative_prompt 同一处境:只有本渠道消费,不进共享 dto,
+	// 从 Extra(JSON)或表单(multipart edits)取。
+	//
+	// 不透传的后果是**静默无效果**:引擎按默认层数出图,而且它对非法层数
+	// (合法区间 2~10)的 400 也永远不会发生——调用方传 layers=0/1/50 会拿到 200。
+	if layers, ok := imageLayersFrom(c, request); ok {
+		body["layers"] = layers
+	}
+
 	// HunyuanImage-3.0 提示词模式(bot_task / sys_type / system_prompt)。门面对这些键
 	// 是通用透传(既不在 _CONTROL_KEYS 也不在 _ENGINE_OWNED_FIELDS),引擎的
 	// ImageTaskRequest 已声明它们,所以这里放进 body 就能一路到底。不传即快档:
@@ -546,6 +555,30 @@ func imageSeedFrom(c *gin.Context, request dto.ImageRequest) (int64, bool) {
 	if s := strings.TrimSpace(c.PostForm("seed")); s != "" {
 		if v, err := strconv.ParseInt(s, 10, 64); err == nil {
 			return v, true
+		}
+	}
+	return 0, false
+}
+
+// imageLayersFrom 取分层图像的拆层数。
+// JSON 请求 → dto.Extra["layers"];multipart(edits)→ 表单字段 layers。
+// 数字与数字字符串两种到达形态都认(客户端/skill 两种写法都出现过)。
+func imageLayersFrom(c *gin.Context, request dto.ImageRequest) (int, bool) {
+	if raw, ok := request.Extra["layers"]; ok && len(raw) > 0 {
+		var v *int
+		if err := common.Unmarshal(raw, &v); err == nil && v != nil {
+			return *v, true
+		}
+		var sv string
+		if err := common.Unmarshal(raw, &sv); err == nil {
+			if n, err := strconv.Atoi(strings.TrimSpace(sv)); err == nil {
+				return n, true
+			}
+		}
+	}
+	if s := strings.TrimSpace(c.PostForm("layers")); s != "" {
+		if n, err := strconv.Atoi(s); err == nil {
+			return n, true
 		}
 	}
 	return 0, false

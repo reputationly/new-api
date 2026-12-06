@@ -431,3 +431,44 @@ func TestImageAsyncConvertKeepsGroupAtTopLevel(t *testing.T) {
 		t.Errorf("group leaked into metadata (would be forwarded upstream): %+v", md)
 	}
 }
+
+// multipart 异步请求里的 layers 是**字符串**（表单值），下游 TaskSubmitReq.Layers 是 int。
+// 原样塞进去会让整个请求 400：
+//
+//	json: cannot unmarshal string into Go struct field .Alias.layers of type int
+//
+// 线上就是这么炸的：同步链路修好后，异步链路仍然 400。
+func TestImageAsyncConvertCoercesStringLayersToInt(t *testing.T) {
+	var buf bytes.Buffer
+	w := multipart.NewWriter(&buf)
+	_ = w.WriteField("model", "design-layer-2")
+	_ = w.WriteField("prompt", "decompose")
+	_ = w.WriteField("layers", "3")
+	_ = w.Close()
+
+	_, probe := runImageAsync(t, "/v1/images/edits",
+		w.FormDataContentType(), buf.String(),
+		map[string]string{"X-New-Api-Async": "true"})
+
+	if !probe.isAsync {
+		t.Fatal("异步开关未识别")
+	}
+	var got map[string]any
+	if err := common.Unmarshal([]byte(probe.body), &got); err != nil {
+		t.Fatalf("改写后的 body 不是合法 json: %s", err)
+	}
+	// 必须是数字而不是字符串，否则下游 DTO 解不动。
+	v, ok := got["layers"]
+	if !ok {
+		t.Fatal("layers 没被提到顶层")
+	}
+	if f, isNum := v.(float64); !isNum || int(f) != 3 {
+		t.Fatalf("layers = %v (%T), want 数字 3", v, v)
+	}
+	// 不能残留在 metadata 里重复下发。
+	if md, ok := got["metadata"].(map[string]any); ok {
+		if _, dup := md["layers"]; dup {
+			t.Error("layers 同时留在 metadata 里了")
+		}
+	}
+}

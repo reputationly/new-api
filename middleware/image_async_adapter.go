@@ -122,8 +122,20 @@ func ImageAsyncConvert() gin.HandlerFunc {
 		// layers 必须提到顶层：引擎的 ImageTaskRequest 只从顶层读它，留在 metadata 里
 		// 等于没传（默认层数出图，且引擎对非法层数的 400 也不会发生）。
 		// 取原值而不是 stringField —— 它可能以数字或数字字符串到达，两种都要认。
+		// multipart 表单的值一律是字符串，而下游 TaskSubmitReq.Layers 是 int：
+		// 原样塞进去会得到 json: cannot unmarshal string into Go struct field ...layers of type int。
+		// JSON 请求本来就是数字，保持不动。
 		layers, hasLayers := raw["layers"]
 		delete(raw, "layers")
+		if hasLayers {
+			if sv, ok := layers.(string); ok {
+				if n, err := strconv.Atoi(strings.TrimSpace(sv)); err == nil {
+					layers = n
+				} else {
+					hasLayers = false
+				}
+			}
+		}
 
 		unified := map[string]any{
 			"model":    stringField(raw, "model"),
