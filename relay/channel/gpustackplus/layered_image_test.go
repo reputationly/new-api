@@ -124,3 +124,15 @@ func requireBadRequest(t *testing.T, err error) *types.NewAPIError {
 	}
 	return apiErr
 }
+
+// 送审只认 url 项：改写后响应是 data[].url；b64 形态没有判定节点能拉的地址。
+func TestLayeredImageURLs(t *testing.T) {
+	body := []byte(`{"created":1,"data":[{"url":"https://obs/a.png"},{"b64_json":"AAA"},{"url":"  https://obs/b.png  "}]}`)
+	got := layeredImageURLs(body)
+	if len(got) != 2 || got[0] != "https://obs/a.png" || got[1] != "https://obs/b.png" {
+		t.Fatalf("layeredImageURLs = %v", got)
+	}
+	if u := layeredImageURLs([]byte(`not-json`)); u != nil {
+		t.Fatalf("坏响应应返回 nil，得到 %v", u)
+	}
+}

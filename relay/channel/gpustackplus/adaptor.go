@@ -1231,7 +1231,7 @@ func (a *Adaptor) doLayeredImageResponse(c *gin.Context, resp *http.Response, in
 		return nil, types.NewOpenAIError(mErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
-	// 逐项搬 OBS 并换成签名 URL（客户端显式要 b64_json 时只在内存里处理）。
+	// 逐项搬 OBS 并换成签名 URL。
 	// 这一步同时给了我们"多产物"能力：RewriteImageResponseToOBS 是按 data[] 逐项处理的。
 	rewritten, keys := service.RewriteImageResponseToOBS(
 		c.Request.Context(), info.UserId, info.ChannelId, info.UsingGroup,
@@ -1240,7 +1240,69 @@ func (a *Adaptor) doLayeredImageResponse(c *gin.Context, resp *http.Response, in
 		relaycommon.AppendSyncImageOBSKeys(c, keys...)
 	}
 
+	// 产物审核（挂载点 D-2，§12.4.3）**必须在写响应之前**：IOCopyBytesGracefully
+	// 一旦执行，字节就在线上了，再判违规也收不回来。
+	//
+	// 分层一次交付 N+1 张，逐张审：合成图和每一层都是用户会看到、会落盘的产物。
+	// 放在落 OBS 之后是有意的——判定节点只认签名 URL，落盘前手上只有 base64。
+	// 任一被拦就整单不交付，与单图路径同口径：算力已经花掉，照常计费不退款。
+	urls := layeredImageURLs(rewritten)
+	if len(urls) < len(data) {
+		// 落 OBS 失败的那几张会以 base64 直接交付，没有判定节点能拉的地址 ——
+		// 这里只能留痕，不能假装审过。
+		common.SysError(fmt.Sprintf("分层图像有 %d/%d 张未落 OBS，这些产物无法送审（模型 %s）",
+			len(data)-len(urls), len(data), info.OriginModelName))
+	}
+	if len(urls) > 0 {
+		modReq := &moderation.Request{
+			UserId:    info.UserId,
+			ChannelId: info.ChannelId,
+			Username:  common.GetContextKeyString(c, constant.ContextKeyUserName),
+			TokenId:   info.TokenId,
+			Group:     info.UsingGroup,
+			ModelName: info.OriginModelName,
+			RequestId: info.RequestId,
+		}
+		for _, u := range urls {
+			if mr := moderation.ModerateImageOutput(c.Request.Context(), modReq, u); mr.Blocked {
+				relaycommon.MarkOutputModerationBlocked(c)
+				return layeredPlaceholderUsage(), types.NewErrorWithStatusCode(
+					errors.New(mr.Reason),
+					"output_content_filtered",
+					http.StatusBadRequest,
+					types.ErrOptionWithSkipRetry(),
+				)
+			}
+		}
+	}
+
 	service.IOCopyBytesGracefully(c, resp, rewritten)
 	// 引擎多图任务不报 usage，沿用与单图路径一致的占位值，避免计费按 0 相乘。
-	return &dto.Usage{PromptTokens: 1, TotalTokens: 1}, nil
+	return layeredPlaceholderUsage(), nil
+}
+
+// layeredPlaceholderUsage 是分层链路的占位用量：引擎的 chat 响应不带 usage，
+// 而计费链路会把 0 相乘成 0，所以沿用与单图路径一致的占位值。
+func layeredPlaceholderUsage() *dto.Usage {
+	return &dto.Usage{PromptTokens: 1, TotalTokens: 1}
+}
+
+// layeredImageURLs 从已改写的图片响应里取出逐项的 url（产物送审用）。
+// 只收 url 项：客户端显式要 b64_json 时响应里没有 URL，也就没有判定节点能拉的地址。
+func layeredImageURLs(body []byte) []string {
+	var envelope struct {
+		Data []struct {
+			Url string `json:"url"`
+		} `json:"data"`
+	}
+	if err := common.Unmarshal(body, &envelope); err != nil {
+		return nil
+	}
+	urls := make([]string, 0, len(envelope.Data))
+	for _, item := range envelope.Data {
+		if u := strings.TrimSpace(item.Url); u != "" {
+			urls = append(urls, u)
+		}
+	}
+	return urls
 }
