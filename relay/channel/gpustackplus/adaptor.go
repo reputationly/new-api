@@ -1139,13 +1139,15 @@ func buildLayeredChatBody(c *gin.Context, info *relaycommon.RelayInfo, request d
 		extra["guidance_scale"] = 2.0
 	}
 
-	// 不带 model：引擎的 chat/completions 严格校验模型名，只认它启动时的模型目录路径
-	// （`/nfs-models/...`），而网关这边只知道公开名 design-layer-2，发过去直接
+	// model 必须带：门面（GPUStack）靠它选路由，缺了直接 400 Missing 'model' field。
+	//
+	// 而引擎的 chat/completions 又只认自己启动时的模型名——这要求部署侧给分层模型加上
+	// --served-model-name <公开名>，让引擎接受的别名与门面路由名一致。没有别名时，
+	// 发公开名会得到：
 	//   404 The model `design-layer-2` does not exist. Valid aliases: <path>-Design-Layer
-	// 任务端点（/v1/videos）不做这个校验，发公开名是通的——这里不能照抄。
-	// 省略 model 时引擎用自己那一个模型（本集群每个实例只服务一个模型），实测正常出 N+1 张。
-	_ = modelName
+	// 加上别名后同一个请求正常返回 N+1 张、第 2 张约 50% 全透明（真分层）。
 	return map[string]any{
+		"model":      modelName,
 		"messages":   []map[string]any{{"role": "user", "content": content}},
 		"modalities": []string{"image"},
 		"extra_body": extra,

@@ -118,20 +118,19 @@ func TestConvertImageRequestOmitsLayersWhenAbsent(t *testing.T) {
 	}
 }
 
-// 分层 chat 体里**不能带 model**：引擎的 chat/completions 严格校验模型名，
-// 只认它启动时的模型目录路径，而网关只知道公开名。带上就是 404：
+// 分层 chat 体**必须带 model**：门面（GPUStack）靠它选路由，缺了直接
+// 400 Missing 'model' field。
 //
-//	The model `design-layer-2` does not exist. Valid aliases: <path>-Design-Layer
-//
-// 任务端点不校验模型名，所以 /v1/videos 发公开名能通——这个差异是线上踩出来的。
-func TestBuildLayeredChatBodyOmitsModel(t *testing.T) {
+// 引擎侧则只认自己启动时的模型名——所以部署时必须给分层模型加
+// --served-model-name <公开名>，让引擎的别名与门面路由名对齐。
+// 没有别名时发公开名会得到 404 The model ... does not exist. Valid aliases: <path>-....
+func TestBuildLayeredChatBodyCarriesModel(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
 
 	req := dto.ImageRequest{Model: "design-layer-2", Prompt: "decompose", Size: "1024x1024"}
 	req.Extra = map[string]json.RawMessage{}
-	// 参考图走 JSON 的 images 字段（buildLayeredChatBody 用 collectEditImages 取图）。
 	req.Images = json.RawMessage(`["data:image/png;base64,AAAA"]`)
 
 	info := &relaycommon.RelayInfo{
@@ -144,8 +143,8 @@ func TestBuildLayeredChatBodyOmitsModel(t *testing.T) {
 	if err != nil {
 		t.Skipf("跳过：%s", err)
 	}
-	if v, exists := body["model"]; exists {
-		t.Fatalf("分层 chat 体带了 model=%v，引擎会以「The model ... does not exist」404", v)
+	if body["model"] != "design-layer-2" {
+		t.Fatalf("model = %v，缺了门面会 400 Missing 'model' field", body["model"])
 	}
 	if body["modalities"] == nil || body["messages"] == nil || body["extra_body"] == nil {
 		t.Fatalf("chat 体关键字段缺失: %+v", body)
