@@ -370,6 +370,13 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 	// 只读 Extra 的话，multipart 的 /v1/images/edits 会带着 layers 打进任务 API，
 	// 校验能触发、但拿到的不是真分层——这种分叉比不传更难查。
 	if n, ok := imageLayersFrom(c, request); ok && n >= 2 {
+		// 层数范围必须在网关侧拦：chat 链路的 extra_body.num_layers 引擎不校验，
+		// 传 50 会真的去生成 50 层，把卡打 OOM（线上实测 500 CUDA out of memory）。
+		// 任务链路有 validate_layered_layers 兜底，chat 链路没有。
+		if n > 10 {
+			return nil, fmt.Errorf(
+				"layers 超出范围：%d（允许 2~10）。传更大的值不会报错，会让引擎真的去生成那么多层并耗尽显存", n)
+		}
 		layeredBody, lErr := buildLayeredChatBody(c, info, request, modelName, n)
 		if lErr != nil {
 			return nil, lErr

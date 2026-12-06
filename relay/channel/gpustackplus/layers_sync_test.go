@@ -154,3 +154,32 @@ func TestBuildLayeredChatBodyCarriesModel(t *testing.T) {
 		t.Fatalf("extra_body.num_layers = %v, want 2", extra["num_layers"])
 	}
 }
+
+// 超过 10 层必须在网关侧就拒掉。
+//
+// chat 链路的 extra_body.num_layers 引擎不做范围校验（任务链路才有
+// validate_layered_layers）。放过去的话引擎会真的去生成那么多层：
+// 线上传 layers=50 直接把卡打 OOM，返回 500 而不是 400。
+func TestConvertImageRequestRejectsLayersOutOfRange(t *testing.T) {
+	enableMediaStorage(t)
+	gin.SetMode(gin.TestMode)
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+	c.Request.MultipartForm = &multipart.Form{Value: map[string][]string{"layers": {"50"}}}
+	c.Request.PostForm = map[string][]string{"layers": {"50"}}
+
+	req := dto.ImageRequest{Model: "design-layer-2", Prompt: "decompose", Size: "1024x1024"}
+	req.Extra = map[string]json.RawMessage{}
+	req.Images = json.RawMessage(`["data:image/png;base64,AAAA"]`)
+
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "design-layer-2"},
+		RelayMode:   relayconstant.RelayModeImagesEdits,
+	}
+	info.OriginModelName = "design-layer-2"
+
+	_, err := (&Adaptor{}).ConvertImageRequest(c, info, req)
+	if err == nil {
+		t.Fatal("layers=50 被放行了 —— 引擎会真的去生成 50 层并 OOM")
+	}
+}
