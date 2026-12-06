@@ -374,8 +374,10 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		// 传 50 会真的去生成 50 层，把卡打 OOM（线上实测 500 CUDA out of memory）。
 		// 任务链路有 validate_layered_layers 兜底，chat 链路没有。
 		if n > 10 {
-			return nil, fmt.Errorf(
-				"layers 超出范围：%d（允许 2~10）。传更大的值不会报错，会让引擎真的去生成那么多层并耗尽显存", n)
+			// 必须用 layeredBadRequest 包：裸 error 会被 ImageHelper 按
+			// ConvertRequestFailed 的默认状态码变成 500，而这是客户端填错。
+			return nil, layeredBadRequest(fmt.Errorf(
+				"layers 超出范围：%d（允许 2~10）。这个上限必须在网关侧拦：chat 链路的引擎不做范围校验，会真的去生成那么多层并耗尽显存", n))
 		}
 		layeredBody, lErr := buildLayeredChatBody(c, info, request, modelName, n)
 		if lErr != nil {

@@ -6,6 +6,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/dto"
@@ -181,5 +182,11 @@ func TestConvertImageRequestRejectsLayersOutOfRange(t *testing.T) {
 	_, err := (&Adaptor{}).ConvertImageRequest(c, info, req)
 	if err == nil {
 		t.Fatal("layers=50 被放行了 —— 引擎会真的去生成 50 层并 OOM")
+	}
+	// 光「有错误」不够：裸 error 会被 ImageHelper 包成 500（ConvertRequestFailed 的默认值），
+	// 用户填错层数却看到「服务端故障」，还会计进 5xx 指标。
+	apiErr := requireBadRequest(t, err)
+	if !strings.Contains(apiErr.Error(), "2~10") {
+		t.Fatalf("错误里应给出允许范围，得到 %q", apiErr.Error())
 	}
 }
