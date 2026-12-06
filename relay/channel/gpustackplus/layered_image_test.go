@@ -136,3 +136,23 @@ func TestLayeredImageURLs(t *testing.T) {
 		t.Fatalf("坏响应应返回 nil，得到 %v", u)
 	}
 }
+
+// 交付张数必须记进 RelayInfo：按张计费的结算以 ImageResponseDataCaptured 为判据，
+// 不置位就会被判成「拿不到张数」→「保留预扣」= 交付 N+1 张只按 1 张收。
+func TestCaptureLayeredImageDataForPerImageBilling(t *testing.T) {
+	info := &relaycommon.RelayInfo{}
+	data := []dto.ImageData{{B64Json: "a"}, {B64Json: "b"}, {B64Json: "c"}}
+	captureLayeredImageData(info, data)
+	if !info.ImageResponseDataCaptured || !info.ImageResponseGeneratedImagesSet {
+		t.Fatal("应当置位 captured / generated_images 两个判据")
+	}
+	if info.ImageResponseGeneratedImages != 3 || len(info.ImageResponseData) != 3 {
+		t.Fatalf("生成的张数 = %d, data 项数 = %d, want 3", info.ImageResponseGeneratedImages, len(info.ImageResponseData))
+	}
+	// 空清单不应把判据置位（否则会把一次失败的请求算成「0 张成功」）
+	empty := &relaycommon.RelayInfo{}
+	captureLayeredImageData(empty, nil)
+	if empty.ImageResponseDataCaptured {
+		t.Fatal("空清单不应置位 captured")
+	}
+}

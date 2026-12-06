@@ -87,6 +87,38 @@ func extraFlagEnabled(req *dto.ImageRequest, key string) bool {
 	return false
 }
 
+// Layers 取请求里的拆层数（分层图像模型用）。数字与数字字符串两种写法都出现过，
+// 都要认，否则调用方传了 layers 却被当成「未指定」，退化成默认层数而且不报错。
+func Layers(req *dto.ImageRequest) int {
+	raw := extra(req, "layers")
+	if len(raw) == 0 {
+		return 0
+	}
+	var n int
+	if err := common.Unmarshal(raw, &n); err == nil {
+		return n
+	}
+	var text string
+	if err := common.Unmarshal(raw, &text); err == nil {
+		if v, err := strconv.Atoi(strings.TrimSpace(text)); err == nil {
+			return v
+		}
+	}
+	return 0
+}
+
+// LayeredOutputCount 返回分层图像请求的产出张数：N 张层 + 1 张合成图；非分层返回 0。
+//
+// **只适用于同步生图链路**——只有它走引擎的 chat/completions（唯一返回真分层的入口）。
+// 异步任务走任务 API，按 facade 契约一个任务只有一个产物，调用方不要把它算进去。
+func LayeredOutputCount(req *dto.ImageRequest) int {
+	n := Layers(req)
+	if n < 2 {
+		return 0
+	}
+	return n + 1
+}
+
 func EstimatedOutputCount(req *dto.ImageRequest) int {
 	if req == nil {
 		return 1
@@ -113,6 +145,18 @@ type Estimate struct {
 	OutputPrice float64
 	InputPrice  float64
 	Total       float64
+}
+
+// WithOutputCount 用已估出的单价重算总价，只替换产出张数。
+// 给「张数已知、但默认口径算不出来」的场景用（例如分层请求的 N+1 张）。
+// n <= 0 视为「不需要覆盖」，原样返回。
+func (e Estimate) WithOutputCount(n int) Estimate {
+	if n <= 0 || n == e.OutputCount {
+		return e
+	}
+	e.OutputCount = n
+	e.Total = float64(n)*e.OutputPrice + float64(e.InputCount)*e.InputPrice
+	return e
 }
 
 func EstimatePerImage(cfg *ratio_setting.PerImagePricing, req *dto.ImageRequest) Estimate {

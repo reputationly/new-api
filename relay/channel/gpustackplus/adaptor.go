@@ -38,6 +38,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/pkg/imagebilling"
 	"github.com/QuantumNous/new-api/relay/channel"
 	"github.com/QuantumNous/new-api/relay/channel/gpustackplus/nfsinput"
 	taskgpustackplus "github.com/QuantumNous/new-api/relay/channel/task/gpustackplus"
@@ -1039,24 +1040,11 @@ func firstNonEmpty(vals ...string) string {
 // ---- 分层图像（Design-Layer）专用：chat/completions 链路 ----
 
 // layersFromImageRequest 取请求里的拆层数。
-// layers 不在 dto.ImageRequest 的已定义字段里，落在 Extra（未建模字段的兜底）。
-// 同时把数字与数字字符串都收下：客户端/skill 两种写法都出现过。
+// layers 不在 dto.ImageRequest 的已定义字段里，落在 Extra（未建模字段的兜底）；
+// 数字与数字字符串都收下，这条规则由 imagebilling.Layers 单点维护——
+// 计费侧（按张预扣）和路由侧（改打 chat/completions）必须用同一份判据。
 func layersFromImageRequest(request dto.ImageRequest) int {
-	raw, ok := request.Extra["layers"]
-	if !ok || len(raw) == 0 {
-		return 0
-	}
-	var n int
-	if err := common.Unmarshal(raw, &n); err == nil {
-		return n
-	}
-	var sv string
-	if err := common.Unmarshal(raw, &sv); err == nil {
-		if v, err := strconv.Atoi(strings.TrimSpace(sv)); err == nil {
-			return v
-		}
-	}
-	return 0
+	return imagebilling.Layers(&request)
 }
 
 // layeredBadRequest 把分层链路的**客户端**错误包装成 400 + skip-retry。
@@ -1225,6 +1213,12 @@ func (a *Adaptor) doLayeredImageResponse(c *gin.Context, resp *http.Response, in
 		return nil, types.NewError(errors.New("分层图像响应里没有任何图片"), types.ErrorCodeBadResponse)
 	}
 
+	// 结算口径：把实际交付的张数记下来，供按张计费反算。
+	// 不置位的话 applyPerImagePricing 会判定为「拿不到张数」→「保留预扣」，
+	// 那意味着交付 N+1 张只按 1 张收（预扣也是按 1 张算的）。
+	// 放在审核之前：被拦的产物已经烧过算力，照常计费（与单图路径同口径）。
+	captureLayeredImageData(info, data)
+
 	imgResp := dto.ImageResponse{Created: info.StartTime.Unix(), Data: data}
 	jsonBytes, mErr := common.Marshal(imgResp)
 	if mErr != nil {
@@ -1285,6 +1279,20 @@ func (a *Adaptor) doLayeredImageResponse(c *gin.Context, resp *http.Response, in
 // 而计费链路会把 0 相乘成 0，所以沿用与单图路径一致的占位值。
 func layeredPlaceholderUsage() *dto.Usage {
 	return &dto.Usage{PromptTokens: 1, TotalTokens: 1}
+}
+
+// captureLayeredImageData 记录本次实际交付的图片清单，供按张计费结算反算。
+// imagebilling 的 applyPerImagePricing 以 ImageResponseDataCaptured 为判据，
+// 全仓只有 openai 适配器会置位；这里补上，否则分层请求在结算侧被判为
+// 「拿不到张数」，退化成保留预扣（= 按 1 张收）。
+func captureLayeredImageData(info *relaycommon.RelayInfo, data []dto.ImageData) {
+	if info == nil || len(data) == 0 {
+		return
+	}
+	info.ImageResponseDataCaptured = true
+	info.ImageResponseData = data
+	info.ImageResponseGeneratedImagesSet = true
+	info.ImageResponseGeneratedImages = len(data)
 }
 
 // layeredImageURLs 从已改写的图片响应里取出逐项的 url（产物送审用）。

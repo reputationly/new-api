@@ -88,3 +88,60 @@ func TestEstimatedOutputCountIgnoresDisabledLayerDecomposition(t *testing.T) {
 		t.Fatalf("启用层分离应算 9+1 张，得到 %d", got)
 	}
 }
+
+// 分层图像（gpustackplus 走 chat/completions 的那条链路）一次交付 N 张层 + 1 张合成图。
+// layers 不在 dto.ImageRequest 的已定义字段里，只会落在 Extra，数字与数字字符串都要认。
+func TestLayeredOutputCount(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		want int // LayeredOutputCount
+		lays int // Layers
+	}{
+		{"数字 4", `4`, 5, 4},
+		{"数字字符串 2", `"2"`, 3, 2},
+		{"1 层不分层", `1`, 0, 1},
+		{"0 视为未指定", `0`, 0, 0},
+		{"非法字符串", `"abc"`, 0, 0},
+		{"含空白的字符串", `" 3 "`, 4, 3},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			req := &dto.ImageRequest{Extra: map[string]json.RawMessage{"layers": json.RawMessage(c.raw)}}
+			if got := Layers(req); got != c.lays {
+				t.Fatalf("Layers = %d, want %d", got, c.lays)
+			}
+			if got := LayeredOutputCount(req); got != c.want {
+				t.Fatalf("LayeredOutputCount = %d, want %d", got, c.want)
+			}
+			// 默认口径（任务 API，一任务一产物）不把 layers 算进去：
+			// 异步链路上按 N+1 预扣会让余额只够 1 张的请求被闸门误拒。
+			if got := EstimatedOutputCount(&dto.ImageRequest{Extra: req.Extra}); got != 1 {
+				t.Fatalf("EstimatedOutputCount 默认口径应保持 1，得到 %d", got)
+			}
+		})
+	}
+}
+
+// WithOutputCount 换掉产出张数时必须重算总价，否则「预扣按 N+1 张、金额还是 1 张」。
+func TestEstimateWithOutputCount(t *testing.T) {
+	cfg := &ratio_setting.PerImagePricing{
+		Tiers: []ratio_setting.PerImageTier{{MaxPixels: 4096 * 4096, Price: 0.3}},
+	}
+	req := &dto.ImageRequest{Size: "1024x1024", Extra: map[string]json.RawMessage{"layers": json.RawMessage(`4`)}}
+	est := EstimatePerImage(cfg, req)
+	if est.OutputCount != 1 {
+		t.Fatalf("默认口径 OutputCount = %d, want 1", est.OutputCount)
+	}
+	got := est.WithOutputCount(LayeredOutputCount(req))
+	if got.OutputCount != 5 {
+		t.Fatalf("OutputCount = %d, want 5", got.OutputCount)
+	}
+	if math.Abs(got.Total-5*0.3) > 1e-9 {
+		t.Fatalf("Total = %v, want %v", got.Total, 5*0.3)
+	}
+	// n <= 0 视为不需要覆盖
+	if same := est.WithOutputCount(0); same != est {
+		t.Fatalf("WithOutputCount(0) 不应改变估算")
+	}
+}

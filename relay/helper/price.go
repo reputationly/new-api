@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/pkg/imagebilling"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -226,6 +227,13 @@ func perImageModelPriceData(info *relaycommon.RelayInfo, req *dto.ImageRequest, 
 	}
 	effective := entry.ScalePrices(factor)
 	est := imagebilling.EstimatePerImage(effective.PerImage, req)
+	// 分层图像（gpustackplus 的 chat 链路）一次同步交付 N 张层 + 1 张合成图。
+	// 只在同步生图模式下把它计入预扣：异步任务走任务 API，一个任务只有一个产物，
+	// 按 N+1 预扣会让余额刚够 1 张的请求被闸门误拒。
+	if info.RelayMode == relayconstant.RelayModeImagesGenerations ||
+		info.RelayMode == relayconstant.RelayModeImagesEdits {
+		est = est.WithOutputCount(imagebilling.LayeredOutputCount(req))
+	}
 	quota := int(math.Round(est.Total * common.QuotaPerYuan * groupRatioInfo.GroupRatio *
 		types.ScaleComponent("per_call", groupRatioInfo.TimeFactors)))
 	freeModel := false
