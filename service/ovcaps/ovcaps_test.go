@@ -368,3 +368,51 @@ func contains(values []string, want string) bool {
 	}
 	return false
 }
+
+// 三条幻灯片聚合**不进 Hilo 目录**，但仍然必须出现在能力目录里。
+//
+// 这是刻意的取舍（见 service/slidepe/ROLLOUT.md）：官方设计端的 `/api/v1/models/config`
+// 用 zod 校验，**任何一条不合 schema 的目录项会让整份目录被拒**（模型选择器全空），
+// 而这三条只服务小助手（`/v1/ov/capabilities` + `/v1/images/*`）。所以宁可让它们
+// 借生成段的条目，也不冒"打空官方设计端"的风险。
+//
+// 代价写在这里，改的时候别当成 bug：`slide-image` 能借到 H3 图像那条的参数表，
+// 而 `slide-cutout` / `slide-layers` 的生成段（qwen-image-pro / design-layer-2）
+// 本身没有目录项，于是它们以"无参数"的裸能力出现 —— 参数（画幅、层数）由调用方
+// 直接传，工作台侧没有下拉可选。要给它们补参数表，得先给那两个生成段建目录项，
+// 而那一步要重新评估官方设计端的路由（`/v2/image/qwen/generate` 目前是 501 占位）。
+func TestSlideAggregatesAppearWithoutCatalogEntries(t *testing.T) {
+	withAggregateConfig(t, common.DefaultAggregateModelConfig)
+	caps := Build(Scope{Enabled: map[string]bool{
+		"minimax-h3-image": true, "qwen-image-pro": true, "design-layer-2": true,
+	}})
+
+	byModel := map[string]Capability{}
+	for _, c := range caps {
+		byModel[c.Model] = c
+	}
+	for _, name := range []string{"slide-image", "slide-cutout", "slide-layers"} {
+		if _, ok := byModel[name]; !ok {
+			t.Fatalf("%s 没有出现在能力目录里（聚合枚举不走目录项，不该缺）", name)
+		}
+		if byModel[name].Operation != OperationGenerateImage {
+			t.Fatalf("%s 的 operation 是 %s，期望 image", name, byModel[name].Operation)
+		}
+	}
+
+	// slide-image 借 H3 图像条目的参数表：画幅与分辨率下拉可用。
+	properties, ok := byModel["slide-image"].ParamSchema["properties"].(map[string]any)
+	if !ok || len(properties) == 0 {
+		t.Fatalf("slide-image 应借到生成段的参数表，实际 %+v", byModel["slide-image"].ParamSchema)
+	}
+	if _, ok := properties["aspect_ratio"]; !ok {
+		t.Fatalf("slide-image 的参数表里没有 aspect_ratio：%+v", properties)
+	}
+
+	// 另两条的生成段没有目录项 —— 无参数是当前取舍，不是漏配。
+	for _, name := range []string{"slide-cutout", "slide-layers"} {
+		if len(byModel[name].ParamSchema) != 0 {
+			t.Fatalf("%s 目前预期无参数表（生成段无目录项），实际 %+v", name, byModel[name].ParamSchema)
+		}
+	}
+}

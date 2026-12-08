@@ -123,7 +123,7 @@ func compileH3ImagePE(ctx context.Context, authHeader, model string, in EnhanceI
 		userRatio = fixed
 	}
 	edit := len(images) > 0
-	messages := buildH3ImagePEMessages(in.Prompt, images, userRatio, in.ClientSize)
+	messages := buildH3ImagePEMessages(in.Prompt, images, userRatio, in.ClientSize, in.Appendix)
 	allowedRatios := h3ImagePERatios
 	if !edit && userRatio != "adaptive" {
 		allowedRatios = []string{userRatio}
@@ -187,10 +187,10 @@ func compileH3ImagePE(ctx context.Context, authHeader, model string, in EnhanceI
 	return nil, fmt.Errorf("传输检查未通过: %s", strings.Join(describeH3ImagePEIssues(lastIssues), "; "))
 }
 
-func buildH3ImagePEMessages(prompt string, images []string, userRatio, clientSize string) []map[string]any {
+func buildH3ImagePEMessages(prompt string, images []string, userRatio, clientSize, appendix string) []map[string]any {
 	fixedRatio := qwenPEFixedRatio(clientSize)
 	if len(images) == 0 {
-		user := formatH3ImagePET2ITask(prompt) + "\n\n" + strings.TrimSpace(h3ImagePET2IAppendix)
+		user := appendPromptAppendix(formatH3ImagePET2ITask(prompt)+"\n\n"+strings.TrimSpace(h3ImagePET2IAppendix), appendix)
 		if fixedRatio != "" {
 			user += "\n\nUser Aspect Ratio Selection: " + fixedRatio +
 				". Compose the image for exactly this final canvas and output it as aspect_ratio."
@@ -223,7 +223,7 @@ func buildH3ImagePEMessages(prompt string, images []string, userRatio, clientSiz
 	instruction := h3ImagePEJSONString(prompt)
 	finalText := "\nUser Editing Instruction (JSON string):\n" + instruction +
 		"\n\nUser Aspect Ratio Selection:\n" + userRatio + "\n\n" +
-		strings.TrimSpace(h3ImagePEEditAppendix) +
+		appendPromptAppendix(strings.TrimSpace(h3ImagePEEditAppendix), appendix) +
 		"\n\nApply the instructions above to the supplied inputs and reference images. Output only the required two-field JSON object."
 	parts = append(parts, map[string]any{"type": "text", "text": finalText})
 	return []map[string]any{{"role": "user", "content": parts}}

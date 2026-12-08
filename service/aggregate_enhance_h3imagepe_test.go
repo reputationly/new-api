@@ -40,7 +40,7 @@ func hasH3ImagePEIssue(issues []string, code string) bool {
 func TestBuildH3ImagePEEditMessages(t *testing.T) {
 	first := h3TestPNGDataURI(t, 400, 300)
 	second := h3TestPNGDataURI(t, 600, 800)
-	messages := buildH3ImagePEMessages("把标牌改成“晨光咖啡”", []string{first, second}, "adaptive", "")
+	messages := buildH3ImagePEMessages("把标牌改成“晨光咖啡”", []string{first, second}, "adaptive", "", "")
 	if len(messages) != 1 || messages[0]["role"] != "user" {
 		t.Fatalf("EDIT 应只有一个 user 消息: %#v", messages)
 	}
@@ -75,7 +75,7 @@ func TestBuildH3ImagePEEditMessages(t *testing.T) {
 	}
 
 	unreadable := "data:image/png;base64,invalid"
-	unreadableParts := buildH3ImagePEMessages("edit", []string{unreadable}, "adaptive", "")[0]["content"].([]map[string]any)
+	unreadableParts := buildH3ImagePEMessages("edit", []string{unreadable}, "adaptive", "", "")[0]["content"].([]map[string]any)
 	if got := unreadableParts[2]["text"]; got != "Reference Media:\n- <Picture 1> [aspect_ratio unavailable]" {
 		t.Fatalf("unreadable image ratio = %q", got)
 	}
@@ -83,7 +83,7 @@ func TestBuildH3ImagePEEditMessages(t *testing.T) {
 
 func TestBuildH3ImagePET2IMessages(t *testing.T) {
 	prompt := "咖啡店开业海报，标题“晨光咖啡”，副标题“Grand Opening 12.01”，竖版"
-	messages := buildH3ImagePEMessages(prompt, nil, "adaptive", "")
+	messages := buildH3ImagePEMessages(prompt, nil, "adaptive", "", "")
 	if len(messages) != 2 || messages[0]["role"] != "system" || messages[1]["role"] != "user" {
 		t.Fatalf("T2I messages = %#v", messages)
 	}
@@ -104,7 +104,7 @@ func TestBuildH3ImagePET2IMessages(t *testing.T) {
 		t.Fatalf("T2I braces were not handled like str.format: %q", formatted)
 	}
 
-	selected := buildH3ImagePEMessages(prompt, nil, "adaptive", "2368x1760")[1]["content"].(string)
+	selected := buildH3ImagePEMessages(prompt, nil, "adaptive", "2368x1760", "")[1]["content"].(string)
 	selection := "User Aspect Ratio Selection: 4:3. Compose the image for exactly this final canvas and output it as aspect_ratio."
 	if !strings.HasSuffix(selected, selection) ||
 		strings.Index(selected, strings.TrimSpace(h3ImagePET2IAppendix)) > strings.Index(selected, "User Aspect Ratio Selection:") {

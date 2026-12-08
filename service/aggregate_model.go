@@ -403,6 +403,33 @@ func DryRunAggregateModel(m *common.AggregateModel, peers map[string]int) *Aggre
 					effort)
 			}
 		}
+		// 附录是**自由字符串**：内置名拼错（slide-design / slideDesign / slide_desgin）
+		// 会把字面量当自定义附录塞进系统提示词，不报错、也不打日志 —— 模型于是连着
+		// 一段无意义的英文跑完，看起来像"增强没生效"。这里把两种拼错分开说：
+		// 一眼像名字的（短、无空格、字母数字与 - _）当作内置名拼错；其余当自定义文本放行。
+		if raw := strings.TrimSpace(m.PromptEnhance.Appendix); raw != "" {
+			_, preset, known := lookupPromptAppendix(raw)
+			switch {
+			case !known && looksLikeAppendixName(raw):
+				add("enhance_appendix", AggregateCheckWarn,
+					"appendix=%q 不像内置名（可用 %q / %q），会按自定义文本原样追加进系统提示词；"+
+						"若是想引用内置清单，名字写错了",
+					raw, AppendixSlideDesign, AppendixSlideCutout)
+			case known:
+				if want := preset.mode; want != m.PromptEnhance.EnhanceMode() {
+					add("enhance_appendix", AggregateCheckWarn,
+						"appendix=%q 是为 %q 写的，当前模式是 %q：两种协议要求不同（H3 要 expanded_caption，"+
+							"Qwen 要 rewritten_prompt/wh_ratio），配错会让改写产物取不到字段、两轮重修后静默降级",
+						raw, want, m.PromptEnhance.EnhanceMode())
+				}
+			}
+		}
+		// 附录只在两个官方 PE 模式里被拼进提示词；text / singlecall 读了也不生效。
+		if strings.TrimSpace(m.PromptEnhance.Appendix) != "" && !common.EnhanceModeUsesAppendix(m.PromptEnhance.EnhanceMode()) {
+			add("enhance_appendix", AggregateCheckWarn,
+				"只有 h3_image_pe / qwen_pe 会追加 appendix，当前模式 %q 会忽略它",
+				m.PromptEnhance.EnhanceMode())
+		}
 		// 输出上限**只有 singlecall 读**：别的模式配了也不生效，先说出来再谈数值 ——
 		// 否则运营会为一个根本不生效的字段调半天（h3_image_pe 填 1024 会收到
 		// "建议至少 8192"，可那个值压根不会发出去）。

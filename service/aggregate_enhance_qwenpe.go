@@ -114,17 +114,17 @@ const qwenPEEditClosing = "The user's edit instruction to rewrite is:"
 // 文生图再追加"先分析后改写"（qwenPEAnalysisRule）；编辑不追加，理由见那个常量。
 // 编辑那份的转义说明**必须插在收尾句之前**：收尾句的下一行就是用户指令，
 // 插在它后面，模型会把这段英文当成要改写的指令本身。
-func buildQwenPESystem(numImages int) string {
+func buildQwenPESystem(numImages int, appendix string) string {
 	if numImages == 0 {
-		return strings.TrimRight(qwenPESystemT2I, "\n") + "\n\n" + qwenPEEscapeRule + "\n\n" + qwenPEAnalysisRule + "\n"
+		return appendPromptAppendix(strings.TrimRight(qwenPESystemT2I, "\n")+"\n\n"+qwenPEEscapeRule+"\n\n"+qwenPEAnalysisRule, appendix) + "\n"
 	}
 	s := strings.TrimRight(qwenPESystemEdit, "\n")
 	if strings.HasSuffix(s, qwenPEEditClosing) {
 		head := strings.TrimRight(strings.TrimSuffix(s, qwenPEEditClosing), "\n")
-		return head + "\n\n" + qwenPEEscapeRule + "\n\n" + qwenPEEditClosing + "\n"
+		return appendPromptAppendix(head+"\n\n"+qwenPEEscapeRule, appendix) + "\n\n" + qwenPEEditClosing + "\n"
 	}
 	// 上游改了收尾句：退回追加末尾，不因为一句措辞变化丢掉转义说明。
-	return s + "\n\n" + qwenPEEscapeRule + "\n"
+	return appendPromptAppendix(s+"\n\n"+qwenPEEscapeRule, appendix) + "\n"
 }
 
 // qwenPETimeout 两轮（首轮 + 一轮重修）共用的内置预算。
@@ -212,7 +212,7 @@ func compileQwenPE(ctx context.Context, authHeader, model string, in EnhanceInpu
 		userText += "\n\n(The output canvas is fixed by the caller at " + fixed + " — compose for it.)"
 	}
 	msgs := []map[string]any{
-		{"role": "system", "content": buildQwenPESystem(n)},
+		{"role": "system", "content": buildQwenPESystem(n, in.Appendix)},
 		{"role": "user", "content": buildUserContent(userText, images, nil, in.SendMedia)},
 	}
 

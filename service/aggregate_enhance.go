@@ -108,6 +108,12 @@ type EnhanceInput struct {
 	ReasoningEffort string
 	// MaxOutputTokens 输出 token 上限。0 = 按模式取内置默认(仅 singlecall 读)。
 	MaxOutputTokens int
+	// Appendix 追加在官方清单之后的项目自有约束(已解析:内置名或自定义文本)。
+	//
+	// 由 EnhancePrompt 从配置里解析一次再分发,各模式不必回头读 cfg ——
+	// 与 ReasoningEffort / MaxOutputTokens 同一条理由:模式分支拿到的 EnhanceInput
+	// 就是这一次请求的全部输入。
+	Appendix string
 	// TaskContext 请求事实的文本描述,拼进 text 模式的系统提示词。
 	TaskContext string
 	// Compiler singlecall 编译器所需的结构化请求事实。
@@ -242,6 +248,7 @@ func EnhancePrompt(ctx context.Context, agg *common.AggregateModel, authHeader s
 	// 用之前自己 TrimSpace(见其请求构造)。两处语义各自清楚,比在这里统一改写安全。
 	in.ReasoningEffort = cfg.ReasoningEffort
 	in.MaxOutputTokens = cfg.MaxOutputTokens
+	in.Appendix = resolvePromptAppendix(cfg.Appendix)
 
 	// ── qwen_pe 模式(Qwen-Image-2.1 官方 PE 协议)──────────────
 	//

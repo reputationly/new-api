@@ -68,13 +68,13 @@ func requestUserText(t *testing.T, raw []byte) string {
 //
 // 收尾句的下一行就是用户指令;转义说明插在它后面,模型会把这段英文当成要改写的指令。
 func TestQwenPESystemPicksPromptAndEscapeRule(t *testing.T) {
-	t2i := buildQwenPESystem(0)
+	t2i := buildQwenPESystem(0, "")
 	require.True(t, strings.HasPrefix(t2i, strings.TrimRight(qwenPESystemT2I, "\n")), "t2i 原文必须原样在前")
 	require.Contains(t, t2i, qwenPEEscapeRule, "t2i 要带转义说明")
 	require.True(t, strings.HasSuffix(strings.TrimSpace(t2i), qwenPEAnalysisRule), "t2i 的先分析后改写追加在最末")
 	require.Less(t, strings.Index(t2i, qwenPEEscapeRule), strings.Index(t2i, qwenPEAnalysisRule), "转义说明在分析规则之前")
 
-	edit := buildQwenPESystem(2)
+	edit := buildQwenPESystem(2, "")
 	require.NotContains(t, edit, "Step 2 — Fix the frame", "有图时不能发 t2i 那份")
 	require.NotContains(t, edit, qwenPEAnalysisRule, "编辑不加先分析后改写：实测会拖累多图 <imageN> 标签")
 	require.True(t, strings.HasSuffix(strings.TrimSpace(edit), qwenPEEditClosing), "收尾句必须仍在最后")

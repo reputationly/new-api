@@ -308,5 +308,44 @@ const DefaultAggregateModelConfig = `[
     "generate": {
       "model": "ace-step"
     }
+  },
+  {
+    "name": "slide-image",
+    "type": "image",
+    "enabled": true,
+    "note": "幻灯片整页设计稿 = MiniMax H3-Image + 官方 PE + 幻灯片附录。官方提示词逐字不动,附录(slide_design)只加三件事:禁编造上屏文案、限版式(网格/单主角/三色/轻字重)、按请求画幅构图(未指定才回落到 16:9)。客户只传内容 brief,不必自己写设计基线。",
+    "prompt_enhance": {
+      "model": "qwen3.8-flash-fp8",
+      "mode": "h3_image_pe",
+      "reasoning_effort": "low",
+      "appendix": "slide_design"
+    },
+    "generate": {
+      "model": "minimax-h3-image"
+    }
+  },
+  {
+    "name": "slide-cutout",
+    "type": "image",
+    "enabled": true,
+    "note": "幻灯片透明素材 = Qwen-Image-2.1(qwen-image-pro)+ 官方 Qwen PE + 抠图附录。附录(slide_cutout)只加:整幅单主体、背景必须全透明、无地面与投影、画幅固定 1:1。透明底依赖上游出真 alpha:2026-12-08 已按「实验组要求透明 / 对照组不要求」两组复核并留档(产物与 sha256 见 service/slidepe/cutout_evidence.md),对照组背景不透、实验组背景透,说明该指令生效;换模型或量化版本时重跑同一脚本。",
+    "prompt_enhance": {
+      "model": "qwen3.8-flash-fp8",
+      "mode": "qwen_pe",
+      "reasoning_effort": "low",
+      "appendix": "slide_cutout"
+    },
+    "generate": {
+      "model": "qwen-image-pro"
+    }
+  },
+  {
+    "name": "slide-layers",
+    "type": "image",
+    "enabled": true,
+    "note": "幻灯片分层分解 = Qwen-Image-Layered(design-layer-2)。**刻意不挂增强**:官方模型卡写明提示词只描述整图内容、不用于控制单层语义,改写反而把它往拆分指令上带偏。层数与画幅走请求参数(layers / size),由客户端给。",
+    "generate": {
+      "model": "design-layer-2"
+    }
   }
 ]`

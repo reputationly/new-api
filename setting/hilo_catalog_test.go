@@ -84,8 +84,13 @@ func TestJSONKeysMatchOfficial(t *testing.T) {
 		DisplayName: "x", ToolNames: []string{}, Params: map[string]dto.HiloModelParam{},
 		PricingID: "p", PromptMaxLength: 1, PromptLabel: "text",
 		SupportsLastFrameOnly: true,
-		InputMediaLimits:      &dto.HiloInputMediaLimits{ImageMinWidth: 1},
-		ParamConstraints:      []dto.HiloParamConstraint{{}},
+		// 出厂目录目前**没有任何条目**用这个字段（幻灯片三条聚合刻意不进目录，见
+		// service/slidepe/ROLLOUT.md）。这里点亮它只是为了钉住 tag 本身：该字段在
+		// omitempty 下只有为 true 时才出现在 JSON 里，不点亮就等于没钉，
+		// 而键名写错会让官方 gateway 的 zod 把**整份目录**拒掉（一个模型都不剩）。
+		HideInModelPicker: true,
+		InputMediaLimits:  &dto.HiloInputMediaLimits{ImageMinWidth: 1},
+		ParamConstraints:  []dto.HiloParamConstraint{{}},
 	}
 	raw, err := json.Marshal(m)
 	if err != nil {
@@ -102,6 +107,8 @@ func TestJSONKeysMatchOfficial(t *testing.T) {
 		"icon_url", "hot",
 		"pricingId", "promptMaxLength", "promptLabel",
 		"supportsLastFrameOnly", "inputMediaLimits", "paramConstraints",
+		// 驼峰。写字下划线版本会被 zod 当成未知键。
+		"hideInModelPicker",
 	} {
 		if _, ok := got[key]; !ok {
 			t.Errorf("缺少官方字段 %q", key)
@@ -111,6 +118,7 @@ func TestJSONKeysMatchOfficial(t *testing.T) {
 	for _, wrong := range []string{
 		"pricing_id", "prompt_max_length", "prompt_label",
 		"supports_last_frame_only", "input_media_limits", "param_constraints",
+		"hide_in_model_picker",
 	} {
 		if _, ok := got[wrong]; ok {
 			t.Errorf("出现了错误的字段名 %q（官方用驼峰）", wrong)

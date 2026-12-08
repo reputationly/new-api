@@ -174,6 +174,15 @@ type AggregatePromptEnhance struct {
 	// 一份预算 —— 默认 8192 是按关思考那档标的。上线后若日志里出现截断导致的回落,
 	// 加大这个值(16384)比换档位更直接。
 	MaxOutputTokens int `json:"max_output_tokens"`
+
+	// Appendix 追加在官方清单之后的**项目自有约束**。
+	//
+	// 官方提示词逐字不动（见 service/h3imagepe/README.md、service/qwenpe/README.md），
+	// 幻灯片需要的额外纪律只能加在附录里。取值可以是内置名（slide_design /
+	// slide_cutout，见 service/slidepe/），也可以直接写一段自定义文本。
+	//
+	// 空 = 不加附录，行为与没有这个字段时逐字一致。
+	Appendix string `json:"appendix"`
 }
 
 // IsThinking 增强模型是否开启思考(漏写 = 关闭,见字段注释)。
@@ -194,6 +203,19 @@ const (
 	// EnhanceModeH3ImagePE MiniMax H3-Image 的官方 PE 协议。
 	EnhanceModeH3ImagePE = "h3_image_pe"
 )
+
+// EnhanceModeUsesAppendix 这个模式会不会把 appendix 拼进提示词。
+//
+// 内置附录的**名字、正文与它适配的模式是同一张表**，放在 service 包
+// （见 service/aggregate_enhance_appendix.go 的 promptAppendixPresets）——
+// 分成两张表的话，加第三个内置附录时漏改一边会得到"干跑校验说不认识、运行时把名字
+// 字面量当自定义文本注入"的结果，而这正是那张表的注释要防的事。
+//
+// @param mode - 归一化后的增强模式。
+// @returns 只有两个官方 PE 模式为 true。
+func EnhanceModeUsesAppendix(mode string) bool {
+	return mode == EnhanceModeH3ImagePE || mode == EnhanceModeQwenPE
+}
 
 // EnhanceMode 归一化后的增强模式(空/未知 = text)。
 //

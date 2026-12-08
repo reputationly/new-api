@@ -174,7 +174,22 @@ func TestDefaultConfigUsesSingleCallMode(t *testing.T) {
 	if len(items) == 0 {
 		t.Fatal("出厂配置是空的")
 	}
+	// 按名字钉住的例外。前两条是"同级模型不同协议",最后一条是**刻意不挂增强**:
+	// design-layer-2 的官方模型卡写明提示词只描述整图内容、不用于控制单层语义,
+	// 给它做改写等于把客户往"拆分指令"上带偏,所以 slide-layers 没有增强段。
+	noEnhancement := map[string]bool{"slide-layers": true}
+	nameModes := map[string]string{
+		"minimax-h3-image-enhanced": EnhanceModeH3ImagePE,
+		"slide-image":               EnhanceModeH3ImagePE,
+		"slide-cutout":              EnhanceModeQwenPE,
+	}
 	for _, m := range items {
+		if noEnhancement[m.Name] {
+			if m.PromptEnhance != nil && m.PromptEnhance.IsEnabled() {
+				t.Errorf("%s 被约定为不挂增强,却配了启用的增强段", m.Name)
+			}
+			continue
+		}
 		if m.PromptEnhance == nil {
 			t.Errorf("%s 没配增强段", m.Name)
 			continue
@@ -184,12 +199,12 @@ func TestDefaultConfigUsesSingleCallMode(t *testing.T) {
 		case "image":
 			// 官方 PE 协议:JSON + 画幅,产物直接决定 size
 			want = EnhanceModeQwenPE
-			if m.Name == "minimax-h3-image-enhanced" {
-				want = EnhanceModeH3ImagePE
-			}
 		case "music":
 			// 三节纯文本 caption,没有画幅、也没有 H3 的编译事实 —— text 就是它的正确模式
 			want = EnhanceModeText
+		}
+		if override, ok := nameModes[m.Name]; ok {
+			want = override
 		}
 		if got := m.PromptEnhance.EnhanceMode(); got != want {
 			t.Errorf("%s 的增强模式是 %q，期望 %q —— 少了它线上会静默跑回 text",

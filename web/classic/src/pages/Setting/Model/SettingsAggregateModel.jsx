@@ -195,6 +195,12 @@ const SettingsAggregateModel = ({ options, refresh }) => {
             <br />
             <Text type='secondary' size='small'>
               {t(
+                'prompt_enhance.appendix 追加在官方清单之后的项目自有约束：填内置名 slide_design（幻灯片整页：禁编造上屏文案、限版式）或 slide_cutout（透明素材：单主体、纯透明底、无投影），也可以直接写一段自定义文本。只有 h3_image_pe 与 qwen_pe 会追加它，其余模式配了也不生效（干跑校验会提示）；内置名与模式是配对的，slide_design 只能配 h3_image_pe、slide_cutout 只能配 qwen_pe，配串会让改写产物取不到字段。留空表示不加附录。',
+              )}
+            </Text>
+            <br />
+            <Text type='secondary' size='small'>
+              {t(
                 '曾经还有个 ir 模式（模型先产出结构化 JSON 再由服务端渲染）。上游已废弃那套架构，我们也从未在生产启用过，现已整体删除——存量配置里若还写着 ir，干跑校验会报「不认识」，请改成 singlecall。',
               )}
             </Text>
