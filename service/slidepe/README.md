@@ -28,7 +28,7 @@
 | 附录 | 来源 | 改写 |
 |---|---|---|
 | `design_appendix.txt` | `@suanli/dsh-slide` v0.1.0 的 `skill/references/design-baseline.txt`（设计纪律）与 `SKILL.md` 的六段 brief 收口要求；源文摘录见本节末尾 | 译成英文并改写成"对改写模型的约束"，因为 H3 PE 的产物必须是英文 caption；中文只允许出现在必须逐字上屏的引号内 |
-| `cutout_appendix.txt` | `qwenpe` 官方 t2i 协议 + `qwen-image-pro` 出透明底的复核（实验/对照两组，产物与 sha256 留档于 `evidence/`，见 `cutout_evidence.md`） | 增加"整幅画面只有一个主体 + 背景必须全透明 + 不要地面与投影"三条，画幅固定 1:1（目录只暴露这一档）；并用"优先级声明"覆盖官方编辑链允许加投影/反射的那条 |
+| `cutout_appendix.txt` | `qwenpe` 官方 t2i 协议 + `qwen-image-pro` 出透明底的复核（实验/对照两组，产物与 sha256 留档于 `evidence/`，见 `cutout_evidence.md`） | 增加"整幅画面只有一个主体 + 背景必须全透明 + 不要地面与投影"三条，画幅固定 1:1（Hilo 目录里没有这两条，能力目录也不带参数表 —— 画幅由调用方直接传 `size`，附录只负责让模型按 1:1 构图）；并用"优先级声明"覆盖官方编辑链允许加投影/反射的那条 |
 
 ## 分层为什么不配增强
 
