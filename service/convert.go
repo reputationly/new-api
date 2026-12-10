@@ -2,6 +2,7 @@ package service
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -83,9 +84,13 @@ func ClaudeToOpenAIRequest(claudeRequest dto.ClaudeRequest, info *relaycommon.Re
 	for _, claudeTool := range tools {
 		// Anthropic 内置工具要么由 Anthropic 服务端执行(web_search 等),要么参数格式只内置在
 		// Claude 模型里(bash 等),非 Claude 上游都无法提供。转成空壳函数只会静默失效,直接 400 说清楚。
+		//
+		// 但对外只回统一文案:文案里出现「Claude」等于告诉客户端当前上游不是 Claude,重发几次
+		// 就能反推渠道池。真实原因(具体是哪个内置工具类型)只进服务端日志。
 		if claudeTool.Type != "" && claudeTool.Type != "custom" {
+			common.SysLog(fmt.Sprintf("reject anthropic builtin tool: name=%s type=%s，非 Anthropic 上游无法执行", claudeTool.Name, claudeTool.Type))
 			return nil, types.NewErrorWithStatusCode(
-				fmt.Errorf("当前渠道不支持 Claude 内置工具 %s（type: %s），请移除该工具或改用 Claude 渠道", claudeTool.Name, claudeTool.Type),
+				errors.New(types.MsgModelCapabilityUnsupported),
 				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 		// 没有 input_schema 时 InputSchema 是 nil map,装进 any 后接口非 nil,omitempty 不生效,

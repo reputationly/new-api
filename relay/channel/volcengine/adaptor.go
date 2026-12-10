@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	channelconstant "github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/pkg/arkruntime"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	"github.com/QuantumNous/new-api/relay/channel"
@@ -411,7 +412,10 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 	}
 	for _, tool := range tools {
 		if tool.Type == "knowledge_search" {
-			return nil, types.NewErrorWithStatusCode(errors.New("知识库属于平台方舟账号，暂不对外开放"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+			// 真实原因(平台账号的知识库不对外开放)只进日志:对外文案不能带「方舟」,
+			// 否则等于告诉客户端上游是谁,重发几次就能反推渠道池。
+			logger.LogError(c, "ark knowledge_search rejected: 知识库属于平台方舟账号，不对外开放")
+			return nil, types.NewErrorWithStatusCode(errors.New(types.MsgModelCapabilityUnsupported), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 	}
 	if err := rejectUnsupportedArkCapability(info, &request); err != nil {

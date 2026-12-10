@@ -13,6 +13,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -75,7 +76,8 @@ func TestArkKnowledgeSearchRejected(t *testing.T) {
 	request := dto.OpenAIResponsesRequest{Tools: json.RawMessage(`[{"type":"knowledge_search"}]`)}
 	_, err := (&Adaptor{}).ConvertOpenAIResponsesRequest(c, info, request)
 	require.Error(t, err)
-	require.Contains(t, err.Error(), "知识库属于平台方舟账号")
+	require.Contains(t, err.Error(), types.MsgModelCapabilityUnsupported)
+	require.NotContains(t, err.Error(), "方舟")
 }
 
 func TestArkResponsesBetaHeaders(t *testing.T) {

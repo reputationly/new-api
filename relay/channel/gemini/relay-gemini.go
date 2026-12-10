@@ -598,7 +598,7 @@ func CovertOpenAI2Gemini(c *gin.Context, textRequest dto.GeneralOpenAIRequest, i
 
 				// 校验 MimeType 是否在 Gemini 支持的白名单中
 				if _, ok := geminiSupportedMimeTypes[strings.ToLower(mimeType)]; !ok {
-					return nil, fmt.Errorf("mime type is not supported by Gemini: '%s', url: '%s', supported types are: %v", mimeType, source.GetIdentifier(), getSupportedMimeTypesList())
+					return nil, fmt.Errorf("mime type is not supported: '%s', url: '%s', supported types are: %v", mimeType, source.GetIdentifier(), getSupportedMimeTypesList())
 				}
 
 				parts = append(parts, dto.GeminiPart{
@@ -1457,14 +1457,14 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 		if geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
 			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", *geminiResponse.PromptFeedback.BlockReason))
 			newAPIError = types.NewOpenAIError(
-				errors.New("request blocked by Gemini API: "+*geminiResponse.PromptFeedback.BlockReason),
+				errors.New("request blocked by content policy: "+*geminiResponse.PromptFeedback.BlockReason),
 				types.ErrorCodePromptBlocked,
 				http.StatusBadRequest,
 			)
 		} else {
 			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, "gemini_empty_candidates")
 			newAPIError = types.NewOpenAIError(
-				errors.New("empty response from Gemini API"),
+				errors.New("empty response from the model"),
 				types.ErrorCodeEmptyResponse,
 				http.StatusInternalServerError,
 			)
@@ -1709,7 +1709,7 @@ func geminiInlinePartFromString(c *gin.Context, s string) (dto.GeminiPart, error
 		return dto.GeminiPart{}, fmt.Errorf("get file data from '%s' failed: %w", source.GetIdentifier(), err)
 	}
 	if _, ok := geminiSupportedMimeTypes[strings.ToLower(mimeType)]; !ok {
-		return dto.GeminiPart{}, fmt.Errorf("mime type is not supported by Gemini: '%s'", mimeType)
+		return dto.GeminiPart{}, fmt.Errorf("mime type is not supported: '%s'", mimeType)
 	}
 	return dto.GeminiPart{
 		InlineData: &dto.GeminiInlineData{MimeType: mimeType, Data: base64Data},
@@ -1785,10 +1785,10 @@ func GeminiImageChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	if len(geminiResponse.Candidates) == 0 {
 		if geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
 			return nil, types.NewOpenAIError(
-				errors.New("request blocked by Gemini API: "+*geminiResponse.PromptFeedback.BlockReason),
+				errors.New("request blocked by content policy: "+*geminiResponse.PromptFeedback.BlockReason),
 				types.ErrorCodePromptBlocked, http.StatusBadRequest)
 		}
-		return nil, types.NewOpenAIError(errors.New("empty response from Gemini API"),
+		return nil, types.NewOpenAIError(errors.New("empty response from the model"),
 			types.ErrorCodeEmptyResponse, http.StatusInternalServerError)
 	}
 

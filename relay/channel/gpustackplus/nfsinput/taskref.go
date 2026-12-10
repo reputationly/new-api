@@ -213,7 +213,7 @@ func resolveProxiedTaskContent(task *model.Task) (string, http.Header, string, e
 		// 渠道配置的代理(如 OpenAI/Sora 出海),与 VideoProxy 取产物时一致
 		return realURL, header, channel.GetSetting().Proxy, nil
 	default:
-		return "", nil, "", fmt.Errorf("被引用任务 %s 的产物存储于渠道类型 %d 的代理端点,需该渠道实时鉴权解析,暂不支持作为跨渠道(非 gpustackplus)引用输入;建议对该上游启用媒体存储(OBS)落盘后再引用", task.TaskID, channel.Type)
+		return "", nil, "", fmt.Errorf("被引用任务 %s 的产物暂不支持作为引用输入，请先启用媒体存储后再引用", task.TaskID)
 	}
 }
 

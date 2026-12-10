@@ -206,7 +206,7 @@ func (a *Adaptor) convertSpeechRequest(c *gin.Context, info *relaycommon.RelayIn
 	if request.StreamFormat != "" {
 		// 门面是「提交 → 轮询 → 取成品」的异步任务,拿不到增量音频帧;与其吐一份
 		// 伪装成流的整包,不如明确拒绝,让客户端自己决定降级。
-		return nil, errors.New("gpustackplus 语音合成暂不支持流式(stream_format),请去掉该参数")
+		return nil, errors.New("语音合成暂不支持流式(stream_format)，请去掉该参数")
 	}
 
 	body := map[string]any{

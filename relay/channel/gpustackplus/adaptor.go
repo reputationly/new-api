@@ -283,7 +283,7 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
 	// 成品只落 SFS,必须经 OBS 才能对外提供 URL——存储关闭时提前拒绝,不占用 GPU。
 	if !mediastore.Enabled() {
-		return nil, errors.New("媒体存储(OBS)未启用,gpustackplus 渠道无法对外提供成品 URL,请先在系统设置启用")
+		return nil, errors.New("媒体存储未启用，暂无法对外提供成品 URL，请联系管理员")
 	}
 	if strings.TrimSpace(request.Prompt) == "" {
 		return nil, errors.New("prompt is required")
@@ -401,7 +401,7 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		body["input_refs"] = refs
 		setImageShape()
 	default:
-		return nil, errors.New("gpustackplus 图片链路仅支持 /v1/images/generations 与 /v1/images/edits")
+		return nil, errors.New("图片生成仅支持 /v1/images/generations 与 /v1/images/edits")
 	}
 	return body, nil
 }
@@ -682,7 +682,7 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	}
 	if info.RelayMode != relayconstant.RelayModeImagesGenerations &&
 		info.RelayMode != relayconstant.RelayModeImagesEdits {
-		return nil, types.NewError(errors.New("gpustackplus 图片链路仅支持 /v1/images/generations 与 /v1/images/edits"), types.ErrorCodeInvalidRequest)
+		return nil, types.NewError(errors.New("图片生成仅支持 /v1/images/generations 与 /v1/images/edits"), types.ErrorCodeInvalidRequest)
 	}
 
 	// 1) 读提交响应,取 upstream task_id。
@@ -918,7 +918,7 @@ func (a *Adaptor) GetChannelName() string { return ChannelName }
 // 转写 / 翻译(audio/transcriptions、audio/translations)门面没有对应能力,不支持。
 func (a *Adaptor) ConvertAudioRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.AudioRequest) (io.Reader, error) {
 	if info.RelayMode != relayconstant.RelayModeAudioSpeech {
-		return nil, errors.New("gpustackplus 音频链路仅支持 /v1/audio/speech")
+		return nil, errors.New("音频生成仅支持 /v1/audio/speech")
 	}
 	reader, err := a.convertSpeechRequest(c, info, request)
 	if err != nil {

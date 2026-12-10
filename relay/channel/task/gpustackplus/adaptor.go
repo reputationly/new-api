@@ -218,7 +218,7 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	// 不占用 GPU 渲染一个交付不出去的成品。
 	if !mediastore.Enabled() {
 		return service.TaskErrorWrapper(
-			fmt.Errorf("媒体存储(OBS)未启用,gpustackplus 渠道无法对外提供成品 URL,请先在系统设置启用"),
+			fmt.Errorf("媒体存储未启用，暂无法对外提供成品 URL，请联系管理员"),
 			"media_storage_disabled", http.StatusServiceUnavailable)
 	}
 	if taskErr := relaycommon.ValidateBasicTaskRequest(c, info, taskActionOf(c)); taskErr != nil {

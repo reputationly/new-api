@@ -10,6 +10,15 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
+// MsgModelCapabilityUnsupported 是「请求要求了当前模型不提供的内置能力」（联网搜索、
+// Anthropic 服务端工具等）的统一对外文案。
+//
+// 为什么必须是一句所有入口完全相同的固定文案：同一个客户端请求会按渠道被翻译成不同
+// 上游格式，能力缺口也因此在不同的地方被拦下。若各入口各写一句、文案里还带上游厂商名
+// （旧文案写着「方舟」「Claude」），客户端只要重发几次收集不同的报错，就能反推出上游是
+// 谁、渠道池有几个。真实原因（哪个渠道没开开关、哪个工具类型不可转换）只进服务端日志。
+const MsgModelCapabilityUnsupported = "该模型不支持请求中的内置工具或联网搜索能力，请移除相关参数后重试"
+
 type OpenAIError struct {
 	Message  string          `json:"message"`
 	Type     string          `json:"type"`

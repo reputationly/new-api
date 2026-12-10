@@ -7,6 +7,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -20,7 +21,14 @@ func arkWebSearchBlocked(channelType int, settings dto.ChannelOtherSettings) boo
 }
 
 func arkWebSearchGateError() *types.NewAPIError {
-	return types.NewErrorWithStatusCode(errors.New("该渠道未开通方舟联网搜索，不支持联网搜索（web_search）"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	return types.NewErrorWithStatusCode(errors.New(types.MsgModelCapabilityUnsupported), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+}
+
+// arkWebSearchRejected 把真实原因（哪条入口触发、渠道闸门没开）写进服务端日志，
+// 对外只回统一文案：文案里出现「方舟」等于直接告诉客户端上游是谁。
+func arkWebSearchRejected(c *gin.Context, detail string) *types.NewAPIError {
+	logger.LogError(c, "ark web_search gate: 渠道未开启 ark_web_search_enabled，拒绝 "+detail)
+	return arkWebSearchGateError()
 }
 
 func rejectArkWebSearchIfNeeded(c *gin.Context, request any) *types.NewAPIError {
@@ -31,19 +39,19 @@ func rejectArkWebSearchIfNeeded(c *gin.Context, request any) *types.NewAPIError 
 	switch req := request.(type) {
 	case *dto.GeneralOpenAIRequest:
 		if req != nil && req.WebSearchOptions != nil {
-			return arkWebSearchGateError()
+			return arkWebSearchRejected(c, "chat.completions web_search_options")
 		}
 	case dto.GeneralOpenAIRequest:
 		if req.WebSearchOptions != nil {
-			return arkWebSearchGateError()
+			return arkWebSearchRejected(c, "chat.completions web_search_options")
 		}
 	case *dto.OpenAIResponsesRequest:
 		if responsesToolsHaveWebSearch(req.Tools) {
-			return arkWebSearchGateError()
+			return arkWebSearchRejected(c, "responses tools.web_search")
 		}
 	case dto.OpenAIResponsesRequest:
 		if responsesToolsHaveWebSearch(req.Tools) {
-			return arkWebSearchGateError()
+			return arkWebSearchRejected(c, "responses tools.web_search")
 		}
 	}
 	return nil
@@ -91,6 +99,7 @@ func rejectTaskArkWebSearchIfNeeded(channelType int, settings dto.ChannelOtherSe
 		return nil
 	}
 	if taskMetadataHasWebSearch(metadata) {
+		common.SysLog("ark web_search gate: 渠道未开启 ark_web_search_enabled，拒绝任务 metadata.tools")
 		return arkWebSearchGateError()
 	}
 	return nil

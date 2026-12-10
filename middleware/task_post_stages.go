@@ -93,7 +93,7 @@ func TaskPostStages() gin.HandlerFunc {
 		// 服务端再守一次：直连调用方没有前端。
 		if genModel, _ := body["model"].(string); !common.IsPipelineVideoModel(genModel) {
 			abortWithTaskError(c, fmt.Sprintf(
-				"post_stages 需要自建引擎的生成段（当前 %q 不支持），请改用自建（gpustackplus）模型", genModel))
+				"post_stages 需要自建引擎的生成段（当前 %q 不支持），请改用自建引擎的模型", genModel))
 			return
 		}
 		// 声明的模型必须对**当前用户分组**可用。前端过滤过不等于服务端安全：

@@ -146,7 +146,10 @@ func TestClaudeToOpenAIRequestRejectsBuiltinTools(t *testing.T) {
 				Tools: []any{map[string]any{"name": "Read", "input_schema": map[string]any{"type": "object"}}, tool},
 			}, claudeConversionRelayInfo())
 			require.Error(t, err)
-			require.Contains(t, err.Error(), tool["type"].(string))
+			// 对外文案与方舟闸门入口必须完全一致，且不带「Claude」这类渠道指纹：
+			// 同一请求落到不同渠道时若文案不同，客户端重发几次就能反推渠道池。
+			require.Equal(t, types.MsgModelCapabilityUnsupported, err.Error())
+			require.NotContains(t, err.Error(), "Claude")
 
 			// claude_handler 会再包一层 NewError,400 与不重试必须穿透保留
 			apiErr := types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
