@@ -251,6 +251,8 @@ const EditChannelModal = (props) => {
     ark_asset_endpoint: '',
     ark_asset_project_name: '',
     ark_asset_protocol: '',
+    ark_asset_auth: '',
+    ark_image_api: '',
     // 字段透传控制默认值
     allow_service_tier: false,
     ark_web_search_enabled: false,
@@ -524,6 +526,21 @@ const EditChannelModal = (props) => {
     setAdvancedSettingsOpen(open);
     localStorage.setItem(ADVANCED_SETTINGS_EXPANDED_KEY, String(open));
   };
+
+  // 高级设置面板里的字段是懒挂载的：编辑模式下 setValues 在面板打开前已执行，
+  // 后挂载的 field 拿不到值（表现为素材库等高级设置在编辑时不回显）。
+  // 面板每次打开后等字段挂载完，用 inputs 镜像同步一次表单状态。
+  useEffect(() => {
+    if (!advancedSettingsOpen) return;
+    const timer = setTimeout(() => {
+      if (formApiRef.current) {
+        formApiRef.current.setValues(inputs);
+      }
+    }, 0);
+    return () => clearTimeout(timer);
+    // 仅在打开动作发生时同步一次；inputs 已由各 onChange 实时镜像，不会因这次同步丢用户输入。
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [advancedSettingsOpen]);
   const formContainerRef = useRef(null);
   const doubaoApiClickCountRef = useRef(0);
   const initialBaseUrlRef = useRef('');
@@ -1034,9 +1051,12 @@ const EditChannelModal = (props) => {
           data.ark_asset_project_name =
             parsedSettings.ark_asset_project_name || '';
           data.ark_asset_protocol = parsedSettings.ark_asset_protocol || '';
+          data.ark_asset_auth = parsedSettings.ark_asset_auth || '';
+          data.ark_image_api = parsedSettings.ark_image_api || '';
           // 读取字段透传控制设置
           data.allow_service_tier = parsedSettings.allow_service_tier || false;
-          data.ark_web_search_enabled = parsedSettings.ark_web_search_enabled || false;
+          data.ark_web_search_enabled =
+            parsedSettings.ark_web_search_enabled || false;
           data.disable_store = parsedSettings.disable_store || false;
           data.allow_safety_identifier =
             parsedSettings.allow_safety_identifier || false;
@@ -2135,6 +2155,8 @@ const EditChannelModal = (props) => {
     delete localInputs.ark_asset_endpoint;
     delete localInputs.ark_asset_project_name;
     delete localInputs.ark_asset_protocol;
+    delete localInputs.ark_asset_auth;
+    delete localInputs.ark_image_api;
     // 顶层的 vertex_key_type 不应发送给后端
     delete localInputs.vertex_key_type;
     // 顶层的 aws_key_type 不应发送给后端
@@ -2869,6 +2891,37 @@ const EditChannelModal = (props) => {
                           '需先在火山方舟控制台开通联网内容插件/豆包搜索；未开通时上游会对失败请求照常计 token 费',
                         )}
                       />
+                      {inputs.type === 45 && (
+                        <Form.Select
+                          field='ark_image_api'
+                          label={t('图片接口路径')}
+                          optionList={[
+                            {
+                              label: t(
+                                '火山官方（/api/v3/images/generations）',
+                              ),
+                              value: '',
+                            },
+                            {
+                              label: t(
+                                'OpenAI 兼容（/v1/images/generations，界云等）',
+                              ),
+                              value: 'openai',
+                            },
+                          ]}
+                          value={inputs.ark_image_api || ''}
+                          style={{ width: '100%' }}
+                          onChange={(value) =>
+                            handleChannelOtherSettingsChange(
+                              'ark_image_api',
+                              value,
+                            )
+                          }
+                          extraText={t(
+                            '界云等兼容网关只实现 OpenAI 风格的 /v1 图片接口；火山官方用 /api/v3 路径。请求体不变',
+                          )}
+                        />
+                      )}
                       <div className='mt-4 mb-2 text-sm font-medium text-gray-700'>
                         {t('参考素材库')}
                       </div>
@@ -2884,7 +2937,7 @@ const EditChannelModal = (props) => {
                           )
                         }
                         extraText={t(
-                          '开启后，请求里的图片与视频链接会并发上传到素材库，等处理完成后以 asset:// 调用生成，避免 Seedance 对直传人脸素材的拦截。提交会多等几秒（图片约 5 秒）',
+                          '开启后，Seedance 视频请求里的参考图/参考视频链接会并发上传到素材库，等处理完成后以 asset:// 调用生成，避免 Seedance 对直传人脸素材的拦截。提交会多等几秒（图片约 5 秒）。生图（Seedream）不支持素材库，不受影响',
                         )}
                       />
                       {inputs.ark_asset_enabled && (
@@ -2924,9 +2977,46 @@ const EditChannelModal = (props) => {
                               )
                             }
                           />
+                          {resolveArkAssetProtocol(inputs) !==
+                            'ecloud-rest' && (
+                            <Form.Select
+                              field='ark_asset_auth'
+                              label={t('素材库鉴权方式')}
+                              optionList={[
+                                {
+                                  label: t(
+                                    '自动（填了 AK/SK 用签名，否则用渠道 API Key）',
+                                  ),
+                                  value: '',
+                                },
+                                {
+                                  label: t(
+                                    '渠道 API Key（Bearer，界云等兼容网关）',
+                                  ),
+                                  value: 'bearer',
+                                },
+                                {
+                                  label: t('AK/SK 签名（火山官方必须）'),
+                                  value: 'aksk',
+                                },
+                              ]}
+                              value={inputs.ark_asset_auth || ''}
+                              style={{ width: '100%' }}
+                              onChange={(value) =>
+                                handleChannelOtherSettingsChange(
+                                  'ark_asset_auth',
+                                  value,
+                                )
+                              }
+                              extraText={t(
+                                '兼容网关的素材空间通常按 API Key 隔离，素材创建与视频生成必须用同一把 Key',
+                              )}
+                            />
+                          )}
                           <Form.Input
                             field='ark_asset_access_key'
                             label={t('Access Key (AK)')}
+                            disabled={inputs.ark_asset_auth === 'bearer'}
                             placeholder={
                               resolveArkAssetProtocol(inputs) === 'ecloud-rest'
                                 ? t('移动云 AccessKey')
@@ -2944,13 +3034,18 @@ const EditChannelModal = (props) => {
                                 ? t(
                                     '移动云统一签名必须给 AK/SK，没有回落到渠道 API Key 的退路。AK/SK 与上面的渠道 API Key 必须属于同一个移动云账号，否则生成时会报素材不存在（asset not found）',
                                   )
-                                : t(
-                                    '火山官方素材接口只支持 AK/SK 签名。AK/SK 都留空时，改用本渠道的 API Key 走 Bearer 鉴权（仅界云等兼容网关支持）',
-                                  )
+                                : inputs.ark_asset_auth === 'bearer'
+                                  ? t(
+                                      '当前鉴权方式为渠道 API Key，AK/SK 不使用',
+                                    )
+                                  : t(
+                                      '火山官方素材接口只支持 AK/SK 签名。AK/SK 都留空时，改用本渠道的 API Key 走 Bearer 鉴权（仅界云等兼容网关支持）',
+                                    )
                             }
                           />
                           <Form.Input
                             field='ark_asset_secret_key'
+                            disabled={inputs.ark_asset_auth === 'bearer'}
                             label={t('Secret Key (SK)')}
                             placeholder={
                               inputs.ark_asset_secret_key_set

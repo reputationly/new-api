@@ -51,6 +51,7 @@ import PaymentSetting from '../../components/settings/PaymentSetting';
 import ModelDeploymentSetting from '../../components/settings/ModelDeploymentSetting';
 import PerformanceSetting from '../../components/settings/PerformanceSetting';
 import MediaStorageSetting from '../../components/settings/MediaStorageSetting';
+import ArkAssetSetting from '../../components/settings/ArkAssetSetting';
 
 const Setting = () => {
   const { t } = useTranslation();
@@ -182,6 +183,16 @@ const Setting = () => {
       ),
       content: <MediaStorageSetting />,
       itemKey: 'media-storage',
+    });
+    panes.push({
+      tab: (
+        <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+          <HardDrive size={18} />
+          {t('素材库')}
+        </span>
+      ),
+      content: <ArkAssetSetting />,
+      itemKey: 'ark-asset',
     });
     panes.push({
       tab: (

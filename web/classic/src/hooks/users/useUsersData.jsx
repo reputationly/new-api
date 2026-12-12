@@ -49,6 +49,7 @@ export const useUsersData = () => {
     searchGroup: '',
     searchKycStatus: '',
     searchEnterpriseStatus: '',
+    searchArkAsset: '',
   };
 
   // Form API reference
@@ -62,6 +63,7 @@ export const useUsersData = () => {
       searchGroup: formValues.searchGroup || '',
       searchKycStatus: formValues.searchKycStatus || '',
       searchEnterpriseStatus: formValues.searchEnterpriseStatus || '',
+      searchArkAsset: formValues.searchArkAsset || '',
     };
   };
 
@@ -76,10 +78,19 @@ export const useUsersData = () => {
   // Load users data
   const loadUsers = async (startIdx, pageSize) => {
     setLoading(true);
-    const { searchKycStatus, searchEnterpriseStatus } = getFormValues();
-    const kycParam = searchKycStatus !== '' ? `&kyc_status=${searchKycStatus}` : '';
-    const entParam = searchEnterpriseStatus !== '' ? `&enterprise_status=${searchEnterpriseStatus}` : '';
-    const res = await API.get(`/api/user/?p=${startIdx}&page_size=${pageSize}${kycParam}${entParam}`);
+    const { searchKycStatus, searchEnterpriseStatus, searchArkAsset } =
+      getFormValues();
+    const kycParam =
+      searchKycStatus !== '' ? `&kyc_status=${searchKycStatus}` : '';
+    const entParam =
+      searchEnterpriseStatus !== ''
+        ? `&enterprise_status=${searchEnterpriseStatus}`
+        : '';
+    const arkParam =
+      searchArkAsset !== '' ? `&ark_asset=${searchArkAsset}` : '';
+    const res = await API.get(
+      `/api/user/?p=${startIdx}&page_size=${pageSize}${kycParam}${entParam}${arkParam}`,
+    );
     const { success, message, data } = res.data;
     if (success) {
       const newPageData = data.items;
@@ -100,6 +111,7 @@ export const useUsersData = () => {
     searchGroup = null,
     searchKycStatus = null,
     searchEnterpriseStatus = null,
+    searchArkAsset = null,
   ) => {
     // If no parameters passed, get values from form
     if (
@@ -113,23 +125,31 @@ export const useUsersData = () => {
       searchGroup = formValues.searchGroup;
       searchKycStatus = formValues.searchKycStatus;
       searchEnterpriseStatus = formValues.searchEnterpriseStatus;
+      searchArkAsset = formValues.searchArkAsset;
     }
 
     if (
       searchKeyword === '' &&
       searchGroup === '' &&
       searchKycStatus === '' &&
-      searchEnterpriseStatus === ''
+      searchEnterpriseStatus === '' &&
+      searchArkAsset === ''
     ) {
       // If keyword is blank, load files instead
       await loadUsers(startIdx, pageSize);
       return;
     }
     setSearching(true);
-    const kycParam = searchKycStatus !== '' ? `&kyc_status=${searchKycStatus}` : '';
-    const entParam = searchEnterpriseStatus !== '' ? `&enterprise_status=${searchEnterpriseStatus}` : '';
+    const kycParam =
+      searchKycStatus !== '' ? `&kyc_status=${searchKycStatus}` : '';
+    const entParam =
+      searchEnterpriseStatus !== ''
+        ? `&enterprise_status=${searchEnterpriseStatus}`
+        : '';
+    const arkParam =
+      searchArkAsset !== '' ? `&ark_asset=${searchArkAsset}` : '';
     const res = await API.get(
-      `/api/user/search?keyword=${searchKeyword}&group=${searchGroup}${kycParam}${entParam}&p=${startIdx}&page_size=${pageSize}`,
+      `/api/user/search?keyword=${searchKeyword}&group=${searchGroup}${kycParam}${entParam}${arkParam}&p=${startIdx}&page_size=${pageSize}`,
     );
     const { success, message, data } = res.data;
     if (success) {
@@ -214,11 +234,28 @@ export const useUsersData = () => {
   // Handle page change
   const handlePageChange = (page) => {
     setActivePage(page);
-    const { searchKeyword, searchGroup, searchKycStatus, searchEnterpriseStatus } = getFormValues();
-    if (searchKeyword === '' && searchGroup === '' && searchKycStatus === '' && searchEnterpriseStatus === '') {
+    const {
+      searchKeyword,
+      searchGroup,
+      searchKycStatus,
+      searchEnterpriseStatus,
+    } = getFormValues();
+    if (
+      searchKeyword === '' &&
+      searchGroup === '' &&
+      searchKycStatus === '' &&
+      searchEnterpriseStatus === ''
+    ) {
       loadUsers(page, pageSize).then();
     } else {
-      searchUsers(page, pageSize, searchKeyword, searchGroup, searchKycStatus, searchEnterpriseStatus).then();
+      searchUsers(
+        page,
+        pageSize,
+        searchKeyword,
+        searchGroup,
+        searchKycStatus,
+        searchEnterpriseStatus,
+      ).then();
     }
   };
 
@@ -249,11 +286,28 @@ export const useUsersData = () => {
 
   // Refresh data
   const refresh = async (page = activePage) => {
-    const { searchKeyword, searchGroup, searchKycStatus, searchEnterpriseStatus } = getFormValues();
-    if (searchKeyword === '' && searchGroup === '' && searchKycStatus === '' && searchEnterpriseStatus === '') {
+    const {
+      searchKeyword,
+      searchGroup,
+      searchKycStatus,
+      searchEnterpriseStatus,
+    } = getFormValues();
+    if (
+      searchKeyword === '' &&
+      searchGroup === '' &&
+      searchKycStatus === '' &&
+      searchEnterpriseStatus === ''
+    ) {
       await loadUsers(page, pageSize);
     } else {
-      await searchUsers(page, pageSize, searchKeyword, searchGroup, searchKycStatus, searchEnterpriseStatus);
+      await searchUsers(
+        page,
+        pageSize,
+        searchKeyword,
+        searchGroup,
+        searchKycStatus,
+        searchEnterpriseStatus,
+      );
     }
   };
 

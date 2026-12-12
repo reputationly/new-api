@@ -192,6 +192,16 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         to: '/personal',
       },
       {
+        text: t('我的素材库'),
+        itemKey: 'arkAssets',
+        to: '/console/ark-assets',
+      },
+      {
+        text: t('访问凭据'),
+        itemKey: 'arkCredentials',
+        to: '/console/ark-credentials',
+      },
+      {
         text: withUnreadBadge(t('我的工单'), userUnread),
         itemKey: 'myfeedback',
         to: '/console/myfeedback',
@@ -205,8 +215,12 @@ const SiderBar = ({ onNavigate = () => {} }) => {
       // 密码走企业重置）。只读子账户的个人中心仅保留剩余必要入口。
       if (
         isSubAccount &&
-        (item.itemKey === 'topup' || item.itemKey === 'personal')
+        (item.itemKey === 'topup' ||
+          item.itemKey === 'personal' ||
+          item.itemKey === 'arkCredentials')
       ) {
+        // 「我的素材库」子账号保留（只读查看主账号素材）；「访问凭据」隐藏——
+        // 凭据是主账号资产。
         return false;
       }
       return configVisible;
@@ -292,6 +306,12 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         text: t('用户管理'),
         itemKey: 'user',
         to: '/user',
+        className: isAdmin() ? '' : 'tableHiddle',
+      },
+      {
+        text: t('素材库管理'),
+        itemKey: 'arkAssetsAdmin',
+        to: '/console/ark-assets-admin',
         className: isAdmin() ? '' : 'tableHiddle',
       },
       {

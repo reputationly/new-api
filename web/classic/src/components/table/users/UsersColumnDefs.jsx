@@ -281,6 +281,7 @@ const renderOperations = (
     showResetPasskeyModal,
     showResetTwoFAModal,
     showUserSubscriptionsModal,
+    showArkAssetPermissionModal,
     t,
   },
 ) => {
@@ -304,6 +305,11 @@ const renderOperations = (
         },
       ]
     : [
+        {
+          node: 'item',
+          name: t('素材库权限'),
+          onClick: () => showArkAssetPermissionModal(record),
+        },
         {
           node: 'item',
           name: t('订阅管理'),
@@ -400,6 +406,7 @@ export const getUsersColumns = ({
   showResetPasskeyModal,
   showResetTwoFAModal,
   showUserSubscriptionsModal,
+  showArkAssetPermissionModal,
 }) => {
   return [
     {
@@ -496,6 +503,7 @@ export const getUsersColumns = ({
           showResetPasskeyModal,
           showResetTwoFAModal,
           showUserSubscriptionsModal,
+          showArkAssetPermissionModal,
           t,
         }),
     },

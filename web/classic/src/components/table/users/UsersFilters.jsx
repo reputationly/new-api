@@ -29,6 +29,13 @@ const KYC_STATUS_OPTIONS = (t) => [
   { label: t('已拒绝'), value: '3' },
 ];
 
+const ARK_ASSET_OPTIONS = (t) => [
+  { label: t('全部'), value: '' },
+  { label: t('素材库已授权'), value: 'granted' },
+  { label: t('素材库已冻结'), value: 'frozen' },
+  { label: t('有素材'), value: 'has_assets' },
+];
+
 const ENTERPRISE_STATUS_OPTIONS = (t) => [
   { label: t('全部'), value: '' },
   { label: t('未认证'), value: '0' },
@@ -126,6 +133,22 @@ const UsersFilters = ({
             insetLabel={t('企业认证')}
             placeholder={t('企业认证状态')}
             optionList={ENTERPRISE_STATUS_OPTIONS(t)}
+            onChange={() => {
+              setTimeout(() => {
+                searchUsers(1, pageSize);
+              }, 100);
+            }}
+            className='w-full'
+            pure
+            size='small'
+          />
+        </div>
+        <div className='w-full md:w-44'>
+          <Form.Select
+            field='searchArkAsset'
+            insetLabel={t('素材库')}
+            placeholder={t('素材库')}
+            optionList={ARK_ASSET_OPTIONS(t)}
             onChange={() => {
               setTimeout(() => {
                 searchUsers(1, pageSize);

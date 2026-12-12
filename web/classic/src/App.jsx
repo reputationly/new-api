@@ -18,7 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import React, { lazy, Suspense, useContext, useMemo } from 'react';
-import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
+import {
+  Navigate,
+  Route,
+  Routes,
+  useLocation,
+  useParams,
+} from 'react-router-dom';
 import Loading from './components/common/ui/Loading';
 import User from './pages/User';
 import { AuthRedirect, PrivateRoute, AdminRoute, RootRoute } from './helpers';
@@ -69,6 +75,10 @@ import SetupCheck from './components/layout/SetupCheck';
 
 const Home = lazy(() => import('./pages/Home'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
+const ArkAssets = lazy(() => import('./pages/ArkAssets'));
+const ArkCredentials = lazy(() => import('./pages/ArkCredentials'));
+const ArkAssetsAdmin = lazy(() => import('./pages/ArkAssetsAdmin'));
+const ArkLivenessDone = lazy(() => import('./pages/ArkLivenessDone'));
 const About = lazy(() => import('./pages/About'));
 const Assistant = lazy(() => import('./pages/Assistant'));
 const UserAgreement = lazy(() => import('./pages/UserAgreement'));
@@ -411,6 +421,44 @@ function App() {
                 ) : (
                   <Setting />
                 )}
+              </Suspense>
+            </AdminRoute>
+          }
+        />
+        <Route
+          path='/ark-liveness/done'
+          element={
+            <Suspense fallback={<Loading></Loading>} key={location.pathname}>
+              <ArkLivenessDone />
+            </Suspense>
+          }
+        />
+        <Route
+          path='/console/ark-assets'
+          element={
+            <PrivateRoute>
+              <Suspense fallback={<Loading></Loading>} key={location.pathname}>
+                <ArkAssets />
+              </Suspense>
+            </PrivateRoute>
+          }
+        />
+        <Route
+          path='/console/ark-credentials'
+          element={
+            <PrivateRoute>
+              <Suspense fallback={<Loading></Loading>} key={location.pathname}>
+                <ArkCredentials />
+              </Suspense>
+            </PrivateRoute>
+          }
+        />
+        <Route
+          path='/console/ark-assets-admin'
+          element={
+            <AdminRoute>
+              <Suspense fallback={<Loading></Loading>} key={location.pathname}>
+                <ArkAssetsAdmin />
               </Suspense>
             </AdminRoute>
           }

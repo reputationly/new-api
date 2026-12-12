@@ -32,6 +32,7 @@ import DeleteUserModal from './modals/DeleteUserModal';
 import ResetPasskeyModal from './modals/ResetPasskeyModal';
 import ResetTwoFAModal from './modals/ResetTwoFAModal';
 import UserSubscriptionsModal from './modals/UserSubscriptionsModal';
+import ArkAssetPermissionModal from './modals/ArkAssetPermissionModal';
 
 const UsersTable = (usersData) => {
   const {
@@ -102,6 +103,12 @@ const UsersTable = (usersData) => {
     setShowUserSubscriptionsModal(true);
   };
 
+  const [showArkAssetPermModal, setShowArkAssetPermModal] = useState(false);
+  const showArkAssetPermissionUserModal = (user) => {
+    setModalUser(user);
+    setShowArkAssetPermModal(true);
+  };
+
   // Modal confirm handlers
   const handlePromoteConfirm = () => {
     manageUser(modalUser.id, 'promote', modalUser);
@@ -141,6 +148,7 @@ const UsersTable = (usersData) => {
       showResetPasskeyModal: showResetPasskeyUserModal,
       showResetTwoFAModal: showResetTwoFAUserModal,
       showUserSubscriptionsModal: showUserSubscriptionsUserModal,
+      showArkAssetPermissionModal: showArkAssetPermissionUserModal,
     });
   }, [
     t,
@@ -253,6 +261,11 @@ const UsersTable = (usersData) => {
         t={t}
       />
 
+      <ArkAssetPermissionModal
+        userId={modalUser?.id}
+        visible={showArkAssetPermModal}
+        onClose={() => setShowArkAssetPermModal(false)}
+      />
       <UserSubscriptionsModal
         visible={showUserSubscriptionsModal}
         onCancel={() => setShowUserSubscriptionsModal(false)}

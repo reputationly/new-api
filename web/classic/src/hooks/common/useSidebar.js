@@ -48,6 +48,8 @@ export const DEFAULT_ADMIN_CONFIG = {
     topup: true,
     personal: true,
     myfeedback: true,
+    arkAssets: true,
+    arkCredentials: true,
   },
   admin: {
     enabled: true,
@@ -68,6 +70,7 @@ export const DEFAULT_ADMIN_CONFIG = {
     subscription: true,
     reconcile: true,
     setting: true,
+    arkAssetsAdmin: true,
   },
 };
 
