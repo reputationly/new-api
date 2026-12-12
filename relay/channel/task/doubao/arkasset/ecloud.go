@@ -273,6 +273,11 @@ func (c *EcloudClient) GetAsset(ctx context.Context, id string) (*Asset, error) 
 	return asset, nil
 }
 
+// DeleteAsset 删除素材。与 GetAsset 同一路径形态（/asset/<id>），换 DELETE 方法。
+func (c *EcloudClient) DeleteAsset(ctx context.Context, id string) error {
+	return c.call(ctx, "DeleteAsset", http.MethodDelete, ecloudAssetPath+"/"+url.PathEscape(id), nil, nil)
+}
+
 // ecloudAssetStatus 移动云的状态是大写枚举（PROCESSING/ACTIVE/FAILED），方舟是首字母大写。
 // Uploader 的轮询只认同名常量，不归一化的话就永远等不到 Active——一路轮询到超时，
 // 失败素材也判不出来。

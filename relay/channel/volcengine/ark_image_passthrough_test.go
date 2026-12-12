@@ -91,3 +91,59 @@ func TestConvertImageRequestRejectsStreamAndDropsStreamFalse(t *testing.T) {
 	require.NotContains(t, string(data), `"stream"`)
 	require.Contains(t, string(data), `"sequential_image_generation":"auto"`)
 }
+
+func TestImageAPIPathSelection(t *testing.T) {
+	mkInfo := func(api string) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{
+			RelayMode: relayconstant.RelayModeImagesGenerations,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelBaseUrl:       "https://jieyun.cc",
+				ChannelOtherSettings: dto.ChannelOtherSettings{ArkImageAPI: api},
+			},
+		}
+	}
+	a := &Adaptor{}
+
+	url, err := a.GetRequestURL(mkInfo(""))
+	require.NoError(t, err)
+	require.Equal(t, "https://jieyun.cc/api/v3/images/generations", url)
+
+	url, err = a.GetRequestURL(mkInfo("openai"))
+	require.NoError(t, err)
+	require.Equal(t, "https://jieyun.cc/v1/images/generations", url)
+}
+
+// Seedream 不支持素材库：渠道打开「素材库」开关时生图请求必须原样转发，
+// 输出与开关关闭时逐字节一致（image/images 单值与数组、http 与 data: 都不动）。
+func TestArkAssetEnabledLeavesImageRequestUntouched(t *testing.T) {
+	mkInfo := func(enabled bool) *relaycommon.RelayInfo {
+		return &relaycommon.RelayInfo{
+			RelayMode: relayconstant.RelayModeImagesGenerations,
+			ChannelMeta: &relaycommon.ChannelMeta{
+				ChannelId: 9, ChannelBaseUrl: "https://ark.cn-beijing.volces.com", ApiKey: "sk-x",
+				ChannelOtherSettings: dto.ChannelOtherSettings{ArkAssetEnabled: enabled},
+			},
+		}
+	}
+	bodies := []string{
+		`{"model":"doubao-seedream-5-5-261028","prompt":"x","image":"https://x/1.jpg","size":"1024x1024"}`,
+		`{"model":"doubao-seedream-5-5-261028","prompt":"x","image":["https://x/1.jpg","https://x/2.jpg"]}`,
+		`{"model":"doubao-seedream-5-5-261028","prompt":"x","images":["https://x/1.jpg","data:image/png;base64,aGVsbG8="]}`,
+		`{"model":"doubao-seedream-5-5-261028","prompt":"x","image":"data:image/png;base64,aGVsbG8="}`,
+	}
+	for _, body := range bodies {
+		var reqOn, reqOff dto.ImageRequest
+		require.NoError(t, common.Unmarshal([]byte(body), &reqOn))
+		require.NoError(t, common.Unmarshal([]byte(body), &reqOff))
+		outOn, err := (&Adaptor{}).ConvertImageRequest(nil, mkInfo(true), reqOn)
+		require.NoError(t, err)
+		outOff, err := (&Adaptor{}).ConvertImageRequest(nil, mkInfo(false), reqOff)
+		require.NoError(t, err)
+		bOn, err := common.Marshal(outOn)
+		require.NoError(t, err)
+		bOff, err := common.Marshal(outOff)
+		require.NoError(t, err)
+		require.JSONEq(t, string(bOff), string(bOn), "开关开启时输出必须与关闭一致: %s", body)
+		require.NotContains(t, string(bOn), "asset://")
+	}
+}

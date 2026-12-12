@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/relay/channel/task/doubao/arkasset"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
@@ -55,6 +56,7 @@ func buildWithAssetsOn(t *testing.T, baseURL, raw string, settings dto.ChannelOt
 
 type assetCall struct {
 	scope     string
+	owner     string
 	groupName string
 	items     []arkasset.Item
 }
@@ -63,8 +65,8 @@ func stubAssets(t *testing.T, err error) *assetCall {
 	t.Helper()
 	call := &assetCall{}
 	orig := resolveArkAssets
-	resolveArkAssets = func(_ context.Context, _ arkasset.AssetAPI, scope, groupName string, items []arkasset.Item) (map[string]string, error) {
-		call.scope, call.groupName, call.items = scope, groupName, items
+	resolveArkAssets = func(_ context.Context, _ arkasset.AssetAPI, scope, owner, groupName string, _ arkasset.Recorder, items []arkasset.Item) (map[string]string, error) {
+		call.scope, call.owner, call.groupName, call.items = scope, owner, groupName, items
 		if err != nil {
 			return nil, err
 		}
@@ -99,7 +101,8 @@ func TestArkAssetsRewritesImagesAndVideosOnly(t *testing.T) {
 		{URL: "https://x/face.jpg", Type: arkasset.AssetTypeImage},
 		{URL: "https://x/ref.mp4", Type: arkasset.AssetTypeVideo},
 	}, call.items, "音频与已是 asset:// 的不入库")
-	require.Equal(t, "new-api-channel-7", call.groupName)
+	// 素材库按用户隔离后组名是每用户的（规格 §8）：未登录测试上下文 owner=0。
+	require.Equal(t, "newapi-auto-u0", call.groupName)
 
 	byRole := contentByRole(p.Content)
 	require.Equal(t, "asset://asset-a", byRole["reference_image"][0].ImageURL.URL)
@@ -242,4 +245,34 @@ func TestArkAssetsErrorMapping(t *testing.T) {
 			require.Equal(t, tc.skipRetry, types.IsSkipRetryError(apiErr))
 		})
 	}
+}
+
+// §15-6 认证开关打开且用户未认证 → 跳过入库、原样透传（开关本身是自动入库的总闸，
+// 不受素材库总开关影响）。
+func TestArkAssetsCertificationGatePassthrough(t *testing.T) {
+	settingsSnap := *system_setting.GetArkAssetLibrarySettings()
+	t.Cleanup(func() { *system_setting.GetArkAssetLibrarySettings() = settingsSnap })
+	system_setting.GetArkAssetLibrarySettings().AutoIngestRequireCertification = true
+
+	call := stubAssets(t, nil)
+	// 测试上下文 UserId=0（未登录/查无此人）→ 无资格 → 透传。
+	p, err := buildWithAssets(t, referenceRequest, dto.ChannelOtherSettings{ArkAssetEnabled: true})
+	require.NoError(t, err)
+	require.Nil(t, call.items, "未通过认证门槛时不得调用入库")
+	byRole := contentByRole(p.Content)
+	require.Equal(t, "https://x/face.jpg", byRole["reference_image"][0].ImageURL.URL,
+		"参考图必须原样透传")
+	require.Equal(t, "https://x/ref.mp4", byRole["reference_video"][0].VideoURL.URL)
+}
+
+// 开关关闭时行为不变（入库正常发生）——与上个用例互为对照。
+func TestArkAssetsCertificationGateOffStillIngests(t *testing.T) {
+	settingsSnap := *system_setting.GetArkAssetLibrarySettings()
+	t.Cleanup(func() { *system_setting.GetArkAssetLibrarySettings() = settingsSnap })
+	system_setting.GetArkAssetLibrarySettings().AutoIngestRequireCertification = false
+
+	call := stubAssets(t, nil)
+	_, err := buildWithAssets(t, referenceRequest, dto.ChannelOtherSettings{ArkAssetEnabled: true})
+	require.NoError(t, err)
+	require.NotEmpty(t, call.items, "开关关闭时入库照常")
 }

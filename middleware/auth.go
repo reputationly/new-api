@@ -295,6 +295,48 @@ func TokenAuthReadOnly() func(c *gin.Context) {
 	}
 }
 
+// ValidateTokenForRequest 令牌认证的可复用核心：ValidateUserToken + IP 白名单 +
+// 用户启用状态。不写任何响应，结果以 (token, userCache, errKind) 返回，调用方按自己的
+// 协议信封格式化错误（OpenAI 信封见 TokenAuth，火山信封见 ark_asset_auth.go）。
+// errKind: "" / "database" / "invalid" / "ip" / "banned"。
+func ValidateTokenForRequest(c *gin.Context, key string) (*model.Token, *model.UserBase, string) {
+	token, err := model.ValidateUserToken(key)
+	if err != nil {
+		if errors.Is(err, model.ErrDatabase) {
+			common.SysLog("ValidateTokenForRequest database error: " + err.Error())
+			return nil, nil, "database"
+		}
+		return nil, nil, "invalid"
+	}
+	if token == nil {
+		return nil, nil, "invalid"
+	}
+	allowIps := token.GetIpLimits()
+	if len(allowIps) > 0 {
+		clientIp := c.ClientIP()
+		ip := net.ParseIP(clientIp)
+		if ip == nil || !common.IsIpInCIDRList(ip, allowIps) {
+			return nil, nil, "ip"
+		}
+	}
+	userCache, err := model.GetUserCache(token.UserId)
+	if err != nil {
+		common.SysLog(fmt.Sprintf("ValidateTokenForRequest GetUserCache error for user %d: %v", token.UserId, err))
+		return nil, nil, "database"
+	}
+	if userCache.Status != common.UserStatusEnabled {
+		return nil, nil, "banned"
+	}
+	return token, userCache, ""
+}
+
+// NormalizeTokenKey 与 TokenAuth 同一套 key 预处理：去 sk- 前缀、取 - 分隔的第一段。
+func NormalizeTokenKey(key string) (string, []string) {
+	key = strings.TrimPrefix(key, "sk-")
+	parts := strings.Split(key, "-")
+	return parts[0], parts
+}
+
 func TokenAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// 先检测是否为ws

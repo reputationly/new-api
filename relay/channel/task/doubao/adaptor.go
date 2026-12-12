@@ -14,11 +14,15 @@ import (
 
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel"
+	"github.com/QuantumNous/new-api/relay/channel/task/doubao/arkasset"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/arkassetlib"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/pkg/errors"
@@ -118,6 +122,7 @@ type TaskAdaptor struct {
 	ChannelType int
 	apiKey      string
 	baseURL     string
+	arkPrivacy  *arkPrivacyRetry
 }
 
 func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
@@ -198,9 +203,83 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	return bytes.NewReader(data), nil
 }
 
-// DoRequest delegates to common helper.
+// DoRequest delegates to common helper. 命中上游人脸隐私拦截且本次有「无人脸直传」的
+// 图片时，把这些图补入库后同渠道重发一次（规格：漏判兜底，只重试一次）。
 func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, requestBody io.Reader) (*http.Response, error) {
-	return channel.DoTaskApiRequest(a, c, info, requestBody)
+	resp, err := channel.DoTaskApiRequest(a, c, info, requestBody)
+	if err != nil {
+		return nil, err
+	}
+	if !a.privacyRetryWanted(info) {
+		return resp, nil
+	}
+	bodyBytes, readErr := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if readErr != nil {
+		return nil, readErr
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		return resp, nil
+	}
+	if !bytes.Contains(bodyBytes, []byte("PrivacyInformation")) {
+		resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		return resp, nil
+	}
+	retryBody, n := a.ingestPrivacyPassthrough(c)
+	if n == 0 || retryBody == nil {
+		resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		return resp, nil
+	}
+	logger.LogInfo(c, fmt.Sprintf("ark asset: 上游人脸拦截，补入库 %d 张后重发", n))
+	second, err := channel.DoTaskApiRequest(a, c, info, bytes.NewReader(retryBody))
+	if err != nil {
+		// 重发失败（网络层）按第一次响应返回——第一次至少是一个明确的上游结论。
+		resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
+		return resp, nil
+	}
+	return second, nil
+}
+
+// privacyRetryWanted 是否需要进入兜底判定：开关开、有直传候选、开关设置存在。
+func (a *TaskAdaptor) privacyRetryWanted(info *relaycommon.RelayInfo) bool {
+	if a.arkPrivacy == nil || len(a.arkPrivacy.passthrough) == 0 {
+		return false
+	}
+	return system_setting.GetArkAssetLibrarySettings().PrivacyRetryEnabled
+}
+
+// ingestPrivacyPassthrough 把直传图片补入库并替换进 payload 重新序列化；识别缓存改写为有人脸。
+func (a *TaskAdaptor) ingestPrivacyPassthrough(c *gin.Context) ([]byte, int) {
+	st := a.arkPrivacy
+	items := make([]arkasset.Item, 0, len(st.passthrough))
+	for _, d := range st.passthrough {
+		key := ""
+		if d.ContentHex != "" {
+			key = "sha256:" + d.ContentHex
+		}
+		items = append(items, arkasset.Item{URL: d.URL, Type: arkasset.AssetTypeImage, Key: key})
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), arkAssetWaitTimeout)
+	defer cancel()
+	ids, err := resolveArkAssets(ctx, st.api, st.scope, st.owner, st.groupName, st.recorder, items)
+	if err != nil {
+		logger.LogWarn(c, "ark asset: 漏判兜底补入库失败："+err.Error())
+		return nil, 0
+	}
+	applyAssetIDs(st.body.Content, ids)
+	for _, d := range st.passthrough {
+		if d.ContentHex != "" {
+			if _, ok := ids[d.URL]; ok {
+				arkassetlib.WriteFaceDetectCache(d.ContentHex, "1")
+			}
+		}
+	}
+	data, err := common.Marshal(st.body)
+	if err != nil {
+		return nil, 0
+	}
+	return data, len(ids)
 }
 
 // DoResponse handles upstream response, returns taskID etc.

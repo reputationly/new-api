@@ -103,9 +103,17 @@ func SyncChannelCache(frequency int) {
 }
 
 func GetRandomSatisfiedChannel(group string, model string, retry int) (*Channel, error) {
+	return GetRandomSatisfiedChannelFiltered(group, model, retry, nil)
+}
+
+// GetRandomSatisfiedChannelFiltered 在 GetRandomSatisfiedChannel 之上加候选过滤器。
+// 过滤在计算优先级之前对候选集做：被滤掉的渠道不参与优先级分层与加权随机，
+// 仿佛它不在该分组里——这是素材库 scope 隔离要求的语义（asset:// 只能在同一
+// 素材库账号的渠道上使用）。
+func GetRandomSatisfiedChannelFiltered(group string, model string, retry int, filter func(*Channel) bool) (*Channel, error) {
 	// if memory cache is disabled, get channel directly from database
 	if !common.MemoryCacheEnabled {
-		return GetChannel(group, model, retry)
+		return GetChannelFiltered(group, model, retry, filter)
 	}
 
 	channelSyncLock.RLock()
@@ -126,6 +134,19 @@ func GetRandomSatisfiedChannel(group string, model string, retry int) (*Channel,
 
 	if len(channels) == 0 {
 		return nil, nil
+	}
+
+	if filter != nil {
+		filtered := make([]int, 0, len(channels))
+		for _, channelId := range channels {
+			if channel, ok := channelsIDM[channelId]; ok && filter(channel) {
+				filtered = append(filtered, channelId)
+			}
+		}
+		channels = filtered
+		if len(channels) == 0 {
+			return nil, nil
+		}
 	}
 
 	if len(channels) == 1 {

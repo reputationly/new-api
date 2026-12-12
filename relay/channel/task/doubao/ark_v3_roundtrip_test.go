@@ -317,3 +317,40 @@ func TestArkV3RoundTripSeedance25Params(t *testing.T) {
 	require.Equal(t, "edit", p.OmniReferenceTaskType)
 	require.Equal(t, "mov", p.OutputFormat)
 }
+
+// §15-8 asset:// 端到端：/api/v3 路径（arkv3 转换链）与 /v1/videos 路径（metadata 引用）
+// 都必须原样到达发给上游的请求体，中途不被改写、不被拒绝。
+func TestArkV3RoundTripAssetRefsPassThrough(t *testing.T) {
+	// /api/v3 链：asset:// 经 arkv3.ConvertCreateRequest → adaptor → 上游请求体。
+	p := arkRoundTrip(t, `{
+		"model": "doubao-seedance-2-0-260128",
+		"content": [
+			{"type": "text", "text": "人物微笑"},
+			{"type": "image_url", "image_url": {"url": "asset://img-abc-1"}, "role": "reference_image"},
+			{"type": "video_url", "video_url": {"url": "asset://vid-def-2"}, "role": "reference_video"}
+		]
+	}`)
+	byRole := contentByRole(p.Content)
+	require.Equal(t, "asset://img-abc-1", byRole["reference_image"][0].ImageURL.URL,
+		"arkv3 链 asset:// 图片引用必须原样到达")
+	require.Equal(t, "asset://vid-def-2", byRole["reference_video"][0].VideoURL.URL,
+		"arkv3 链 asset:// 视频引用必须原样到达")
+}
+
+// /v1/video/generations（OpenAI 形态，metadata 里 src_ref_images/reference_videos）：
+// asset:// 原样到达 BuildRequestBody。
+func TestV1VideosAssetRefsPassThrough(t *testing.T) {
+	p, err := buildWithAssets(t, `{
+		"model": "doubao-seedance-2-0-260128",
+		"prompt": "人物微笑",
+		"metadata": {"content": [
+			{"type": "text", "text": "人物微笑"},
+			{"type": "image_url", "image_url": {"url": "asset://img-xyz-3"}, "role": "reference_image"},
+			{"type": "video_url", "video_url": {"url": "asset://vid-xyz-4"}, "role": "reference_video"}
+		]}
+	}`, dto.ChannelOtherSettings{ArkAssetEnabled: false})
+	require.NoError(t, err)
+	byRole := contentByRole(p.Content)
+	require.Equal(t, "asset://img-xyz-3", byRole["reference_image"][0].ImageURL.URL)
+	require.Equal(t, "asset://vid-xyz-4", byRole["reference_video"][0].VideoURL.URL)
+}

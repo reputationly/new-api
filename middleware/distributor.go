@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/arkassetlib"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/QuantumNous/new-api/types"
 
@@ -35,6 +36,19 @@ func Distribute() func(c *gin.Context) {
 		if err != nil {
 			abortWithOpenAiMessage(c, http.StatusBadRequest, i18n.T(c, i18n.MsgDistributorInvalidRequest, map[string]any{"Error": err.Error()}))
 			return
+		}
+		// 素材库 asset:// 引用校验（规格：在选渠道之前）。只在 POST 的生成类路径、
+		// 且原始请求体里确实出现 asset:// 时执行；白名单引用不加约束，本人引用把
+		// 渠道过滤到同一素材库账号（scope）。
+		if shouldSelectChannel {
+			if storage, serr := common.GetBodyStorage(c); serr == nil {
+				if body, berr := storage.Bytes(); berr == nil && arkassetlib.ShouldValidateAssetRefs(c, body) {
+					if vErr := arkassetlib.ValidateAssetRefs(c, c.GetInt("id"), body); vErr != nil {
+						abortWithOpenAiMessage(c, vErr.Status, vErr.Message, types.ErrorCodeInvalidRequest)
+						return
+					}
+				}
+			}
 		}
 		// 模型别名的入口归一：客户端如果用的是**内部名**（别名的右侧），且该内部名
 		// 所属渠道显式打开了"内部名仍可调用"，就在这里改写成对外名。
@@ -192,6 +206,13 @@ func Distribute() func(c *gin.Context) {
 
 				if preferredChannelID, found := service.GetPreferredChannelByAffinity(c, modelRequest.Model, usingGroup); found {
 					preferred, err := model.CacheGetChannel(preferredChannelID)
+					// 素材库过滤器存在时，亲和偏好渠道不在素材 scope 内就必须忽略——
+					// 偏好是性能优化，不能因此把 asset:// 发到解析不了它的账号上。
+					if filterVal, ok := common.GetContextKey(c, constant.ContextKeyArkAssetChannelFilter); ok && preferred != nil {
+						if fn, ok := filterVal.(func(*model.Channel) bool); ok && !fn(preferred) {
+							preferred = nil
+						}
+					}
 					if err == nil && preferred != nil {
 						if preferred.Status != common.ChannelStatusEnabled {
 							if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
@@ -240,6 +261,11 @@ func Distribute() func(c *gin.Context) {
 						return
 					}
 					if channel == nil {
+						if _, filtered := common.GetContextKey(c, constant.ContextKeyArkAssetChannelFilter); filtered {
+							abortWithOpenAiMessage(c, http.StatusServiceUnavailable,
+								fmt.Sprintf("素材所在账号暂无可用的 %s 渠道", modelRequest.Model), types.ErrorCodeModelNotFound)
+							return
+						}
 						params := map[string]any{"Group": usingGroup, "Model": modelRequest.Model}
 						msgKey := i18n.MsgDistributorNoAvailableChannel
 						if hint := availableGroupsHint(modelRequest.Model, usingGroup); hint != "" {

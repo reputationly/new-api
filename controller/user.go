@@ -248,7 +248,7 @@ func GetAllUsers(c *gin.Context) {
 	if v := c.Query("enterprise_status"); v != "" {
 		enterpriseStatus, _ = strconv.Atoi(v)
 	}
-	users, total, err := model.GetAllUsers(pageInfo, kycStatus, enterpriseStatus)
+	users, total, err := model.GetAllUsersWithArkAssetFilter(pageInfo, kycStatus, enterpriseStatus, c.Query("ark_asset"))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -273,7 +273,7 @@ func SearchUsers(c *gin.Context) {
 		enterpriseStatus, _ = strconv.Atoi(v)
 	}
 	pageInfo := common.GetPageQuery(c)
-	users, total, err := model.SearchUsers(keyword, group, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), kycStatus, enterpriseStatus)
+	users, total, err := model.SearchUsers(keyword, group, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), kycStatus, enterpriseStatus, c.Query("ark_asset"))
 	if err != nil {
 		common.ApiError(c, err)
 		return

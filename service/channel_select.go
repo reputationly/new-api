@@ -80,11 +80,29 @@ func (p *RetryParam) ResetRetryNextTry() {
 //
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
+// arkAssetChannelFilter 从 gin context 读素材库渠道过滤器（存在与否、类型不对都视为无）。
+// service 包不 import arkassetlib（依赖方向约束），过滤器由 arkassetlib 以
+// func(*model.Channel) bool 形态写入 context。
+func arkAssetChannelFilter(c *gin.Context) func(*model.Channel) bool {
+	if c == nil {
+		return nil
+	}
+	v, ok := common.GetContextKey(c, constant.ContextKeyArkAssetChannelFilter)
+	if !ok {
+		return nil
+	}
+	if fn, ok := v.(func(*model.Channel) bool); ok {
+		return fn
+	}
+	return nil
+}
+
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
 	var channel *model.Channel
 	var err error
 	selectGroup := param.TokenGroup
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
+	channelFilter := arkAssetChannelFilter(param.Ctx)
 
 	if param.TokenGroup == "auto" {
 		if len(setting.GetAutoGroups()) == 0 {
@@ -115,7 +133,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			channel, _ = model.GetRandomSatisfiedChannel(autoGroup, param.ModelName, priorityRetry)
+			channel, _ = model.GetRandomSatisfiedChannelFiltered(autoGroup, param.ModelName, priorityRetry, channelFilter)
 			if channel == nil {
 				// Current group has no available channel for this model, try next group
 				// 当前分组没有该模型的可用渠道，尝试下一个分组
@@ -153,7 +171,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			break
 		}
 	} else {
-		channel, err = model.GetRandomSatisfiedChannel(param.TokenGroup, param.ModelName, param.GetRetry())
+		channel, err = model.GetRandomSatisfiedChannelFiltered(param.TokenGroup, param.ModelName, param.GetRetry(), channelFilter)
 		if err != nil {
 			return nil, param.TokenGroup, err
 		}

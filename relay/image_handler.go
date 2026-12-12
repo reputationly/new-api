@@ -248,6 +248,10 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		}
 		requestBody = common.ReaderOnly(storage)
 	} else {
+		// 同步生图的 data-url 卸载（仅 VolcEngine 生图、开关开、OBS 可用）：把 Base64
+		// 落 OBS 换签名链接，绕开兼容网关的请求体上限。透传模式不做——原样透传 body
+		// 的语义优先，转换本身也不会发生。
+		offloadImageDataURLs(c, info, request)
 		convertedRequest, err := adaptor.ConvertImageRequest(c, info, *request)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed)

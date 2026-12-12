@@ -34,8 +34,7 @@ const (
 	contextKeyResponseFormat = "response_format"
 )
 
-type Adaptor struct {
-}
+type Adaptor struct{}
 
 func (a *Adaptor) ConvertGeminiRequest(*gin.Context, *relaycommon.RelayInfo, *dto.GeminiChatRequest) (any, error) {
 	//TODO implement me
@@ -292,6 +291,10 @@ func (a *Adaptor) GetRequestURL(info *relaycommon.RelayInfo) (string, error) {
 			return fmt.Sprintf("%s/api/v3/embeddings", baseUrl), nil
 		//豆包的图生图也走generations接口: https://www.volcengine.com/docs/82379/1824121
 		case constant.RelayModeImagesGenerations, constant.RelayModeImagesEdits:
+			// ark_image_api=openai：界云等兼容网关只实现 OpenAI 风格 /v1 图片接口。
+			if info.ChannelOtherSettings.ArkImageAPI == "openai" {
+				return fmt.Sprintf("%s/v1/images/generations", baseUrl), nil
+			}
 			return fmt.Sprintf("%s/api/v3/images/generations", baseUrl), nil
 		//case constant.RelayModeImagesEdits:
 		//	return fmt.Sprintf("%s/api/v3/images/edits", baseUrl), nil

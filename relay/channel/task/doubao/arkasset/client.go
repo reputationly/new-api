@@ -81,7 +81,28 @@ type envelope struct {
 	Result json.RawMessage `json:"Result"`
 }
 
+// Call 调用任意素材 Action。in 为请求体（ProjectName 缺省时由客户端补），out 接收 Result。
+func (c *Client) Call(ctx context.Context, action string, in, out any) error {
+	return c.call(ctx, action, in, out)
+}
+
+// ProjectName 当前客户端使用的项目名。
+func (c *Client) ProjectName() string {
+	return c.cfg.ProjectName
+}
+
 func (c *Client) call(ctx context.Context, action string, in, out any) error {
+	// ProjectName 缺省时由客户端补——复制一份再补，不改调用方传入的 map。
+	if m, ok := in.(map[string]any); ok {
+		if _, has := m["ProjectName"]; !has {
+			cp := make(map[string]any, len(m)+1)
+			for k, v := range m {
+				cp[k] = v
+			}
+			cp["ProjectName"] = c.cfg.ProjectName
+			in = cp
+		}
+	}
 	body, err := common.Marshal(in)
 	if err != nil {
 		return err
@@ -204,6 +225,23 @@ func (c *Client) GetAsset(ctx context.Context, id string) (*Asset, error) {
 		return nil, err
 	}
 	return &out, nil
+}
+
+// DeleteAsset 删除素材。素材库回收（自动入库 GC）与用户删除都用它。
+func (c *Client) DeleteAsset(ctx context.Context, id string) error {
+	return c.call(ctx, "DeleteAsset", map[string]any{"Id": id, "ProjectName": c.cfg.ProjectName}, nil)
+}
+
+// AssetGroupDetail ListAssetGroups 返回的组详情。
+type AssetGroupDetail struct {
+	ID          string `json:"Id"`
+	Name        string `json:"Name"`
+	Description string `json:"Description"`
+	GroupType   string `json:"GroupType"`
+	ProjectName string `json:"ProjectName"`
+	CreateTime  int64  `json:"CreateTime"`
+	UpdateTime  int64  `json:"UpdateTime"`
+	AssetCount  int    `json:"AssetCount"`
 }
 
 func truncate(s string, n int) string {

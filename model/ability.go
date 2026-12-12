@@ -238,6 +238,12 @@ func getChannelQuery(group string, model string, retry int) (*gorm.DB, error) {
 }
 
 func GetChannel(group string, model string, retry int) (*Channel, error) {
+	return GetChannelFiltered(group, model, retry, nil)
+}
+
+// GetChannelFiltered DB 路径的过滤变体：查出 abilities 后按渠道过滤再加权随机。
+// 与内存路径同一语义——被滤掉的渠道不参与选择。
+func GetChannelFiltered(group string, model string, retry int, filter func(*Channel) bool) (*Channel, error) {
 	var abilities []Ability
 
 	var err error = nil
@@ -252,6 +258,29 @@ func GetChannel(group string, model string, retry int) (*Channel, error) {
 	}
 	if err != nil {
 		return nil, err
+	}
+	if filter != nil && len(abilities) > 0 {
+		ids := make([]int, 0, len(abilities))
+		for _, ability_ := range abilities {
+			ids = append(ids, ability_.ChannelId)
+		}
+		var candidates []Channel
+		if err := DB.Where("id IN ?", ids).Find(&candidates).Error; err != nil {
+			return nil, err
+		}
+		allowed := make(map[int]bool, len(candidates))
+		for i := range candidates {
+			if filter(&candidates[i]) {
+				allowed[candidates[i].Id] = true
+			}
+		}
+		kept := abilities[:0]
+		for _, ability_ := range abilities {
+			if allowed[ability_.ChannelId] {
+				kept = append(kept, ability_)
+			}
+		}
+		abilities = kept
 	}
 	channel := Channel{}
 	if len(abilities) > 0 {

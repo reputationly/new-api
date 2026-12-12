@@ -89,3 +89,26 @@ func TestArkGatewayErrorPageIsNotProtocolMismatch(t *testing.T) {
 	require.True(t, errors.As(err, &apiErr))
 	require.Equal(t, http.StatusGatewayTimeout, apiErr.HTTPStatus)
 }
+
+// Call 的 ProjectName 缺省时由客户端补齐，且不修改调用方传入的 map；
+// 显式传入的 ProjectName 不被覆盖。
+func TestClientCallFillsProjectNameWithoutMutatingCaller(t *testing.T) {
+	srv, got := assetServer(t, `{"ResponseMetadata":{},"Result":{}}`, 200)
+	c := NewClient(Config{Endpoint: srv.URL, APIKey: "sk-x", ProjectName: "proj-a"}, srv.Client())
+
+	in := map[string]any{"Id": "g-1"}
+	require.NoError(t, c.Call(context.Background(), "GetAssetGroup", in, nil))
+	require.Contains(t, got.body, `"ProjectName":"proj-a"`)
+	_, mutated := in["ProjectName"]
+	require.False(t, mutated, "caller's map must not be mutated")
+
+	in2 := map[string]any{"Id": "g-1", "ProjectName": "proj-explicit"}
+	require.NoError(t, c.Call(context.Background(), "GetAssetGroup", in2, nil))
+	require.Contains(t, got.body, `"ProjectName":"proj-explicit"`)
+	require.NotContains(t, got.body, "proj-a")
+
+	// 客户端缺省项目名为 default。
+	c2 := NewClient(Config{Endpoint: srv.URL, APIKey: "sk-x"}, srv.Client())
+	require.NoError(t, c2.Call(context.Background(), "GetAssetGroup", map[string]any{"Id": "g-1"}, nil))
+	require.Contains(t, got.body, `"ProjectName":"default"`)
+}

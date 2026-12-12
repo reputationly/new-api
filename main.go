@@ -29,6 +29,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/gpustackplus/nfsinput"
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/arkassetlib"
 	"github.com/QuantumNous/new-api/service/mediastore"
 	"github.com/QuantumNous/new-api/service/moderation"
 	"github.com/QuantumNous/new-api/service/quotaunitmigration"
@@ -239,7 +240,14 @@ func main() {
 				time.Sleep(24 * time.Hour)
 			}
 		})
+		// 素材库后台任务（§9）：Processing 状态回刷、自动素材 GC、
+		// 过期真人认证清理、历史渠道存量组登记。StartJobs 内部逐轮判断 Enabled（GC 除外）。
+		arkassetlib.StartJobs()
 	}
+
+	// 平台素材总量对账是进程内状态，每个节点都要跑，否则从节点的总闸永远放行、
+	// /usage 显示 0。
+	arkassetlib.StartNodeJobs()
 
 	// 产物审核钩子（§12.4 挂载点 D-1）。用注入而不是直接调用：
 	// service/moderation 已经依赖 service，反向 import 会成环。

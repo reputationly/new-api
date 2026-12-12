@@ -2,6 +2,7 @@ package service
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -48,6 +49,24 @@ func DoWorkerRequest(req *WorkerRequest) (*http.Response, error) {
 	}
 
 	return GetHttpClient().Post(workerUrl, "application/json", bytes.NewBuffer(workerPayload))
+}
+
+// DoDownloadRequestWithContext 与 DoDownloadRequest 同一套 SSRF 校验与 Worker 分流，
+// 仅非 Worker 的直连下载带 ctx（Worker 调用本身已有自己的超时语义）。
+func DoDownloadRequestWithContext(ctx context.Context, originUrl string, reason ...string) (resp *http.Response, err error) {
+	if system_setting.EnableWorker() {
+		return DoDownloadRequest(originUrl, reason...)
+	}
+	fetchSetting := system_setting.GetFetchSetting()
+	if err := common.ValidateURLWithFetchSetting(originUrl, fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp, fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode, fetchSetting.DomainList, fetchSetting.IpList, fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain, mediastore.OwnOBSHost()); err != nil {
+		return nil, fmt.Errorf("request reject: %v", err)
+	}
+	common.SysLog(fmt.Sprintf("downloading from origin: %s, reason: %s", common.MaskSensitiveInfo(originUrl), strings.Join(reason, ", ")))
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, originUrl, nil)
+	if err != nil {
+		return nil, err
+	}
+	return GetHttpClient().Do(req)
 }
 
 func DoDownloadRequest(originUrl string, reason ...string) (resp *http.Response, err error) {

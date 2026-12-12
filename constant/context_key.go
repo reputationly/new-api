@@ -55,9 +55,13 @@ const (
 	// admin_info，用于统计还有多少存量调用在用内部名（决定何时下线）。
 	ContextKeyAliasSourceModel         ContextKey = "alias_source_model"
 	ContextKeyChannelStatusCodeMapping ContextKey = "status_code_mapping"
-	ContextKeyChannelIsMultiKey        ContextKey = "channel_is_multi_key"
-	ContextKeyChannelMultiKeyIndex     ContextKey = "channel_multi_key_index"
-	ContextKeyChannelKey               ContextKey = "channel_key"
+	// ContextKeyArkAssetChannelFilter 素材库引用校验通过后写下的渠道过滤器：
+	// 只保留与素材同一素材库账号（scope）的渠道。值类型 func(*model.Channel) bool。
+	// service 包只读不写（避免 import 环），由 service/arkassetlib 在 Distribute 里写入。
+	ContextKeyArkAssetChannelFilter ContextKey = "ark_asset_channel_filter"
+	ContextKeyChannelIsMultiKey     ContextKey = "channel_is_multi_key"
+	ContextKeyChannelMultiKeyIndex  ContextKey = "channel_multi_key_index"
+	ContextKeyChannelKey            ContextKey = "channel_key"
 
 	ContextKeyAutoGroup           ContextKey = "auto_group"
 	ContextKeyAutoGroupIndex      ContextKey = "auto_group_index"

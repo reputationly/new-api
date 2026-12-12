@@ -149,14 +149,20 @@ func TestConvertRejectsUnsupportedFeatures(t *testing.T) {
 	})
 
 	t.Run("asset:// 素材引用", func(t *testing.T) {
-		e := convertErr(t, `{
+		// asset:// 现在是本平台一等公民的引用方式：归属/白名单校验在 Distribute，
+		// 转换层必须原样放行，到达上游的 URL 逐字节不变。
+		payload := `{
 			"model": "m",
 			"content": [
 				{"type": "text", "text": "x"},
 				{"type": "image_url", "image_url": {"url": "asset://abc123"}, "role": "first_frame"}
 			]
-		}`)
-		require.Equal(t, CodeNotSupported, e.Code)
+		}`
+		body, _ := convert(t, payload)
+		// first_frame 走顶层 images[]（顺序即语义），asset:// 必须原样到达。
+		images, ok := body["images"].([]any)
+		require.True(t, ok, "images missing")
+		require.Contains(t, images, "asset://abc123")
 	})
 }
 

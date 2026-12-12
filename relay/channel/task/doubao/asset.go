@@ -2,10 +2,8 @@ package doubao
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"net/http"
-	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -15,7 +13,8 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/task/doubao/arkasset"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
-	"github.com/QuantumNous/new-api/types"
+	"github.com/QuantumNous/new-api/service/arkassetlib"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -23,89 +22,38 @@ import (
 // arkAssetWaitTimeout 提交请求里同步等待素材入库的上限。图片实测约 5 秒 Active，视频更慢。
 const arkAssetWaitTimeout = 2 * time.Minute
 
-// 火山官方的生成接口与素材 Action 不在同一个域名；兼容网关（界云等）两者同域。
-const (
-	officialArkHost       = "ark.cn-beijing.volces.com"
-	officialAssetEndpoint = "https://ark.cn-beijing.volcengineapi.com"
-
-	// 移动云 MoMA 的生成网关是 *.cmecloud.cn，素材资产库另在固定域名上（见 EcloudDefaultEndpoint）。
-	ecloudHostSuffix = ".cmecloud.cn"
-)
-
 // resolveArkAssets 是入库的接缝，单测替换它以免真打素材库。
-var resolveArkAssets = func(ctx context.Context, api arkasset.AssetAPI, scope, groupName string, items []arkasset.Item) (map[string]string, error) {
-	return arkasset.NewUploader(api, scope, groupName).Resolve(ctx, items)
+var resolveArkAssets = func(ctx context.Context, api arkasset.AssetAPI, scope, owner, groupName string, recorder arkasset.Recorder, items []arkasset.Item) (map[string]string, error) {
+	return arkasset.NewUploaderWithOwner(api, scope, owner, groupName, recorder).Resolve(ctx, items)
 }
 
+// assetEndpoint / resolveAssetBackend / buildAssetAPI / assetError 的实体已移到
+// service/arkassetlib（volcengine 适配器与管理接口共用），这里只留薄壳保持本包
+// 既有测试与调用点不动。
 func assetEndpoint(settings dto.ChannelOtherSettings, baseURL string) string {
+	// 与 arkassetlib 内部实现同一逻辑，保留它是协议无关的纯函数语义
+	// （不像 ResolveBackend 会按 host 识别协议）。
 	if ep := strings.TrimSpace(settings.ArkAssetEndpoint); ep != "" {
 		return strings.TrimRight(ep, "/")
 	}
-	if u, err := url.Parse(baseURL); err == nil && u.Host == officialArkHost {
-		return officialAssetEndpoint
-	}
-	return strings.TrimRight(baseURL, "/")
+	return arkassetlib.ResolveBackend(dto.ChannelOtherSettings{
+		ArkAssetProtocol: arkasset.ProtocolArk,
+		ArkAssetEndpoint: settings.ArkAssetEndpoint,
+	}, baseURL).Endpoint
 }
 
-// assetBackend 素材库协议 + 请求落点。协议决定用哪个客户端，地址决定打到哪个域名。
-type assetBackend struct {
-	Protocol string
-	Endpoint string
-}
+type assetBackend = arkassetlib.Backend
 
-// resolveAssetBackend 决定素材库协议与地址。
-//
-// 协议不由渠道类型唯一决定——同一个「Doubao 视频」渠道可以指向火山官方、界云这类方舟兼容
-// 网关，也可以指向移动云 MoMA，三者的生成接口同构、素材接口却不同。所以：
-//
-//	显式指定 ark_asset_protocol 时为最高优先级（识别错了靠这个覆盖）；
-//	否则按 API 地址的 host 识别，识别不出时按历史语义落到「方舟兼容网关」，与改动前一致。
 func resolveAssetBackend(settings dto.ChannelOtherSettings, baseURL string) assetBackend {
-	explicitEndpoint := strings.TrimSpace(settings.ArkAssetEndpoint)
-	switch strings.TrimSpace(settings.ArkAssetProtocol) {
-	case arkasset.ProtocolEcloud:
-		// 刻意忽略 ArkAssetEndpoint：移动云素材库只在固定域名上，而这个字段是方舟/兼容网关的
-		// 语义，从别的协议切过来时往往残留旧值，跟着它走会打到不认识移动云协议的地址上。
-		return assetBackend{Protocol: arkasset.ProtocolEcloud, Endpoint: arkasset.EcloudDefaultEndpoint}
-	case arkasset.ProtocolArk:
-		return assetBackend{Protocol: arkasset.ProtocolArk, Endpoint: assetEndpoint(settings, baseURL)}
-	}
-	// 自动识别。显式填了素材库地址时保持存量语义：那是「方舟兼容网关」，地址以填写为准。
-	if explicitEndpoint == "" {
-		if u, err := url.Parse(baseURL); err == nil && strings.HasSuffix(u.Hostname(), ecloudHostSuffix) {
-			return assetBackend{Protocol: arkasset.ProtocolEcloud, Endpoint: arkasset.EcloudDefaultEndpoint}
-		}
-	}
-	return assetBackend{Protocol: arkasset.ProtocolArk, Endpoint: assetEndpoint(settings, baseURL)}
+	return arkassetlib.ResolveBackend(settings, baseURL)
 }
 
-// buildAssetAPI 按协议构造客户端，并给出素材 ID 的缓存隔离键。
 func buildAssetAPI(backend assetBackend, settings dto.ChannelOtherSettings, apiKey string, httpClient *http.Client) (arkasset.AssetAPI, string, error) {
-	accessKey := strings.TrimSpace(settings.ArkAssetAccessKey)
-	secretKey := strings.TrimSpace(settings.ArkAssetSecretKey)
+	return arkassetlib.BuildAPI(backend, settings, apiKey, httpClient)
+}
 
-	if backend.Protocol == arkasset.ProtocolEcloud {
-		// 移动云统一签名必须用 AccessKey/SecretKey，没有「回落到渠道 API Key」这一说。
-		if accessKey == "" || secretKey == "" {
-			return nil, "", types.NewErrorWithStatusCode(
-				errors.New("移动云素材库需要 AccessKey / SecretKey（移动云统一签名鉴权），当前未配置"),
-				types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-		}
-		cfg := arkasset.EcloudConfig{Endpoint: backend.Endpoint, AccessKey: accessKey, SecretKey: secretKey}
-		return arkasset.NewEcloudClient(cfg, httpClient), arkasset.EcloudScope(cfg), nil
-	}
-
-	cfg := arkasset.Config{
-		Endpoint:    backend.Endpoint,
-		AccessKey:   accessKey,
-		SecretKey:   secretKey,
-		APIKey:      apiKey,
-		ProjectName: strings.TrimSpace(settings.ArkAssetProjectName),
-	}
-	if cfg.ProjectName == "" {
-		cfg.ProjectName = "default"
-	}
-	return arkasset.NewClient(cfg, httpClient), arkasset.Scope(cfg), nil
+func assetError(err error) error {
+	return arkassetlib.AssetError(err)
 }
 
 // collectAssetItems 挑出要入库的媒体：http(s) 的图片与视频。音频不涉及人脸不入库；
@@ -143,14 +91,32 @@ func applyAssetIDs(content []ContentItem, ids map[string]string) {
 	}
 }
 
+// autoGroupName 自动入库的每用户组名。素材库按用户隔离后，组不再是渠道级共享——
+// 共享意味着 A 用户的人脸素材能被 B 用户的 asset:// 引用到。
+func autoGroupName(ownerId int) string {
+	return "newapi-auto-u" + strconv.Itoa(ownerId)
+}
+
 // useArkAssets 把 content 里的参考图 / 视频换成素材库引用。
 func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, body *requestPayload) error {
 	items := collectAssetItems(body.Content)
 	if len(items) == 0 {
 		return nil
 	}
+
+	// 认证门槛：开关打开且用户无资格（或已冻结）时跳过入库、原样透传——
+	// 自动入库是生成链路的内部优化，不能因为它把本来能生成的请求挡掉。
+	libSettings := system_setting.GetArkAssetLibrarySettings()
+	if libSettings.AutoIngestRequireCertification {
+		eli := arkassetlib.EligibilityForAutoIngest(info.UserId)
+		if !eli.Eligible || eli.Frozen {
+			logger.LogInfo(c, "ark asset: 用户未通过认证门槛，自动入库跳过，原样透传")
+			return nil
+		}
+	}
+
 	settings := info.ChannelOtherSettings
-	backend := resolveAssetBackend(settings, a.baseURL)
+	backend := arkassetlib.ResolveBackend(settings, a.baseURL)
 	httpClient := service.GetHttpClient()
 	if proxy := info.ChannelSetting.Proxy; proxy != "" {
 		pc, err := service.NewProxyHttpClient(proxy)
@@ -159,45 +125,105 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 		}
 		httpClient = pc
 	}
-	api, scope, err := buildAssetAPI(backend, settings, a.apiKey, httpClient)
+	api, scope, err := arkassetlib.BuildAPI(backend, settings, a.apiKey, httpClient)
 	if err != nil {
 		return err
 	}
 
+	// 有效属主：子账号的素材归主账号。查不到（缓存/DB 异常）时退化为本人，
+	// 宁可隔离过度也不可跨用户复用。
+	ownerId := info.UserId
+	if id, _, oerr := arkassetlib.EffectiveOwnerId(info.UserId); oerr == nil && id > 0 {
+		ownerId = id
+	}
+	owner := strconv.Itoa(ownerId)
+	recorder := arkassetlib.NewRecorder(ownerId, arkassetlib.HashScope(scope))
+
 	ctx, cancel := context.WithTimeout(c.Request.Context(), arkAssetWaitTimeout)
 	defer cancel()
 	start := time.Now()
-	ids, err := resolveArkAssets(ctx, api, scope, "new-api-channel-"+strconv.Itoa(info.ChannelId), items)
-	if err != nil {
-		logger.LogWarn(c, fmt.Sprintf("ark asset: 素材入库失败（协议=%s 地址=%s %d 个媒体，耗时 %s）：%s",
-			backend.Protocol, backend.Endpoint, len(items), time.Since(start), err.Error()))
-		return assetError(err)
+
+	// 智能入库：视频保持一律入库；图片先经 PlanSmartIngest 决策（开关关闭时全部 Ingest，
+	// 与现状逐字节一致）。复用命中直接引用，无人脸的直传并登记为漏判兜底候选。
+	scopeHash := arkassetlib.HashScope(scope)
+	var imageInputs []arkassetlib.PlanInput
+	for _, it := range items {
+		if it.Type == arkasset.AssetTypeImage {
+			imageInputs = append(imageInputs, arkassetlib.PlanInput{URL: it.URL})
+		}
+	}
+	decisions := arkassetlib.PlanSmartIngest(ctx, ownerId, scopeHash, imageInputs)
+	decisionOf := map[string]arkassetlib.IngestDecision{}
+	for _, d := range decisions {
+		decisionOf[d.URL] = d
+	}
+	ids := map[string]string{}
+	ingestItems := make([]arkasset.Item, 0, len(items))
+	var passthrough []arkassetlib.IngestDecision
+	reuseCount, passCount, faceCount, errCount := 0, 0, 0, 0
+	// 按原始 content 顺序组装，开关关闭时入库清单与改造前完全一致。
+	for _, it := range items {
+		d, isImage := decisionOf[it.URL]
+		if !isImage {
+			ingestItems = append(ingestItems, it)
+			continue
+		}
+		switch d.Action {
+		case arkassetlib.IngestActionReuse:
+			ids[d.URL] = d.AssetID
+			reuseCount++
+		case arkassetlib.IngestActionPassthrough:
+			passthrough = append(passthrough, d)
+			passCount++
+		default:
+			key := ""
+			if d.ContentHex != "" {
+				key = "sha256:" + d.ContentHex
+			}
+			ingestItems = append(ingestItems, arkasset.Item{URL: d.URL, Type: arkasset.AssetTypeImage, Key: key})
+			switch d.Reason {
+			case "detect-face", "cache-face":
+				faceCount++
+			case "detect-error", "timeout":
+				errCount++
+			}
+		}
+	}
+	if len(ingestItems) > 0 {
+		resolved, err := resolveArkAssets(ctx, api, scope, owner, autoGroupName(ownerId), recorder, ingestItems)
+		if err != nil {
+			logger.LogWarn(c, fmt.Sprintf("ark asset: 素材入库失败（协议=%s 地址=%s %d 个媒体，耗时 %s）：%s",
+				backend.Protocol, backend.Endpoint, len(ingestItems), time.Since(start), err.Error()))
+			return arkassetlib.AssetError(err)
+		}
+		for u, id := range resolved {
+			ids[u] = id
+		}
 	}
 	applyAssetIDs(body.Content, ids)
-	logger.LogInfo(c, fmt.Sprintf("ark asset: %d 个媒体已入素材库，耗时 %s", len(ids), time.Since(start)))
+	if len(passthrough) > 0 {
+		a.arkPrivacy = &arkPrivacyRetry{
+			body:        body,
+			api:         api,
+			scope:       scope,
+			owner:       owner,
+			groupName:   autoGroupName(ownerId),
+			recorder:    recorder,
+			passthrough: passthrough,
+		}
+	}
+	logger.LogInfo(c, fmt.Sprintf("ark asset 智能入库：图片 %d 张，复用 %d、无人脸直传 %d、识别有人脸入库 %d、识别失败按入库 %d，耗时 %s",
+		len(imageInputs), reuseCount, passCount, faceCount, errCount, time.Since(start)))
 	return nil
 }
 
-// assetError 输入本身的问题（素材预处理失败、参数不合法）回 400 且不跨渠道重试——换个渠道
-// 也是同一张图；协议选错属渠道配置问题，单独提示（不改 400，因为用户请求本身没问题）；其余
-// （网络、超时、素材服务异常）按上游故障处理，允许重试其它渠道。
-func assetError(err error) error {
-	var mismatch *arkasset.ProtocolMismatchError
-	if errors.As(err, &mismatch) {
-		return types.NewErrorWithStatusCode(err, types.ErrorCodeDoRequestFailed, http.StatusBadGateway)
-	}
-	var failed *arkasset.FailedError
-	if errors.As(err, &failed) {
-		return types.NewErrorWithStatusCode(
-			fmt.Errorf("参考素材入库失败（%s）：%s %s", failed.URL, failed.Code, failed.Message),
-			types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-	}
-	var apiErr *arkasset.APIError
-	if errors.As(err, &apiErr) && strings.HasPrefix(apiErr.Code, "InvalidParameter") {
-		return types.NewErrorWithStatusCode(
-			fmt.Errorf("参考素材入库失败：%s %s", apiErr.Code, apiErr.Message),
-			types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
-	}
-	return types.NewErrorWithStatusCode(fmt.Errorf("参考素材入库失败：%w", err),
-		types.ErrorCodeDoRequestFailed, http.StatusBadGateway)
+// arkPrivacyRetry 漏判兜底重发所需的全部上下文（每请求一个适配器实例，存结构体安全）。
+type arkPrivacyRetry struct {
+	body        *requestPayload
+	api         arkasset.AssetAPI
+	scope       string
+	owner       string
+	groupName   string
+	recorder    arkasset.Recorder
+	passthrough []arkassetlib.IngestDecision
 }

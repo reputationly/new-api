@@ -30,6 +30,8 @@ func SetRouter(router *gin.Engine, assets ThemeAssets) {
 	// 与 SetHiloRouter 同一处位置的理由：必须在 web 兜底之前，否则会落进
 	// NoRoute 返回 `Invalid URL`。
 	SetOvRouter(router)
+	// 素材库火山兼容 Action 接口：POST / 必须在 web 兜底之前注册。
+	SetArkAssetRouter(router)
 	// 移动端 H5 同理：/m/* 永远由 Go 单二进制内置伺服
 	SetMobileRouter(router, assets)
 	// 免登录分享落地页同理：/s/* 由 Go 直出，且必须早于 SetWebRouter 的 SPA fallback

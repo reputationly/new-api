@@ -63,6 +63,44 @@ func SetApiRouter(router *gin.Engine) {
 		// Universal secure verification routes
 		apiRouter.POST("/verify", middleware.UserAuth(), middleware.CriticalRateLimit(), controller.UniversalVerify)
 
+		// 素材库网页接口（规格 §12）。子账号的只读/冻结等门禁在 arkassetlib PrepareEnv 与凭据接口内判定。
+		arkSelf := apiRouter.Group("/ark-asset/self")
+		arkSelf.Use(middleware.UserAuth())
+		{
+			arkSelf.GET("/status", controller.ArkAssetSelfStatus)
+			arkSelf.GET("/groups", controller.ArkAssetSelfListGroups)
+			arkSelf.POST("/groups", controller.ArkAssetSelfCreateGroup)
+			arkSelf.PUT("/groups/:gid", controller.ArkAssetSelfUpdateGroup)
+			arkSelf.DELETE("/groups/:gid", controller.ArkAssetSelfDeleteGroup)
+			arkSelf.GET("/groups/:gid/assets", controller.ArkAssetSelfListGroupAssets)
+			arkSelf.POST("/assets", controller.ArkAssetSelfCreateAssets)
+			arkSelf.POST("/assets/upload", maxBytesBody(210<<20), controller.ArkAssetSelfUpload)
+			arkSelf.GET("/assets/:aid", controller.ArkAssetSelfGetAsset)
+			arkSelf.PUT("/assets/:aid", controller.ArkAssetSelfUpdateAsset)
+			arkSelf.DELETE("/assets/:aid", controller.ArkAssetSelfDeleteAsset)
+			arkSelf.POST("/liveness/sessions", controller.ArkAssetSelfCreateLivenessSession)
+			arkSelf.GET("/liveness/sessions/:id", controller.ArkAssetSelfGetLivenessSession)
+			arkSelf.GET("/credentials", controller.ArkAssetSelfListCredentials)
+			arkSelf.POST("/credentials", controller.ArkAssetSelfCreateCredential)
+			arkSelf.PUT("/credentials/:id", controller.ArkAssetSelfUpdateCredential)
+			arkSelf.DELETE("/credentials/:id", controller.ArkAssetSelfDeleteCredential)
+		}
+		arkAdmin := apiRouter.Group("/ark-asset/admin")
+		arkAdmin.Use(middleware.AdminAuth())
+		{
+			arkAdmin.GET("/hosting-candidates", controller.ArkAssetAdminHostingCandidates)
+			arkAdmin.POST("/verify", controller.ArkAssetAdminVerify)
+			arkAdmin.GET("/usage", controller.ArkAssetAdminUsage)
+			arkAdmin.POST("/reconcile", controller.ArkAssetAdminReconcile)
+			arkAdmin.POST("/face-detect-test", controller.ArkAssetAdminFaceDetectTest)
+			arkAdmin.GET("/users/:id/permission", controller.ArkAssetAdminGetUserPermission)
+			arkAdmin.PUT("/users/:id/permission", controller.ArkAssetAdminUpdateUserPermission)
+			arkAdmin.GET("/groups", controller.ArkAssetAdminListGroups)
+			arkAdmin.GET("/assets", controller.ArkAssetAdminListAssets)
+			arkAdmin.DELETE("/groups/:id", controller.ArkAssetAdminDeleteGroup)
+			arkAdmin.DELETE("/assets/:id", controller.ArkAssetAdminDeleteAsset)
+		}
+
 		// 小助手（DSH 客户端）反馈：匿名不可提交，必须带会话或有效 new-api 令牌。
 		// 该接口可能由外置 iframe 跨域调用，/api 组默认没有 CORS；这里显式挂上并补
 		// OPTIONS 预检路由（gin 只对已注册方法的路径执行路由中间件）。

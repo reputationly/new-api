@@ -319,12 +319,9 @@ func mediaURL(index int, contentType string, ref *MediaRef) (string, *APIError) 
 		return "", badRequest(fmt.Sprintf("content[%d].%s.url is required", index, contentType))
 	}
 	url := strings.TrimSpace(ref.URL)
-	// asset:// 指向方舟自己的素材库，本网关没有那套素材库，解析不了。静默透传的话
-	// 上游会以一个看不懂的素材 ID 报错，不如就地说清楚。
-	if strings.HasPrefix(strings.ToLower(url), "asset://") {
-		return "", NewNotSupported(fmt.Sprintf(
-			"content[%d].%s.url uses asset:// which references the provider's asset library; this gateway only accepts a public URL or a base64 data URI", index, contentType))
-	}
+	// asset:// 原样放行：素材库上线后它是本平台一等公民的引用方式，归属/白名单/冻结
+	// 校验统一在 middleware.Distribute 的引用校验里做（见 service/arkassetlib），
+	// 协议转换层不再拦截，也不再重复校验——两层各判一次只会漂移。
 	return url, nil
 }
 

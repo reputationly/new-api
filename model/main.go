@@ -319,6 +319,12 @@ func migrateDB() error {
 		&SubscriptionPlanEntitlement{},
 		&UserSubscriptionEntitlement{},
 		&FundEntry{},
+		&UserAccessKey{},
+		&ArkAssetGroup{},
+		&ArkAsset{},
+		&ArkLivenessSession{},
+		&ArkAssetUserOverride{},
+		&ArkAssetAuditLog{},
 	)
 	if err != nil {
 		return err
@@ -770,6 +776,12 @@ func migrateDBFast() error {
 		{&PerfMetric{}, "PerfMetric"},
 		{&ModerationLog{}, "ModerationLog"},
 		{&WatermarkFailure{}, "WatermarkFailure"},
+		{&UserAccessKey{}, "UserAccessKey"},
+		{&ArkAssetGroup{}, "ArkAssetGroup"},
+		{&ArkAsset{}, "ArkAsset"},
+		{&ArkLivenessSession{}, "ArkLivenessSession"},
+		{&ArkAssetUserOverride{}, "ArkAssetUserOverride"},
+		{&ArkAssetAuditLog{}, "ArkAssetAuditLog"},
 	}
 	// 动态计算migration数量，确保errChan缓冲区足够大
 	errChan := make(chan error, len(migrations))

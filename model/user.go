@@ -273,6 +273,25 @@ func FillParentUsernames(users []*User) {
 }
 
 func GetAllUsers(pageInfo *common.PageInfo, kycStatus int, enterpriseStatus int) (users []*User, total int64, err error) {
+	return GetAllUsersWithArkAssetFilter(pageInfo, kycStatus, enterpriseStatus, "")
+}
+
+// applyArkAssetUserFilter 素材库筛选（ark_asset=granted|frozen|has_assets），空串不加条件。
+func applyArkAssetUserFilter(q *gorm.DB, arkAssetFilter string) *gorm.DB {
+	switch arkAssetFilter {
+	case "granted":
+		return q.Where("id IN (SELECT user_id FROM ark_asset_user_overrides WHERE granted = ? AND (grant_expires_at = 0 OR grant_expires_at > ?))", true, common.GetTimestamp())
+	case "frozen":
+		return q.Where("id IN (SELECT user_id FROM ark_asset_user_overrides WHERE frozen = ?)", true)
+	case "has_assets":
+		return q.Where("id IN (SELECT user_id FROM ark_assets WHERE deleted_at IS NULL)")
+	}
+	return q
+}
+
+// GetAllUsersWithArkAssetFilter 追加素材库抽屉筛选（规格 §12 用户列表 ark_asset=granted|frozen|has_assets）。
+// granted 需同时满足未过期（grant_expires_at = 0 表示长期授权）。
+func GetAllUsersWithArkAssetFilter(pageInfo *common.PageInfo, kycStatus int, enterpriseStatus int, arkAssetFilter string) (users []*User, total int64, err error) {
 	// Start transaction
 	tx := DB.Begin()
 	if tx.Error != nil {
@@ -293,6 +312,7 @@ func GetAllUsers(pageInfo *common.PageInfo, kycStatus int, enterpriseStatus int)
 	if enterpriseStatus >= 0 {
 		baseQuery = baseQuery.Where("enterprise_status = ?", enterpriseStatus)
 	}
+	baseQuery = applyArkAssetUserFilter(baseQuery, arkAssetFilter)
 
 	// Get total count within transaction
 	err = baseQuery.Count(&total).Error
@@ -316,7 +336,7 @@ func GetAllUsers(pageInfo *common.PageInfo, kycStatus int, enterpriseStatus int)
 	return users, total, nil
 }
 
-func SearchUsers(keyword string, group string, startIdx int, num int, kycStatus int, enterpriseStatus int) ([]*User, int64, error) {
+func SearchUsers(keyword string, group string, startIdx int, num int, kycStatus int, enterpriseStatus int, arkAssetFilter ...string) ([]*User, int64, error) {
 	var users []*User
 	var total int64
 	var err error
@@ -367,6 +387,9 @@ func SearchUsers(keyword string, group string, startIdx int, num int, kycStatus 
 	// -1 = no filter; >= 0 (including 0 = 未认证) is a real filter.
 	if enterpriseStatus >= 0 {
 		query = query.Where("enterprise_status = ?", enterpriseStatus)
+	}
+	if len(arkAssetFilter) > 0 {
+		query = applyArkAssetUserFilter(query, arkAssetFilter[0])
 	}
 
 	// 获取总数

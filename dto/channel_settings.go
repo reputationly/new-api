@@ -115,8 +115,9 @@ type ChannelOtherSettings struct {
 	UpstreamModelUpdateLastRemovedModels  []string `json:"upstream_model_update_last_removed_models,omitempty"`  // 上次检测到的可删除模型
 	UpstreamModelUpdateIgnoredModels      []string `json:"upstream_model_update_ignored_models,omitempty"`       // 手动忽略的模型
 
-	// 方舟素材库（仅 DoubaoVideo / VolcEngine）：开启后参考图与参考视频先入素材库，再以 asset:// 调生成，
-	// 避开 Seedance 对直传人脸素材的输入审核。AK/SK 为空时用渠道 API Key 走 Bearer（仅方舟兼容网关支持）。
+	// 方舟素材库（仅 DoubaoVideo / VolcEngine）：开启后 Seedance 视频请求里的参考图/参考视频先入素材库，
+	// 再以 asset:// 调生成，避开 Seedance 对直传人脸素材的输入审核；生图（Seedream）不支持素材库、不受影响。
+	// AK/SK 为空时用渠道 API Key 走 Bearer（仅方舟兼容网关支持）。
 	ArkAssetEnabled     bool   `json:"ark_asset_enabled,omitempty"`
 	ArkAssetAccessKey   string `json:"ark_asset_access_key,omitempty"`
 	ArkAssetSecretKey   string `json:"ark_asset_secret_key,omitempty"`
@@ -125,6 +126,13 @@ type ChannelOtherSettings struct {
 	// 素材库协议：空 = 按 Base URL 自动识别（ark-action / ecloud-rest）。目前有方舟 Action 协议
 	// （火山官方与界云等兼容网关）与移动云 MoMA REST 协议两套，靠这个字段覆盖自动识别的结果。
 	ArkAssetProtocol string `json:"ark_asset_protocol,omitempty"`
+	// 素材库鉴权方式（仅方舟协议）：空 = 自动（AK/SK 齐全则签名，否则 Bearer 渠道 API Key）；
+	// bearer = 始终用渠道 API Key（界云等兼容网关——其素材空间按 API Key 隔离，创建与生成必须同一把 Key）；
+	// aksk = 始终 AK/SK 签名（火山官方必须），缺 AK/SK 时报错。移动云协议不受此字段影响。
+	ArkAssetAuth string `json:"ark_asset_auth,omitempty"`
+	// ArkImageAPI 图片接口路径："openai" = /v1/images/generations（界云等兼容网关）；
+	// 空 = 火山官方 /api/v3/images/generations。仅 VolcEngine 生图生效。
+	ArkImageAPI string `json:"ark_image_api,omitempty"`
 }
 
 func (s *ChannelOtherSettings) IsOpenRouterEnterprise() bool {

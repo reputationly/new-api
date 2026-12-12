@@ -43,6 +43,8 @@ func (f *fakeAPI) CreateAsset(_ context.Context, groupID, url, _, _ string) (str
 	return id, nil
 }
 
+func (f *fakeAPI) DeleteAsset(context.Context, string) error { return nil }
+
 func (f *fakeAPI) GetAsset(_ context.Context, id string) (*Asset, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()

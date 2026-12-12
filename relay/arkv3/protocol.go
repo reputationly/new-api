@@ -21,7 +21,7 @@
 //     拿它查我们的接口必然 404。静默丢弃更糟 —— 调用方会一直等一个永远不来的推送。
 //   - content[].draft_task：400。样片任务 ID 属于上游命名空间，调用方手里只有我们的
 //     task_xxx，两者不通用。
-//   - asset:// 素材引用：400。本网关没有方舟那套素材库。
+//   - asset:// 素材引用：仅限本人素材库/白名单，校验见 arkassetlib（middleware.Distribute）。
 package arkv3
 
 import (
