@@ -249,9 +249,14 @@ func ArkAssetSelfDeleteCredential(c *gin.Context) {
 	arkOK(c, gin.H{"id": row.Id})
 }
 
+// truncateStrLen 按 rune 截断，保证合法 UTF-8（按字节截会切断多字节字符）。
 func truncateStrLen(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n]
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }

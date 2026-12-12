@@ -74,7 +74,7 @@ func SetApiRouter(router *gin.Engine) {
 			arkSelf.DELETE("/groups/:gid", controller.ArkAssetSelfDeleteGroup)
 			arkSelf.GET("/groups/:gid/assets", controller.ArkAssetSelfListGroupAssets)
 			arkSelf.POST("/assets", controller.ArkAssetSelfCreateAssets)
-			arkSelf.POST("/assets/upload", maxBytesBody(210<<20), controller.ArkAssetSelfUpload)
+			arkSelf.POST("/assets/upload", maxBytesBody(uploadBodyLimitBytes()), controller.ArkAssetSelfUpload)
 			arkSelf.GET("/assets/:aid", controller.ArkAssetSelfGetAsset)
 			arkSelf.PUT("/assets/:aid", controller.ArkAssetSelfUpdateAsset)
 			arkSelf.DELETE("/assets/:aid", controller.ArkAssetSelfDeleteAsset)

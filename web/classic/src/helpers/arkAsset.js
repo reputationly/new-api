@@ -1,3 +1,4 @@
+import { formatPriceWithCeiling } from './priceFormat';
 // 素材库（火山方舟素材库）前端共享逻辑：格式白名单校验、状态文案映射。
 // 与后端 service/arkassetlib/upload.go 的白名单保持一致。
 
@@ -62,7 +63,9 @@ export function guessAssetTypeFromUrl(url) {
 
 // validateAssetFileBasic 同步部分：类型与大小。尺寸/时长校验需要读取文件内容，见
 // validateAssetFileMedia。返回错误文案（空串 = 通过）。
-export function validateAssetFileBasic(name, size) {
+// limitsMB：服务端 self/status 下发的各类型有效上限（MB，{Image,Video,Audio}）——
+// 平台可能调低 MAX_REQUEST_BODY_MB，前端必须与后端同一口径，不传则用火山默认上限。
+export function validateAssetFileBasic(name, size, limitsMB) {
   const type = assetTypeForFileName(name);
   if (!type) {
     return {
@@ -70,10 +73,13 @@ export function validateAssetFileBasic(name, size) {
       error: `不支持的文件类型，${ARK_SUPPORTED_FORMATS_HINT}`,
     };
   }
-  const limit = ARK_ASSET_LIMITS[type];
-  if (size > limit.maxBytes) {
-    const mb = Math.round(limit.maxBytes / 1024 / 1024);
-    return { type, error: `${typeLabel(type)}大小不能超过 ${mb}MB` };
+  const overrideMB = limitsMB && limitsMB[type];
+  const limitBytes = overrideMB
+    ? overrideMB * 1024 * 1024
+    : ARK_ASSET_LIMITS[type].maxBytes;
+  if (size > limitBytes) {
+    const mb = Math.round(limitBytes / 1024 / 1024);
+    return { type, error: `文件过大，当前上限 ${mb}MB` };
   }
   return { type, error: '' };
 }
@@ -210,8 +216,9 @@ export function autoAssetRetentionHint(lastUsedAt, retentionDays, nowTs) {
 }
 
 // priceHint 入库费用提示；单价为 0 返回空串（不显示）。
+// 金额格式用项目统一的 formatPriceWithCeiling（与模型广场同口径，不硬编码两位小数）。
 export function priceHint(count, unitPrice, groupRatio) {
   if (!unitPrice || unitPrice <= 0) return '';
   const total = count * unitPrice * (groupRatio ?? 1);
-  return `本次入库 ${count} 个，预计扣费 ¥${total.toFixed(2)}（已含分组倍率），处理失败自动退回`;
+  return `本次入库 ${count} 个，预计扣费 ¥${formatPriceWithCeiling(total)}（已含分组倍率），处理失败自动退回`;
 }

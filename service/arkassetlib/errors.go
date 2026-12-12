@@ -86,3 +86,18 @@ func errScopeNotFound() error {
 func errInvalidUser() error {
 	return errors.New("invalid user id")
 }
+
+// sanitizeUpstreamMessage 上游业务错误对客户端的脱敏文案：保留火山风格 Code，
+// Message 按 Code 前缀映射成中文通用文案，不带厂商名与内部细节。
+func sanitizeUpstreamMessage(code string) string {
+	switch {
+	case strings.HasPrefix(code, "InvalidParameter"):
+		return "参数错误（" + code + "）"
+	case strings.Contains(code, "NotFound"):
+		return "资源不存在"
+	case strings.Contains(code, "Quota") || strings.Contains(code, "Limit"):
+		return "上游限额或限流"
+	default:
+		return "素材服务返回错误（" + code + "）"
+	}
+}

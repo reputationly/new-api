@@ -42,7 +42,13 @@ func Distribute() func(c *gin.Context) {
 		// 渠道过滤到同一素材库账号（scope）。
 		if shouldSelectChannel {
 			if storage, serr := common.GetBodyStorage(c); serr == nil {
-				if body, berr := storage.Bytes(); berr == nil && arkassetlib.ShouldValidateAssetRefs(c, body) {
+				body, berr := storage.Bytes()
+				if berr != nil {
+					// 取 body 失败必须 fail-closed：静默跳过等于把 asset:// 校验整个关掉。
+					abortWithOpenAiMessage(c, http.StatusBadRequest, "请求体读取失败", types.ErrorCodeInvalidRequest)
+					return
+				}
+				if arkassetlib.ShouldValidateAssetRefs(c, body) {
 					if vErr := arkassetlib.ValidateAssetRefs(c, c.GetInt("id"), body); vErr != nil {
 						abortWithOpenAiMessage(c, vErr.Status, vErr.Message, types.ErrorCodeInvalidRequest)
 						return

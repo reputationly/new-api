@@ -243,7 +243,12 @@ func GetChannel(group string, model string, retry int) (*Channel, error) {
 
 // GetChannelFiltered DB 路径的过滤变体：查出 abilities 后按渠道过滤再加权随机。
 // 与内存路径同一语义——被滤掉的渠道不参与选择。
+// 过滤器存在时先过滤再分层：否则高优先级层被过滤干净后，retry 语义会落回
+// 未过滤的优先级表，低优先级层里唯一符合 scope 的托管渠道永远选不中。
 func GetChannelFiltered(group string, model string, retry int, filter func(*Channel) bool) (*Channel, error) {
+	if filter != nil {
+		return getChannelFilteredLayered(group, model, retry, filter)
+	}
 	var abilities []Ability
 
 	var err error = nil
@@ -251,58 +256,100 @@ func GetChannelFiltered(group string, model string, retry int, filter func(*Chan
 	if err != nil {
 		return nil, err
 	}
-	if common.UsingSQLite || common.UsingPostgreSQL {
-		err = channelQuery.Order("weight DESC").Find(&abilities).Error
-	} else {
-		err = channelQuery.Order("weight DESC").Find(&abilities).Error
-	}
+	err = channelQuery.Order("weight DESC").Find(&abilities).Error
 	if err != nil {
 		return nil, err
 	}
-	if filter != nil && len(abilities) > 0 {
-		ids := make([]int, 0, len(abilities))
-		for _, ability_ := range abilities {
-			ids = append(ids, ability_.ChannelId)
-		}
-		var candidates []Channel
-		if err := DB.Where("id IN ?", ids).Find(&candidates).Error; err != nil {
-			return nil, err
-		}
-		allowed := make(map[int]bool, len(candidates))
-		for i := range candidates {
-			if filter(&candidates[i]) {
-				allowed[candidates[i].Id] = true
-			}
-		}
-		kept := abilities[:0]
-		for _, ability_ := range abilities {
-			if allowed[ability_.ChannelId] {
-				kept = append(kept, ability_)
-			}
-		}
-		abilities = kept
+	return pickChannelByWeight(abilities)
+}
+
+// getChannelFilteredLayered 过滤路径：取 group+model+enabled 全部 abilities →
+// 加载渠道 → 过滤 → 在剩余渠道里按优先级分层、按 retry 选层（超出取最后一层，
+// 与 getPriority 语义一致）→ 层内按权重随机。
+func getChannelFilteredLayered(group string, model string, retry int, filter func(*Channel) bool) (*Channel, error) {
+	var abilities []Ability
+	err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).
+		Order("weight DESC").Find(&abilities).Error
+	if err != nil {
+		return nil, err
 	}
-	channel := Channel{}
-	if len(abilities) > 0 {
-		// Randomly choose one
-		weightSum := uint(0)
-		for _, ability_ := range abilities {
-			weightSum += ability_.Weight + 10
-		}
-		// Randomly choose one
-		weight := common.GetRandomInt(int(weightSum))
-		for _, ability_ := range abilities {
-			weight -= int(ability_.Weight) + 10
-			//log.Printf("weight: %d, ability weight: %d", weight, *ability_.Weight)
-			if weight <= 0 {
-				channel.Id = ability_.ChannelId
-				break
-			}
-		}
-	} else {
+	if len(abilities) == 0 {
 		return nil, nil
 	}
-	err = DB.First(&channel, "id = ?", channel.Id).Error
+	ids := make([]int, 0, len(abilities))
+	for _, ability_ := range abilities {
+		ids = append(ids, ability_.ChannelId)
+	}
+	var candidates []Channel
+	if err := DB.Where("id IN ?", ids).Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	allowed := make(map[int]bool, len(candidates))
+	for i := range candidates {
+		if filter(&candidates[i]) {
+			allowed[candidates[i].Id] = true
+		}
+	}
+	kept := make([]Ability, 0, len(abilities))
+	for _, ability_ := range abilities {
+		if allowed[ability_.ChannelId] {
+			kept = append(kept, ability_)
+		}
+	}
+	if len(kept) == 0 {
+		return nil, nil
+	}
+	// 按优先级降序分层（去重保序）。
+	prioritySeen := make(map[int64]bool)
+	var priorities []int64
+	byPriority := make(map[int64][]Ability)
+	for _, ability_ := range kept {
+		var p int64
+		if ability_.Priority != nil {
+			p = *ability_.Priority
+		}
+		byPriority[p] = append(byPriority[p], ability_)
+		if !prioritySeen[p] {
+			prioritySeen[p] = true
+			priorities = append(priorities, p)
+		}
+	}
+	sort.Slice(priorities, func(i, j int) bool { return priorities[i] > priorities[j] })
+	idx := retry
+	if idx >= len(priorities) {
+		idx = len(priorities) - 1
+	}
+	if idx < 0 {
+		idx = 0
+	}
+	return pickChannelByWeight(byPriority[priorities[idx]])
+}
+
+// pickChannelByWeight 层内加权随机并加载渠道行。
+func pickChannelByWeight(abilities []Ability) (*Channel, error) {
+	channel := Channel{}
+	if len(abilities) == 0 {
+		return nil, nil
+	}
+	// Randomly choose one
+	weightSum := uint(0)
+	for _, ability_ := range abilities {
+		weightSum += ability_.Weight + 10
+	}
+	// Randomly choose one
+	weight := common.GetRandomInt(int(weightSum))
+	for _, ability_ := range abilities {
+		weight -= int(ability_.Weight) + 10
+		//log.Printf("weight: %d, ability weight: %d", weight, *ability_.Weight)
+		if weight <= 0 {
+			channel.Id = ability_.ChannelId
+			break
+		}
+	}
+	if channel.Id == 0 {
+		channel.Id = abilities[len(abilities)-1].ChannelId
+	}
+	err := DB.First(&channel, "id = ?", channel.Id).Error
 	return &channel, err
 }
 

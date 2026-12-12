@@ -177,9 +177,9 @@ func (u *Uploader) resolveOne(ctx context.Context, it Item) (string, error) {
 		return "", err
 	}
 	id, err := u.api.CreateAsset(ctx, groupID, it.URL, it.Type, "newapi-"+cacheKey[:16])
-	if err != nil {
-		// 素材组可能在控制台被删了（或用户删掉了自动入库组）：清掉缓存立刻重试一次，
-		// 重新查找/创建组后再入库。不重试的话用户每删一次组就要白白失败一个生成请求。
+	if err != nil && isGroupNotFoundErr(err) {
+		// 只在错误明确是「组不存在」时清缓存重建重试一次：网络错误/超时重试会造成
+		// 「上游已建、本地无行」的孤儿素材（第一次请求其实成功了）。
 		groupIDs.Delete(u.groupKey())
 		if groupID, err = u.ensureGroup(ctx); err != nil {
 			return "", err
@@ -187,6 +187,9 @@ func (u *Uploader) resolveOne(ctx context.Context, it Item) (string, error) {
 		if id, err = u.api.CreateAsset(ctx, groupID, it.URL, it.Type, "newapi-"+cacheKey[:16]); err != nil {
 			return "", err
 		}
+	}
+	if err != nil {
+		return "", err
 	}
 	if err := u.waitActive(ctx, id, it.URL); err != nil {
 		return "", err
@@ -299,4 +302,17 @@ func DeleteCachedAssetID(cacheKey string) {
 	if err := assetIDCache().SetWithTTL(cacheKey, "", time.Second); err != nil {
 		common.SysLog("ark asset: evict asset id cache failed: " + err.Error())
 	}
+}
+
+// isGroupNotFoundErr 判定 CreateAsset 失败是否明确为「组不存在」：
+// APIError 且 HTTP 404，或错误码含 NotFound/GroupId。网络错误/超时一律 false。
+func isGroupNotFoundErr(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		return false
+	}
+	if apiErr.HTTPStatus == 404 {
+		return true
+	}
+	return strings.Contains(apiErr.Code, "NotFound") || strings.Contains(apiErr.Code, "GroupId")
 }

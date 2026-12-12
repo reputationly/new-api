@@ -1,6 +1,8 @@
 package arkassetlib
 
 import (
+	"strconv"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -42,10 +44,14 @@ func effectiveOwnerFromCache(uc *model.UserBase) (int, bool) {
 	return uc.Id, false
 }
 
-// GetOverride 读用户覆盖（无行时返回零值，err 为 nil）。
+// GetOverride 读用户覆盖（无行时返回零值，err 为 nil；查询出错返回 err——
+// 调用方必须区分「无记录」与「查询出错」，出错时不能按无冻结/无授权放行）。
 func GetOverride(ownerId int) (*model.ArkAssetUserOverride, error) {
 	var rows []model.ArkAssetUserOverride
-	if err := model.DB.Where("user_id = ?", ownerId).Limit(1).Find(&rows).Error; err != nil || len(rows) == 0 {
+	if err := model.DB.Where("user_id = ?", ownerId).Limit(1).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	if len(rows) == 0 {
 		return &model.ArkAssetUserOverride{UserId: ownerId}, nil
 	}
 	return &rows[0], nil
@@ -95,7 +101,9 @@ func eligibility(userId int, ignoreEnabled bool) EligibilityResult {
 
 	ov, err := GetOverride(ownerId)
 	if err != nil {
-		ov = &model.ArkAssetUserOverride{UserId: ownerId}
+		// 覆盖表查询出错：视为无资格（写操作被拒），不能 fail-open 放过冻结用户。
+		common.SysLog("ark asset: override query failed for owner " + strconv.Itoa(ownerId) + ": " + err.Error())
+		return res
 	}
 	res.Frozen = ov.Frozen
 	res.GrantExpiresAt = ov.GrantExpiresAt

@@ -109,13 +109,17 @@ const ArkGroupDetailDrawer = ({
       content: t('删除后无法恢复，引用它的生成请求会失败。确认删除？'),
       okType: 'danger',
       onOk: async () => {
-        const res = await API.delete(`/api/ark-asset/self/assets/${a.Id}`);
-        if (res.data.success) {
-          showSuccess(t('已删除'));
-          load(page, statusFilter);
-          onChanged && onChanged();
-        } else {
-          showError(res.data.message);
+        try {
+          const res = await API.delete(`/api/ark-asset/self/assets/${a.Id}`);
+          if (res.data.success) {
+            showSuccess(t('已删除'));
+            load(page, statusFilter);
+            onChanged && onChanged();
+          } else {
+            showError(res.data.message);
+          }
+        } catch {
+          showError(t('删除失败'));
         }
       },
     });

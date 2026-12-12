@@ -98,8 +98,9 @@ func Signature(secretKey, xDate, credentialScope, canonical string) string {
 }
 
 // signRequest 给 req 写上 X-Date / X-Content-Sha256 / Authorization。body 必须是随后
-// 真正发送的那份字节——签名后再改 JSON 就对不上了。
-func signRequest(req *http.Request, body []byte, accessKey, secretKey string, now time.Time) {
+// 真正发送的那份字节——签名后再改 JSON 就对不上了。credential scope 解析失败时返回
+// 错误而不是静默签一个空串（空签名出站必然 401 且排查困难）。
+func signRequest(req *http.Request, body []byte, accessKey, secretKey string, now time.Time) error {
 	xDate := now.UTC().Format("20060102T150405Z")
 	shortDate := xDate[:8]
 	payloadHash := Sha256Hex(body)
@@ -118,9 +119,13 @@ func signRequest(req *http.Request, body []byte, accessKey, secretKey string, no
 
 	credentialScope := fmt.Sprintf("%s/%s/%s/request", shortDate, SignRegion, SignService)
 	signature := Signature(secretKey, xDate, credentialScope, canonicalRequest)
+	if signature == "" {
+		return fmt.Errorf("ark asset sign: invalid credential scope %q", credentialScope)
+	}
 
 	req.Header.Set("X-Date", xDate)
 	req.Header.Set("X-Content-Sha256", payloadHash)
 	req.Header.Set("Authorization", fmt.Sprintf("HMAC-SHA256 Credential=%s/%s, SignedHeaders=%s, Signature=%s",
 		accessKey, credentialScope, signedHeaders, signature))
+	return nil
 }

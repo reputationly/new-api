@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -268,9 +269,23 @@ func ArkAssetAdminUpdateUserPermission(c *gin.Context) {
 		arkFail(c, arkassetlib.NewActionError(arkassetlib.CodeMissingParameter, "备注必填", http.StatusBadRequest))
 		return
 	}
-	if _, err := model.GetUserCache(id); err != nil {
+	target, err := model.GetUserCache(id)
+	if err != nil {
 		arkFail(c, arkassetlib.NewActionError("NotFound.User", "用户不存在", http.StatusNotFound))
 		return
+	}
+	// 子账号跟随主账号的素材库权限：给它写覆盖行没有意义（资格判定用的本来就是
+	// 主账号的覆盖），放过去只会让管理员以为配置生效了。
+	if target.ParentUserId > 0 {
+		arkFail(c, arkassetlib.NewActionError(arkassetlib.CodeInvalidParameterPrefix+".User",
+			fmt.Sprintf("子账号跟随主账号的素材库权限，请修改主账号 #%d", target.ParentUserId), http.StatusBadRequest))
+		return
+	}
+	for _, q := range []*int{req.MaxGroups, req.MaxAssets, req.CreatePerMinute, req.LivenessPerDay} {
+		if q != nil && *q < 0 {
+			arkFail(c, arkassetlib.NewActionError(arkassetlib.CodeInvalidParameterPrefix+".Quota", "配额不能为负数", http.StatusBadRequest))
+			return
+		}
 	}
 	before, _ := arkassetlib.GetOverride(id)
 	beforeJSON, _ := common.Marshal(before)
@@ -288,7 +303,7 @@ func ArkAssetAdminUpdateUserPermission(c *gin.Context) {
 		OperatorId:      c.GetInt("id"),
 	}
 	var existing model.ArkAssetUserOverride
-	err := model.DB.Where("user_id = ?", id).First(&existing).Error
+	err = model.DB.Where("user_id = ?", id).First(&existing).Error
 	if err != nil {
 		err = model.DB.Create(&row).Error
 	} else {

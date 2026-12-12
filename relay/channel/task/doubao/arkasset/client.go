@@ -115,7 +115,9 @@ func (c *Client) call(ctx context.Context, action string, in, out any) error {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	if c.cfg.signing() {
-		signRequest(req, body, c.cfg.AccessKey, c.cfg.SecretKey, c.now())
+		if serr := signRequest(req, body, c.cfg.AccessKey, c.cfg.SecretKey, c.now()); serr != nil {
+			return serr
+		}
 	} else {
 		req.Header.Set("Authorization", "Bearer "+c.cfg.APIKey)
 	}

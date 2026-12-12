@@ -3,6 +3,7 @@ package middleware
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/doubao/arkasset"
 	"github.com/QuantumNous/new-api/service/arkassetlib"
@@ -163,6 +165,11 @@ func authenticateHMAC(c *gin.Context, authHeader string) *arkassetlib.Principal 
 	}
 	body, err := readActionBody(c)
 	if err != nil {
+		// MaxBytesReader 超限是「文件过大」而不是签名失败——映射成 401 会误导客户端换 key。
+		if isMaxBytesError(err) {
+			volcAuthFail(c, "RequestEntityTooLarge", fmt.Sprintf("文件过大，当前上限 %dMB", constant.MaxRequestBodyMB), http.StatusRequestEntityTooLarge)
+			return nil
+		}
 		volcAuthFail(c, arkassetlib.CodeSignatureDoesNotMatch, "read body failed", http.StatusUnauthorized)
 		return nil
 	}
@@ -213,6 +220,11 @@ func authenticateBearer(c *gin.Context, rawKey string) *arkassetlib.Principal {
 	p.TokenName = token.Name
 	p.TokenUnlimited = token.UnlimitedQuota
 	return p
+}
+
+// isMaxBytesError 判定错误是否来自 http.MaxBytesReader 的超限。
+func isMaxBytesError(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "http: request body too large")
 }
 
 // readActionBody 取请求体原始字节（验签的哈希输入）。上传接口单文件可到 200MB，

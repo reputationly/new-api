@@ -16,19 +16,43 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/mediastore"
 
 	"github.com/gin-gonic/gin"
 )
 
-// 上传校验上限（规格 §11.5）。
+// 上传校验上限（规格 §11.5）：单文件上限 = 火山限制与 MAX_REQUEST_BODY_MB-2 取小——
+// Action 上传路由与网页上传路由的请求体上限就是 MAX_REQUEST_BODY_MB，单文件比它
+// 还大的配额没有意义。单次请求总大小同受 MAX_REQUEST_BODY_MB 约束（见 router）。
 const (
-	maxImageBytes = 30 * 1024 * 1024
-	maxVideoBytes = 200 * 1024 * 1024
-	maxAudioBytes = 15 * 1024 * 1024
-	maxFiles      = 10
+	volcImageBytes = 30 * 1024 * 1024
+	volcVideoBytes = 200 * 1024 * 1024
+	volcAudioBytes = 15 * 1024 * 1024
+	maxFiles       = 10
 )
+
+// effectiveUploadLimitMB 单文件有效上限（MB）。
+func effectiveUploadLimitMB(volcMB int) int {
+	capMB := constant.MaxRequestBodyMB - 2
+	if capMB < 1 {
+		capMB = 1
+	}
+	if volcMB < capMB {
+		return volcMB
+	}
+	return capMB
+}
+
+// UploadLimitsMB self/status 暴露的各类型有效上限（MB）。
+func UploadLimitsMB() map[string]int {
+	return map[string]int{
+		"Image": effectiveUploadLimitMB(30),
+		"Video": effectiveUploadLimitMB(200),
+		"Audio": effectiveUploadLimitMB(15),
+	}
+}
 
 // UploadFileResult 单个文件的处理结果。
 type UploadFileResult struct {
@@ -86,11 +110,12 @@ func extType(filename, sniffed string) string {
 }
 
 // validateUploadBytes 按类型做大小与图片尺寸/宽高比校验。返回错误码消息（空=通过）。
+// 大小边界统一用 >：等于上限的放行（与上游口径一致）。
 func validateUploadBytes(data []byte, assetType string) string {
 	switch assetType {
 	case "Image":
-		if len(data) >= maxImageBytes {
-			return "图片大小不能超过 30MB"
+		if len(data) > effectiveUploadLimitMB(30)*1024*1024 {
+			return fmt.Sprintf("文件过大，当前上限 %dMB", effectiveUploadLimitMB(30))
 		}
 		if cfg, format, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
 			_ = format
@@ -103,12 +128,12 @@ func validateUploadBytes(data []byte, assetType string) string {
 			}
 		}
 	case "Video":
-		if len(data) > maxVideoBytes {
-			return "视频大小不能超过 200MB"
+		if len(data) > effectiveUploadLimitMB(200)*1024*1024 {
+			return fmt.Sprintf("文件过大，当前上限 %dMB", effectiveUploadLimitMB(200))
 		}
 	case "Audio":
-		if len(data) > maxAudioBytes {
-			return "音频大小不能超过 15MB"
+		if len(data) > effectiveUploadLimitMB(15)*1024*1024 {
+			return fmt.Sprintf("文件过大，当前上限 %dMB", effectiveUploadLimitMB(15))
 		}
 	}
 	return ""
@@ -134,6 +159,16 @@ func deleteObsKey(key string) {
 		common.SysLog("ark asset: delete obs key failed: " + err.Error())
 	}
 }
+
+// 测试接缝：落盘/签名/删除/可用性探测。生产即 mediastore 真实实现，单测替换桩。
+var (
+	uploadPersist = func(ctx context.Context, key string, data []byte) error {
+		return mediastore.UserAssetPersist(ctx, key, mediastore.PersistSource{Data: data}, nil)
+	}
+	uploadSign      = mediastore.UserAssetSign
+	uploadDelete    = deleteObsKey
+	uploadAvailable = OBSAvailable
+)
 
 // ProcessUpload 上传核心：逐个文件持久化到用户素材桶、签名、走 CreateAssetCore（source=upload）。
 // 部分失败不影响其他文件。
@@ -163,7 +198,7 @@ func (env *ActionEnv) processOneUpload(ctx context.Context, c *gin.Context, grou
 		res.Message = msg
 		return res
 	}
-	if !OBSAvailable() {
+	if !uploadAvailable() {
 		return fail("InvalidParameter.Storage", "未配置对象存储，暂不支持文件上传")
 	}
 	sniffed := http.DetectContentType(f.Data)
@@ -173,6 +208,10 @@ func (env *ActionEnv) processOneUpload(ctx context.Context, c *gin.Context, grou
 	}
 	if msg := validateUploadBytes(f.Data, assetType); msg != "" {
 		return fail("InvalidParameter.File", msg)
+	}
+	// 先校验后落盘：配额满/组不存在/余额不足时不产生孤儿对象。
+	if ae := env.precheckCreate(ctx, c, groupID, assetType); ae != nil {
+		return fail(ae.Code, ae.Message)
 	}
 
 	ext := strings.ToLower(strings.TrimPrefix(path.Ext(f.Filename), "."))
@@ -184,12 +223,14 @@ func (env *ActionEnv) processOneUpload(ctx context.Context, c *gin.Context, grou
 
 	pctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	if err := mediastore.UserAssetPersist(pctx, key, mediastore.PersistSource{Data: f.Data}, nil); err != nil {
+	if err := uploadPersist(pctx, key, f.Data); err != nil {
 		common.SysLog("ark asset: persist upload failed: " + err.Error())
 		return fail(CodeInternalServiceError, "文件落盘失败")
 	}
-	signedURL, err := mediastore.UserAssetSign(pctx, key)
+	// 落盘之后的任何失败都必须清掉已落盘对象，否则桶里全是孤儿。
+	signedURL, err := uploadSign(pctx, key)
 	if err != nil {
+		uploadDelete(key)
 		common.SysLog("ark asset: sign upload failed: " + err.Error())
 		return fail(CodeInternalServiceError, "文件签名失败")
 	}
@@ -198,9 +239,14 @@ func (env *ActionEnv) processOneUpload(ctx context.Context, c *gin.Context, grou
 	if namePrefix != "" {
 		name = namePrefix
 	}
+	// 上游 Name 上限 64（按 rune 截，多字节文件名不能截出非法 UTF-8）。
+	if r := []rune(name); len(r) > 64 {
+		name = string(r[:64])
+	}
 	sum := sha256.Sum256(f.Data)
 	id, row, ae := env.CreateAssetCore(ctx, c, groupID, signedURL, assetType, name, model.ArkAssetSourceUpload, key, hex.EncodeToString(sum[:]))
 	if ae != nil {
+		uploadDelete(key)
 		return fail(ae.Code, ae.Message)
 	}
 	res.Id = id
@@ -212,7 +258,7 @@ func (env *ActionEnv) processOneUpload(ctx context.Context, c *gin.Context, grou
 	return res
 }
 
-// randomHex 加密随机 hex 串。
+// randomHex 随机 hex 串（非加密强度，仅用于对象键防碰撞）。
 func randomHex(n int) string {
 	return common.GetRandomString(n * 2)[:n*2]
 }

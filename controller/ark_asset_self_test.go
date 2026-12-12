@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -73,7 +72,7 @@ func TestArkAssetSelfListGroupsScopeRestriction(t *testing.T) {
 			Success bool           `json:"success"`
 			Data    map[string]any `json:"data"`
 		}
-		if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+		if err := common.Unmarshal(w.Body.Bytes(), &body); err != nil {
 			t.Fatalf("decode: %v body=%s", err, w.Body.String())
 		}
 		if !body.Success {

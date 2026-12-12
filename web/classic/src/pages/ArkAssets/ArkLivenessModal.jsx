@@ -51,7 +51,13 @@ const ArkLivenessModal = ({ visible, onClose, onDone }) => {
         const res = await API.get(
           `/api/ark-asset/self/liveness/sessions/${sessionId}`,
         );
-        if (!res.data.success) return;
+        if (!res.data.success) {
+          // 轮询失败不能静默停住——用户会永远停在等待页。显示错误并落到可重试态。
+          setResult('failed');
+          setDetail(res.data.message || t('查询认证状态失败'));
+          setStep(3);
+          return;
+        }
         const st = res.data.data.status;
         if (st === 'pending') {
           pollRef.current = setTimeout(() => poll(sessionId), 3000);

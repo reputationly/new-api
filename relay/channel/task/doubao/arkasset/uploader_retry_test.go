@@ -25,7 +25,7 @@ func (f *failOnceCreateAPI) CreateAsset(ctx context.Context, groupID, url, asset
 	f.groupIDs = append(f.groupIDs, groupID)
 	f.mu.Unlock()
 	if n == 1 {
-		return "", errors.New("NotFound.AssetGroup: group does not exist")
+		return "", &APIError{Code: "NotFound.AssetGroup", Message: "group does not exist", HTTPStatus: 404}
 	}
 	return f.fakeAPI.CreateAsset(ctx, groupID, url, assetType, name)
 }
@@ -56,7 +56,7 @@ type alwaysFailCreateAPI struct {
 
 func (f *alwaysFailCreateAPI) CreateAsset(_ context.Context, _, _, _, _ string) (string, error) {
 	atomic.AddInt32(&f.createCalls, 1)
-	return "", errors.New("NotFound.AssetGroup: still broken")
+	return "", &APIError{Code: "NotFound.AssetGroup", Message: "still broken", HTTPStatus: 404}
 }
 
 func TestUploaderRetryExhaustedReturnsError(t *testing.T) {
@@ -94,4 +94,26 @@ func TestUploaderKeyDedupesAcrossSignedURLs(t *testing.T) {
 	_, err = u.Resolve(context.Background(), []Item{{URL: "https://obs/y?sig=2", Type: AssetTypeImage}})
 	require.NoError(t, err)
 	require.EqualValues(t, 3, api.createdAssets)
+}
+
+// C20：网络错误/超时不触发清组重试（避免「上游已建、本地无行」孤儿）。
+type networkFailCreateAPI struct {
+	fakeAPI
+	createCalls int32
+}
+
+func (f *networkFailCreateAPI) CreateAsset(_ context.Context, _, _, _, _ string) (string, error) {
+	atomic.AddInt32(&f.createCalls, 1)
+	return "", errors.New("dial tcp: i/o timeout")
+}
+
+func TestUploaderNoRetryOnNetworkError(t *testing.T) {
+	api := &networkFailCreateAPI{fakeAPI: *newFakeAPI()}
+	u := &Uploader{
+		api: api, cache: &mapCache{m: map[string]string{}}, scope: "scope-net",
+		groupName: "g-net", pollInterval: time.Millisecond,
+	}
+	_, err := u.Resolve(context.Background(), []Item{{URL: "https://x/net.jpg", Type: AssetTypeImage}})
+	require.Error(t, err)
+	require.EqualValues(t, 1, api.createCalls, "网络错误不得重试")
 }

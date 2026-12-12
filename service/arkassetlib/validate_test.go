@@ -34,6 +34,9 @@ func TestValidateAssetRefs(t *testing.T) {
 	}
 	assetA2, _, _ := envA.CreateAssetCore(ctx, gctx, gres.ID, "https://example.com/v2.png", "Image", "v2", model.ArkAssetSourceApi, "", "")
 
+	// C11：仅 Active 素材可用于生成——测试夹具统一激活。
+	fx.db.Model(&model.ArkAsset{}).Where("user_id = ?", fx.userA).Update("status", model.ArkAssetStatusActive)
+
 	// 另一个 scope 的素材行（直接落库模拟别的托管账号）。
 	fx.db.Create(&model.ArkAsset{
 		UserId: fx.userA, ScopeHash: "other-scope-hash", UpstreamAssetId: "asset-other-scope",
@@ -224,5 +227,107 @@ func TestValidateAssetRefsImagePathsRejected(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
 	if err := ValidateAssetRefs(c, fx.userA, body); err != nil {
 		t.Fatalf("disabled library must not block image path: %v", err)
+	}
+}
+
+// A3 回归：JSON 转义不能绕过 asset:// 校验。asset:\/\/x、asset:x、
+// asset://x、ASSET://x 解码后都是 asset://x，必须按归属规则处理。
+func TestValidateAssetRefsEscapeVariants(t *testing.T) {
+	fx := setupActionTest(t)
+	ctx, gctx := testCtx()
+	envA := fx.env(t, fx.userA)
+
+	raw, ae := envA.CreateAssetGroup(ctx, gctx, map[string]any{"Name": "eg", "GroupType": model.ArkAssetGroupTypeAIGC})
+	if ae != nil {
+		t.Fatalf("create group: %s", ae.Code)
+	}
+	var gres struct {
+		ID string `json:"Id"`
+	}
+	_ = common.Unmarshal(raw, &gres)
+	assetID, _, ae := envA.CreateAssetCore(ctx, gctx, gres.ID, "https://example.com/e.png", "Image", "e", model.ArkAssetSourceApi, "", "")
+	if ae != nil {
+		t.Fatalf("create asset: %s", ae.Code)
+	}
+	fx.db.Model(&model.ArkAsset{}).Where("user_id = ?", fx.userA).Update("status", model.ArkAssetStatusActive)
+
+	newCtx := func() *gin.Context {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/v3/contents/generations/tasks", nil)
+		return c
+	}
+
+	// 四种转义/大小写变体，本人应通过、他人（userB）必须 400。
+	variants := map[string]string{
+		"backslash-slash": `{"image":"asset:\/\/` + assetID + `"}`,
+		"unicode-slash":   `{"image":"asset:\u002f\u002f` + assetID + `"}`,
+		"unicode-a":       `{"image":"\u0061sset://` + assetID + `"}`,
+		"uppercase":       `{"image":"ASSET://` + assetID + `"}`,
+	}
+	for name, body := range variants {
+		t.Run("本人-"+name, func(t *testing.T) {
+			if err := ValidateAssetRefs(newCtx(), fx.userA, []byte(body)); err != nil {
+				t.Fatalf("own asset via %s should pass: %v", name, err)
+			}
+		})
+		t.Run("他人-"+name, func(t *testing.T) {
+			err := ValidateAssetRefs(newCtx(), fx.userB, []byte(body))
+			if err == nil || err.Status != http.StatusBadRequest {
+				t.Fatalf("other's asset via %s must be 400, got %+v", name, err)
+			}
+		})
+	}
+
+	t.Run("非法引用-空ID", func(t *testing.T) {
+		err := ValidateAssetRefs(newCtx(), fx.userA, []byte(`{"image":"asset://"}`))
+		if err == nil || err.Status != http.StatusBadRequest || !strings.Contains(err.Message, "非法素材引用") {
+			t.Fatalf("empty id: %+v", err)
+		}
+	})
+	t.Run("非法JSON-400", func(t *testing.T) {
+		err := ValidateAssetRefs(newCtx(), fx.userA, []byte(`{"image":"asset://`+assetID+`"`))
+		if err == nil || err.Status != http.StatusBadRequest {
+			t.Fatalf("broken json must be 400: %+v", err)
+		}
+	})
+	t.Run("无引用JSON不受影响", func(t *testing.T) {
+		if err := ValidateAssetRefs(newCtx(), fx.userA, []byte(`{"prompt":"a cat"}`)); err != nil {
+			t.Fatalf("no-ref body: %v", err)
+		}
+	})
+}
+
+// C11：Processing / Failed 素材不能用于生成。
+func TestValidateAssetRefsStatusGate(t *testing.T) {
+	fx := setupActionTest(t)
+	ctx, gctx := testCtx()
+	envA := fx.env(t, fx.userA)
+	raw, ae := envA.CreateAssetGroup(ctx, gctx, map[string]any{"Name": "sg", "GroupType": model.ArkAssetGroupTypeAIGC})
+	if ae != nil {
+		t.Fatalf("create group: %s", ae.Code)
+	}
+	var gres struct {
+		ID string `json:"Id"`
+	}
+	_ = common.Unmarshal(raw, &gres)
+	procID, _, _ := envA.CreateAssetCore(ctx, gctx, gres.ID, "https://example.com/p.png", "Image", "p", model.ArkAssetSourceApi, "", "")
+	failID, _, _ := envA.CreateAssetCore(ctx, gctx, gres.ID, "https://example.com/f.png", "Image", "f", model.ArkAssetSourceApi, "", "")
+	// procID 保持 Processing（新建默认），failID 置 Failed。
+	fx.db.Model(&model.ArkAsset{}).Where("upstream_asset_id = ?", failID).Update("status", model.ArkAssetStatusFailed)
+
+	newCtx := func() *gin.Context {
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/v3/contents/generations/tasks", nil)
+		return c
+	}
+	err := ValidateAssetRefs(newCtx(), fx.userA, []byte(`{"image":"asset://`+procID+`"}`))
+	if err == nil || err.Status != http.StatusBadRequest || !strings.Contains(err.Message, "仍在处理中") {
+		t.Fatalf("processing: %+v", err)
+	}
+	err = ValidateAssetRefs(newCtx(), fx.userA, []byte(`{"image":"asset://`+failID+`"}`))
+	if err == nil || err.Status != http.StatusBadRequest || !strings.Contains(err.Message, "处理失败") {
+		t.Fatalf("failed: %+v", err)
 	}
 }

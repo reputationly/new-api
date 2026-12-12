@@ -11,7 +11,10 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/doubao/arkasset"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/moderation"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -91,7 +94,10 @@ func (env *ActionEnv) callUpstream(ctx context.Context, action string, payload m
 	}
 	if apiErr, ok := asAPIError(err); ok {
 		if apiErr.HTTPStatus >= 400 && apiErr.HTTPStatus < 500 && apiErr.Code != "" {
-			return NewActionError(apiErr.Code, apiErr.Message, apiErr.HTTPStatus)
+			// 上游 message 可能带厂商名/内部细节：客户端只给按 Code 映射的通用中文
+			// 文案，原始 message 落服务端日志。
+			common.SysLog("ark asset: upstream error " + apiErr.Code + ": " + apiErr.Message)
+			return NewActionError(apiErr.Code, sanitizeUpstreamMessage(apiErr.Code), apiErr.HTTPStatus)
 		}
 	}
 	return NewActionError(CodeInternalServiceError, "上游素材服务异常", http.StatusBadGateway)
@@ -443,12 +449,16 @@ func (env *ActionEnv) UpdateAssetGroup(ctx context.Context, in map[string]any) (
 	if err != nil {
 		return nil, NewActionError(CodeNotFoundAssetGroup, "素材组不存在", http.StatusNotFound)
 	}
+	// 只下发请求里实际出现的字段——缺省字段序列化成 null 会把上游字段清空。
+	payload := map[string]any{"Id": id}
+	if v, ok := in["Name"]; ok {
+		payload["Name"] = v
+	}
+	if v, ok := in["Description"]; ok {
+		payload["Description"] = v
+	}
 	var raw json.RawMessage
-	if ae := env.callUpstream(ctx, "UpdateAssetGroup", map[string]any{
-		"Id":          id,
-		"Name":        in["Name"],
-		"Description": in["Description"],
-	}, &raw); ae != nil {
+	if ae := env.callUpstream(ctx, "UpdateAssetGroup", payload, &raw); ae != nil {
 		return nil, ae
 	}
 	updates := map[string]any{}
@@ -526,39 +536,55 @@ var validAssetTypes = map[string]bool{"Image": true, "Video": true, "Audio": tru
 
 // CreateAssetCore URL 入库核心。Action API（source=api）与文件上传（source=upload）共用。
 // 返回 (上游素材ID, 本地行, 错误)。
-func (env *ActionEnv) CreateAssetCore(ctx context.Context, c *gin.Context, groupID, url, assetType, name, source, obsKey, contentDigest string) (string, *model.ArkAsset, *ActionError) {
+// precheckCreate CreateAssetCore 前置检查中不依赖 URL 的部分（写门槛/组归属/类型/
+// 配额/平台总量/余额预检）。文件上传在落盘前先用它预检，避免必失败请求产生
+// 孤儿对象；限流（每分钟）不在这里——预检不消耗限流额度。
+func (env *ActionEnv) precheckCreate(ctx context.Context, c *gin.Context, groupID, assetType string) *ActionError {
 	if ae := env.gateWrite(); ae != nil {
-		return "", nil, ae
+		return ae
 	}
 	if !validAssetTypes[assetType] {
-		return "", nil, NewActionError("InvalidParameter.AssetType", "AssetType 必须为 Image|Video|Audio", http.StatusBadRequest)
+		return NewActionError("InvalidParameter.AssetType", "AssetType 必须为 Image|Video|Audio", http.StatusBadRequest)
+	}
+	if _, err := env.findLocalGroup(groupID); err != nil {
+		return NewActionError(CodeNotFoundAssetGroup, "素材组不存在", http.StatusNotFound)
+	}
+	quota := ResolveQuota(env.Principal.OwnerId, env.Principal.Group)
+	if quota.MaxAssets > 0 && AssetUsage(env.Principal.OwnerId) >= int64(quota.MaxAssets) {
+		return NewActionError(CodeQuotaExceededAsset, "素材数量已达上限", http.StatusForbidden)
+	}
+	if PlatformFull() {
+		return NewActionError(CodeQuotaExceededPlatform, "平台素材容量已满，暂停新增", http.StatusForbidden)
+	}
+	settings := system_setting.GetArkAssetLibrarySettings()
+	feeQuota := FeeQuota(settings.CreateAssetPrice, env.Principal.Group)
+	return PrecheckBalance(env.Principal, feeQuota)
+}
+
+func (env *ActionEnv) CreateAssetCore(ctx context.Context, c *gin.Context, groupID, url, assetType, name, source, obsKey, contentDigest string) (string, *model.ArkAsset, *ActionError) {
+	if ae := env.precheckCreate(ctx, c, groupID, assetType); ae != nil {
+		return "", nil, ae
 	}
 	lower := strings.ToLower(url)
 	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
 		return "", nil, NewActionError("InvalidParameter.URL", "URL 必须为公网 http(s) 链接；本地文件请改用 /ark-asset/upload 上传", http.StatusBadRequest)
 	}
-	localGroup, err := env.findLocalGroup(groupID)
-	if err != nil {
-		return "", nil, NewActionError(CodeNotFoundAssetGroup, "素材组不存在", http.StatusNotFound)
-	}
 
 	quota := ResolveQuota(env.Principal.OwnerId, env.Principal.Group)
-	if quota.MaxAssets > 0 && AssetUsage(env.Principal.OwnerId) >= int64(quota.MaxAssets) {
-		return "", nil, NewActionError(CodeQuotaExceededAsset, "素材数量已达上限", http.StatusForbidden)
-	}
 	if !AllowCreate(ctx, env.Principal.OwnerId, quota.CreatePerMinute) {
 		return "", nil, NewActionError(CodeRequestLimitExceeded, "入库请求过于频繁，请稍后再试", http.StatusTooManyRequests)
 	}
 	if !AllowPlatformCreate(ctx) {
 		return "", nil, NewActionError(CodeRequestLimitExceeded, "平台入库请求过于频繁，请稍后再试", http.StatusTooManyRequests)
 	}
-	if PlatformFull() {
-		return "", nil, NewActionError(CodeQuotaExceededPlatform, "平台素材容量已满，暂停新增", http.StatusForbidden)
-	}
 
 	settings := system_setting.GetArkAssetLibrarySettings()
 	feeQuota := FeeQuota(settings.CreateAssetPrice, env.Principal.Group)
-	if ae := PrecheckBalance(env.Principal, feeQuota); ae != nil {
+
+	// 用户主动入库过平台内容审核（自动入库不走这里——原图在任务提交时已过输入
+	// 审核）。固定伪模型名 ark-asset-library：mediaActiveFor 的 ModelFilter 默认
+	// 放行全部模型，若运营配置了模型过滤需要把这个名字纳入才会生效。
+	if ae := env.moderateCreateMedia(ctx, c, url, assetType); ae != nil {
 		return "", nil, ae
 	}
 
@@ -593,28 +619,90 @@ func (env *ActionEnv) CreateAssetCore(ctx context.Context, c *gin.Context, group
 		row.UrlDigest = ""
 	}
 	if err := upsertLocalAssetRow(&row); err != nil {
-		common.SysLog("ark asset: record asset failed: " + err.Error())
+		common.SysError("ark asset: record asset failed: " + err.Error())
 	}
 	RecordLocalCreate()
 
 	// 扣费：上游受理成功后立即扣。失败退款由对账任务在终态 Failed 时执行。
-	if feeQuota > 0 {
+	// 本地行落库失败（row.Id==0）时不扣费——扣了也记不上 charged_*，退款永远找不到。
+	if feeQuota > 0 && row.Id != 0 {
 		credit, err := Charge(c, env.Principal, feeQuota, "ark-asset-create", "素材入库", raw.ID, settings.CreateAssetPrice)
 		if err != nil {
-			common.SysLog(fmt.Sprintf("ark asset: charge failed for asset %s: %s", raw.ID, err.Error()))
+			common.SysError(fmt.Sprintf("ark asset: charge failed for asset %s: %s", raw.ID, err.Error()))
 		} else {
-			model.DB.Model(&model.ArkAsset{}).Where("id = ?", row.Id).Updates(map[string]any{
+			// charged_token_id 只在实际扣了令牌时记录（退款据此回退令牌额度）。
+			chargedTokenId := 0
+			if env.Principal.ViaToken && !env.Principal.TokenUnlimited && env.Principal.TokenId > 0 {
+				chargedTokenId = env.Principal.TokenId
+			}
+			uerr := model.DB.Model(&model.ArkAsset{}).Where("id = ?", row.Id).Updates(map[string]any{
 				"charged_quota":    feeQuota,
 				"charged_credit":   credit,
-				"charged_token_id": env.Principal.TokenId,
-			})
-			row.ChargedQuota = feeQuota
-			row.ChargedCredit = credit
-			row.ChargedTokenId = env.Principal.TokenId
+				"charged_token_id": chargedTokenId,
+			}).Error
+			if uerr != nil {
+				// 扣费成功但记账失败：立即原路退回，避免退款依据丢失造成的净扣费。
+				common.SysError("ark asset: persist charge fields failed for asset " + raw.ID + ": " + uerr.Error())
+				if _, rerr := service.RefundWalletQuotaWithCredit(env.Principal.OwnerId, feeQuota, credit); rerr != nil {
+					common.SysError("ark asset: rollback wallet after charge-record failure failed: " + rerr.Error())
+				}
+				if chargedTokenId > 0 {
+					if token, terr := model.GetTokenById(chargedTokenId); terr == nil && token != nil {
+						if rerr := model.IncreaseTokenQuota(chargedTokenId, token.Key, feeQuota); rerr != nil {
+							common.SysError("ark asset: rollback token after charge-record failure failed: " + rerr.Error())
+						}
+					}
+				}
+			} else {
+				row.ChargedQuota = feeQuota
+				row.ChargedCredit = credit
+				row.ChargedTokenId = chargedTokenId
+			}
 		}
 	}
-	_ = localGroup
 	return raw.ID, &row, nil
+}
+
+// 审核接缝：单测替换。
+var (
+	assetMediaActiveFn    = moderation.MediaActive
+	assetModerateMediaFn  = moderation.ModerateMedia
+	assetModerationPseudo = "ark-asset-library"
+)
+
+// moderateCreateMedia 入库内容审核。MediaActive 为假时零开销跳过；拦截 → 400
+// ContentModerationBlocked；审核服务异常沿用 ModerateMedia 的判定（ActionError →
+// 503，与 relay 任务路径同一映射）。
+func (env *ActionEnv) moderateCreateMedia(ctx context.Context, c *gin.Context, url, assetType string) *ActionError {
+	if !assetMediaActiveFn(env.Principal.Group, assetModerationPseudo) {
+		return nil
+	}
+	var ft types.FileType
+	switch assetType {
+	case "Image":
+		ft = types.FileTypeImage
+	case "Video":
+		ft = types.FileTypeVideo
+	case "Audio":
+		ft = types.FileTypeAudio
+	default:
+		return nil
+	}
+	result := assetModerateMediaFn(ctx, &moderation.Request{
+		UserId:    env.Principal.OwnerId,
+		TokenId:   env.Principal.TokenId,
+		Username:  "",
+		Group:     env.Principal.Group,
+		ModelName: assetModerationPseudo,
+		Stage:     moderation.StageInputMedia,
+	}, []moderation.MediaItem{{URL: url, Type: ft, Field: "URL"}})
+	if !result.Blocked {
+		return nil
+	}
+	if result.Action == moderation.ActionError {
+		return NewActionError("ContentModerationUnavailable", "内容审核服务暂时不可用", http.StatusServiceUnavailable)
+	}
+	return NewActionError("ContentModerationBlocked", "素材未通过内容审核", http.StatusBadRequest)
 }
 
 func (env *ActionEnv) CreateAsset(ctx context.Context, c *gin.Context, in map[string]any) (json.RawMessage, *ActionError) {
@@ -628,6 +716,9 @@ func (env *ActionEnv) CreateAsset(ctx context.Context, c *gin.Context, in map[st
 	}
 	assetType, _ := in["AssetType"].(string)
 	name, _ := in["Name"].(string)
+	if len([]rune(name)) > 64 {
+		return nil, NewActionError("InvalidParameter.Name", "Name 长度不能超过 64", http.StatusBadRequest)
+	}
 	id, _, ae := env.CreateAssetCore(ctx, c, groupID, url, assetType, name, model.ArkAssetSourceApi, "", "")
 	if ae != nil {
 		return nil, ae
@@ -780,8 +871,12 @@ func (env *ActionEnv) UpdateAsset(ctx context.Context, in map[string]any) (json.
 	if err != nil {
 		return nil, NewActionError(CodeNotFoundAsset, "素材不存在", http.StatusNotFound)
 	}
+	payload := map[string]any{"Id": id}
+	if v, ok := in["Name"]; ok {
+		payload["Name"] = v
+	}
 	var raw json.RawMessage
-	if ae := env.callUpstream(ctx, "UpdateAsset", map[string]any{"Id": id, "Name": in["Name"]}, &raw); ae != nil {
+	if ae := env.callUpstream(ctx, "UpdateAsset", payload, &raw); ae != nil {
 		return nil, ae
 	}
 	if name, ok := in["Name"].(string); ok && name != "" {
@@ -938,24 +1033,46 @@ func (env *ActionEnv) GetVisualValidateResult(ctx context.Context, c *gin.Contex
 	}
 	RecordLocalCreate()
 
-	// 首次绑定成功扣真人认证费（Charged 防重，重复查询不重复扣）。
+	// 首次绑定成功扣真人认证费。条件更新抢占：并发两个 goroutine 同时绑定时
+	// 只有 RowsAffected==1 的那个真正扣费——读 session.Charged 再扣的写法有竞态。
 	if !session.Charged {
 		settings := system_setting.GetArkAssetLibrarySettings()
 		feeQuota := FeeQuota(settings.LivenessPrice, env.Principal.Group)
-		if feeQuota > 0 {
-			credit, err := Charge(c, env.Principal, feeQuota, "ark-liveness", "真人认证", result.GroupID, settings.LivenessPrice)
-			if err != nil {
-				common.SysLog(fmt.Sprintf("ark asset: liveness charge failed: %s", err.Error()))
-			} else {
-				model.DB.Model(&model.ArkLivenessSession{}).Where("id = ?", session.Id).Updates(map[string]any{
-					"charged":          true,
-					"charged_quota":    feeQuota,
-					"charged_credit":   credit,
-					"charged_token_id": env.Principal.TokenId,
-				})
+		claim := model.DB.Model(&model.ArkLivenessSession{}).
+			Where("id = ? AND charged = ?", session.Id, false).
+			Update("charged", true)
+		if claim.Error != nil {
+			common.SysError("ark asset: claim liveness charge failed: " + claim.Error.Error())
+		} else if claim.RowsAffected == 1 {
+			if feeQuota > 0 {
+				credit, err := Charge(c, env.Principal, feeQuota, "ark-liveness", "真人认证", result.GroupID, settings.LivenessPrice)
+				if err != nil {
+					common.SysError(fmt.Sprintf("ark asset: liveness charge failed: %s", err.Error()))
+					// 扣费失败把 charged 置回 false，允许重试（否则用户被永久免费或永久无法重试）。
+					model.DB.Model(&model.ArkLivenessSession{}).Where("id = ?", session.Id).Update("charged", false)
+				} else {
+					chargedTokenId := 0
+					if env.Principal.ViaToken && !env.Principal.TokenUnlimited && env.Principal.TokenId > 0 {
+						chargedTokenId = env.Principal.TokenId
+					}
+					if uerr := model.DB.Model(&model.ArkLivenessSession{}).Where("id = ?", session.Id).Updates(map[string]any{
+						"charged_quota":    feeQuota,
+						"charged_credit":   credit,
+						"charged_token_id": chargedTokenId,
+					}).Error; uerr != nil {
+						common.SysError("ark asset: persist liveness charge fields failed: " + uerr.Error())
+						if _, rerr := service.RefundWalletQuotaWithCredit(env.Principal.OwnerId, feeQuota, credit); rerr != nil {
+							common.SysError("ark asset: rollback liveness wallet failed: " + rerr.Error())
+						}
+						if chargedTokenId > 0 {
+							if token, terr := model.GetTokenById(chargedTokenId); terr == nil && token != nil {
+								_ = model.IncreaseTokenQuota(chargedTokenId, token.Key, feeQuota)
+							}
+						}
+						model.DB.Model(&model.ArkLivenessSession{}).Where("id = ?", session.Id).Update("charged", false)
+					}
+				}
 			}
-		} else {
-			model.DB.Model(&model.ArkLivenessSession{}).Where("id = ?", session.Id).Update("charged", true)
 		}
 	}
 	model.DB.Model(&model.ArkLivenessSession{}).Where("id = ?", session.Id).Updates(map[string]any{
@@ -1034,9 +1151,15 @@ func stringSliceFromMap(m map[string]any, key string) []string {
 	return out
 }
 
+// truncateStr 按 rune 截断，保证结果是合法 UTF-8（按字节截可能切断多字节
+// 字符，PG 会拒绝非法 UTF-8 导致整个 Updates 失败）。
 func truncateStr(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n]
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
 }

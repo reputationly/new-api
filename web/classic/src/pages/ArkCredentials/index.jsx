@@ -71,14 +71,18 @@ const ArkCredentials = () => {
           : '';
 
   const doCreate = async () => {
-    const res = await API.post('/api/ark-asset/self/credentials', {
-      name: name.trim(),
-    });
-    if (res.data.success) {
-      setCreated(res.data.data);
-      setSavedConfirmed(false);
-    } else {
-      showError(res.data.message);
+    try {
+      const res = await API.post('/api/ark-asset/self/credentials', {
+        name: name.trim(),
+      });
+      if (res.data.success) {
+        setCreated(res.data.data);
+        setSavedConfirmed(false);
+      } else {
+        showError(res.data.message);
+      }
+    } catch {
+      showError(t('创建失败'));
     }
   };
 
@@ -110,14 +114,18 @@ const ArkCredentials = () => {
   };
 
   const toggleStatus = async (row, enable) => {
-    const res = await API.put(`/api/ark-asset/self/credentials/${row.id}`, {
-      status: enable ? 1 : 2,
-    });
-    if (res.data.success) {
-      showSuccess(enable ? t('已启用') : t('已停用'));
-      load();
-    } else {
-      showError(res.data.message);
+    try {
+      const res = await API.put(`/api/ark-asset/self/credentials/${row.id}`, {
+        status: enable ? 1 : 2,
+      });
+      if (res.data.success) {
+        showSuccess(enable ? t('已启用') : t('已停用'));
+        load();
+      } else {
+        showError(res.data.message);
+      }
+    } catch {
+      showError(t('操作失败'));
     }
   };
 
@@ -127,14 +135,18 @@ const ArkCredentials = () => {
       content: t('删除后使用该 AK/SK 的调用将立即失败，确认删除？'),
       okType: 'danger',
       onOk: async () => {
-        const res = await API.delete(
-          `/api/ark-asset/self/credentials/${row.id}`,
-        );
-        if (res.data.success) {
-          showSuccess(t('已删除'));
-          load();
-        } else {
-          showError(res.data.message);
+        try {
+          const res = await API.delete(
+            `/api/ark-asset/self/credentials/${row.id}`,
+          );
+          if (res.data.success) {
+            showSuccess(t('已删除'));
+            load();
+          } else {
+            showError(res.data.message);
+          }
+        } catch {
+          showError(t('删除失败'));
         }
       },
     });

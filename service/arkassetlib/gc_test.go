@@ -1,6 +1,7 @@
 package arkassetlib
 
 import (
+	"strconv"
 	"testing"
 	"time"
 
@@ -132,7 +133,7 @@ func TestGCAutoAssetsBatchesBeyond200(t *testing.T) {
 	cutoff := time.Now().Unix() - 8*86400
 	// 205 条超期素材：第一批 200 删不完，必须循环到第二批。
 	for i := 0; i < 205; i++ {
-		id := "gc-batch-" + itoa(i)
+		id := "gc-batch-" + strconv.Itoa(i)
 		row := model.ArkAsset{
 			UserId: fx.userA, ScopeHash: env.ScopeHash, UpstreamAssetId: id,
 			UpstreamGroupId: "g", AssetType: "Image", Status: model.ArkAssetStatusActive,
@@ -144,7 +145,7 @@ func TestGCAutoAssetsBatchesBeyond200(t *testing.T) {
 	}
 	fx.fake.mu.Lock()
 	for i := 0; i < 205; i++ {
-		id := "gc-batch-" + itoa(i)
+		id := "gc-batch-" + strconv.Itoa(i)
 		fx.fake.assets[id] = map[string]any{"Id": id, "GroupId": "g", "Status": "Active"}
 	}
 	fx.fake.mu.Unlock()

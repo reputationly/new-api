@@ -136,12 +136,16 @@ function AdminGroups({ t }) {
       content: t('将同时删除上游素材组与组内素材的本地记录，确认删除？'),
       okType: 'danger',
       onOk: async () => {
-        const res = await API.delete(`/api/ark-asset/admin/groups/${r.id}`);
-        if (res.data.success) {
-          showSuccess(t('已删除'));
-          load(page, filters);
-        } else {
-          showError(res.data.message);
+        try {
+          const res = await API.delete(`/api/ark-asset/admin/groups/${r.id}`);
+          if (res.data.success) {
+            showSuccess(t('已删除'));
+            load(page, filters);
+          } else {
+            showError(res.data.message);
+          }
+        } catch {
+          showError(t('删除失败'));
         }
       },
     });
@@ -283,12 +287,16 @@ function AdminAssets({ t }) {
       content: t('将同时删除上游素材，确认删除？'),
       okType: 'danger',
       onOk: async () => {
-        const res = await API.delete(`/api/ark-asset/admin/assets/${r.id}`);
-        if (res.data.success) {
-          showSuccess(t('已删除'));
-          load(page, filters);
-        } else {
-          showError(res.data.message);
+        try {
+          const res = await API.delete(`/api/ark-asset/admin/assets/${r.id}`);
+          if (res.data.success) {
+            showSuccess(t('已删除'));
+            load(page, filters);
+          } else {
+            showError(res.data.message);
+          }
+        } catch {
+          showError(t('删除失败'));
         }
       },
     });

@@ -44,38 +44,37 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
   useEffect(() => {
     if (!visible) return;
     (async () => {
-      const res = await API.get(
-        '/api/ark-asset/self/groups?type=AIGC&p=1&page_size=100',
-      );
-      if (res.data.success) {
-        const items = (res.data.data.items || []).filter(
-          (g) => g.source !== 'auto',
+      try {
+        const res = await API.get(
+          '/api/ark-asset/self/groups?type=AIGC&p=1&page_size=100',
         );
-        setGroups(items);
-        if (items.length > 0) setGroupId(items[0].upstream_group_id);
+        if (res.data.success) {
+          const items = (res.data.data.items || []).filter(
+            (g) => g.source !== 'auto',
+          );
+          setGroups(items);
+          if (items.length > 0) setGroupId(items[0].upstream_group_id);
+        }
+      } catch {
+        showError(t('加载失败'));
       }
     })();
   }, [visible]);
 
   const addFiles = async (files) => {
-    const arr = Array.from(files).slice(
-      0,
-      ARK_ASSET_MAX_FILES - fileList.length,
-    );
-    if (
-      fileList.length + arr.length >= ARK_ASSET_MAX_FILES &&
-      files.length > arr.length
-    ) {
-      showError(t('一次最多上传 10 个文件'));
-    }
-    const next = [...fileList];
+    const arr = Array.from(files);
+    const validated = [];
     for (const f of arr) {
-      const basic = validateAssetFileBasic(f.name, f.size);
+      const basic = validateAssetFileBasic(
+        f.name,
+        f.size,
+        status?.upload_limits,
+      );
       let error = basic.error;
       if (!error) {
         error = await validateAssetFileMedia(f, basic.type);
       }
-      next.push({
+      validated.push({
         file: f,
         type: basic.type,
         error,
@@ -83,7 +82,15 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
         message: error,
       });
     }
-    setFileList(next);
+    // beforeUpload 多选时逐文件连续触发，必须用函数式更新避免闭包里
+    // 的旧 fileList 互相覆盖（否则只剩最后一个文件）。
+    setFileList((prev) => {
+      const room = ARK_ASSET_MAX_FILES - prev.length;
+      if (validated.length > room) {
+        showError(t('一次最多上传 10 个文件'));
+      }
+      return [...prev, ...validated.slice(0, Math.max(0, room))];
+    });
   };
 
   const links = useMemo(
@@ -121,6 +128,33 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
     );
   }, [itemCount, status]);
 
+  // 每个文件单独发一个请求（并发 2）：大文件不再挤同一个 multipart 整包，
+  // 单文件失败也不会拖累同包其他文件的结果归属。
+  const uploadOneFile = async (f) => {
+    const form = new FormData();
+    form.append('group_id', groupId);
+    form.append('file', f.file);
+    try {
+      const res = await API.post('/api/ark-asset/self/assets/upload', form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      if (res.data.success) {
+        const items = res.data.data.items || [];
+        const hit = items.find((i) => i.File === f.file.name);
+        if (hit && !hit.Code) {
+          return { ok: true, id: hit.Id };
+        }
+        return {
+          ok: false,
+          message: hit ? hit.Message : t('服务未返回该文件的处理结果'),
+        };
+      }
+      return { ok: false, message: res.data.message || t('上传失败') };
+    } catch (e) {
+      return { ok: false, message: t('上传失败') };
+    }
+  };
+
   const doUploadFiles = async () => {
     const valid = fileList.filter((f) => !f.error);
     if (valid.length === 0) {
@@ -128,38 +162,35 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
       return;
     }
     setUploading(true);
-    const form = new FormData();
-    form.append('group_id', groupId);
-    valid.forEach((f) => form.append('file', f.file));
+    let okCount = 0;
+    let failCount = 0;
     try {
-      const res = await API.post('/api/ark-asset/self/assets/upload', form, {
-        headers: { 'Content-Type': 'multipart/form-data' },
-      });
-      if (res.data.success) {
-        const items = res.data.data.items || [];
-        const errs = items.filter((i) => i.Code);
-        const oks = items.filter((i) => !i.Code);
-        setFileList((prev) =>
-          prev.map((f) => {
-            if (f.error) return f;
-            const hit = items.find((i) => i.File === f.file.name);
-            if (!hit) return { ...f, status: 'done' };
-            return hit.Code
-              ? { ...f, status: 'failed', message: hit.Message }
-              : { ...f, status: 'done', id: hit.Id };
-          }),
-        );
-        if (errs.length > 0) {
-          showError(t('部分文件入库失败'));
-        } else {
-          showSuccess(t('上传完成'));
+      const queue = [...valid];
+      const worker = async () => {
+        while (queue.length > 0) {
+          const f = queue.shift();
+          if (!f) break;
+          const r = await uploadOneFile(f);
+          if (r.ok) okCount++;
+          else failCount++;
+          setFileList((prev) =>
+            prev.map((x) =>
+              x.file === f.file
+                ? r.ok
+                  ? { ...x, status: 'done', id: r.id }
+                  : { ...x, status: 'failed', message: r.message }
+                : x,
+            ),
+          );
         }
-        if (oks.length > 0) onDone && onDone();
+      };
+      await Promise.all([worker(), worker()]);
+      if (failCount > 0) {
+        showError(t('部分文件入库失败'));
       } else {
-        showError(res.data.message);
+        showSuccess(t('上传完成'));
       }
-    } catch (e) {
-      showError(t('上传失败'));
+      if (okCount > 0) onDone && onDone();
     } finally {
       setUploading(false);
     }
@@ -199,25 +230,29 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
 
   const createGroupInline = async () => {
     if (!newGroupName.trim()) return;
-    const res = await API.post('/api/ark-asset/self/groups', {
-      name: newGroupName.trim(),
-      description: '',
-    });
-    if (res.data.success) {
-      showSuccess(t('创建成功'));
-      setNewGroupName('');
-      const list = await API.get(
-        '/api/ark-asset/self/groups?type=AIGC&p=1&page_size=100',
-      );
-      if (list.data.success) {
-        const items = (list.data.data.items || []).filter(
-          (g) => g.source !== 'auto',
+    try {
+      const res = await API.post('/api/ark-asset/self/groups', {
+        name: newGroupName.trim(),
+        description: '',
+      });
+      if (res.data.success) {
+        showSuccess(t('创建成功'));
+        setNewGroupName('');
+        const list = await API.get(
+          '/api/ark-asset/self/groups?type=AIGC&p=1&page_size=100',
         );
-        setGroups(items);
-        setGroupId(res.data.data.id);
+        if (list.data.success) {
+          const items = (list.data.data.items || []).filter(
+            (g) => g.source !== 'auto',
+          );
+          setGroups(items);
+          setGroupId(res.data.data.id);
+        }
+      } else {
+        showError(res.data.message);
       }
-    } else {
-      showError(res.data.message);
+    } catch {
+      showError(t('创建失败'));
     }
   };
 
@@ -305,8 +340,12 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
               draggable
               multiple
               action=''
-              beforeUpload={({ files }) => {
-                addFiles(files);
+              beforeUpload={({ file }) => {
+                // Semi 2.72：multiple 时逐文件回调，入参是 { file, fileList }；
+                // file.fileInstance 才是原生 File（此前读 files 直接崩溃）。
+                if (file && file.fileInstance) {
+                  addFiles([file.fileInstance]);
+                }
                 return false;
               }}
               fileList={[]}

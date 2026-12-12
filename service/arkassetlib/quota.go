@@ -2,6 +2,7 @@ package arkassetlib
 
 import (
 	"context"
+	"strconv"
 	"sync"
 	"time"
 
@@ -122,7 +123,7 @@ func AllowCreate(ctx context.Context, ownerId int, perMinute int) bool {
 	if perMinute <= 0 {
 		return true
 	}
-	key := "ark_asset:create:u" + itoa(ownerId)
+	key := "ark_asset:create:u" + strconv.Itoa(ownerId)
 	if common.RedisEnabled && common.RDB != nil {
 		ok, err := limiter.AllowSlidingWindow(ctx, common.RDB, key, perMinute, 60)
 		if err == nil {
@@ -149,28 +150,6 @@ func AllowPlatformCreate(ctx context.Context) bool {
 		common.SysLog("ark asset: redis platform rate limit failed, fallback to local: " + err.Error())
 	}
 	return localWindow.allow(key, limit, 60)
-}
-
-func itoa(i int) string {
-	if i == 0 {
-		return "0"
-	}
-	neg := i < 0
-	if neg {
-		i = -i
-	}
-	var buf [20]byte
-	pos := len(buf)
-	for i > 0 {
-		pos--
-		buf[pos] = byte('0' + i%10)
-		i /= 10
-	}
-	if neg {
-		pos--
-		buf[pos] = '-'
-	}
-	return string(buf[pos:])
 }
 
 // ── 平台总量 ───────────────────────────────────────────────────────────────
@@ -243,8 +222,12 @@ func GetPlatformTotalsSnapshot() PlatformTotalsSnapshot {
 }
 
 // PlatformFull 平台总量是否触顶。缓存未知（尚未对账成功）时放行。
+// PlatformMaxAssets=0 统一解释为「不限」（与 QPM=0 一致）。
 func PlatformFull() bool {
 	settings := system_setting.GetArkAssetLibrarySettings()
+	if settings.PlatformMaxAssets <= 0 {
+		return false
+	}
 	platformTotals.RLock()
 	defer platformTotals.RUnlock()
 	if !platformTotals.reconciled {
@@ -259,6 +242,9 @@ func PlatformTight() bool {
 	settings := system_setting.GetArkAssetLibrarySettings()
 	platformTotals.RLock()
 	defer platformTotals.RUnlock()
+	if settings.PlatformMaxAssets <= 0 {
+		return false
+	}
 	if !platformTotals.reconciled {
 		return false
 	}

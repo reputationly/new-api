@@ -79,6 +79,10 @@ const ArkAssetPermissionModal = ({ userId, visible, onClose }) => {
       showError(t('备注必填'));
       return;
     }
+    if (form.granted && form.expiresMode === 'date' && !form.grantExpiresAt) {
+      showError(t('请选择到期日期'));
+      return;
+    }
     setSaving(true);
     const body = {
       granted: form.granted,
@@ -94,20 +98,23 @@ const ArkAssetPermissionModal = ({ userId, visible, onClose }) => {
     body.max_assets = num(form.max_assets);
     body.create_per_minute = num(form.create_per_minute);
     body.liveness_per_day = num(form.liveness_per_day);
-    const res = await API.put(
-      `/api/ark-asset/admin/users/${userId}/permission`,
-      body,
-    );
-    setSaving(false);
-    if (res.data.success) {
-      showSuccess(t('已保存'));
-      // 重新拉一遍，审计与资格会刷新。
-      const again = await API.get(
+    try {
+      const res = await API.put(
         `/api/ark-asset/admin/users/${userId}/permission`,
+        body,
       );
-      if (again.data.success) setData(again.data.data);
-    } else {
-      showError(res.data.message);
+      if (res.data.success) {
+        showSuccess(t('已保存'));
+        // 重新拉一遍，审计与资格会刷新。
+        const again = await API.get(
+          `/api/ark-asset/admin/users/${userId}/permission`,
+        );
+        if (again.data.success) setData(again.data.data);
+      } else {
+        showError(res.data.message);
+      }
+    } finally {
+      setSaving(false);
     }
   };
 

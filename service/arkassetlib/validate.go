@@ -1,7 +1,9 @@
 package arkassetlib
 
 import (
+	"bytes"
 	"net/http"
+	"net/url"
 	"regexp"
 	"strings"
 
@@ -15,6 +17,15 @@ import (
 
 // assetRefPattern asset://<id> 引用。id 字符集与上游一致（字母数字开头，后随字母数字 _-.）。
 var assetRefPattern = regexp.MustCompile(`asset://([A-Za-z0-9][A-Za-z0-9_\-\.]{0,127})`)
+
+// assetIDFirst 引用 ID 的首字符必须字母数字。
+func assetIDFirst(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+}
+
+func assetIDChar(c byte) bool {
+	return assetIDFirst(c) || c == '_' || c == '-' || c == '.'
+}
 
 // imageGenPaths 生图类路径。Seedream 生图不支持素材库（image 只收 URL/Base64），
 // 素材库 Enabled 时这些路径里的 asset:// 一律 400，不走属主/白名单逻辑。
@@ -39,25 +50,122 @@ var assetPaths = map[string]bool{
 	"/pg/images/edits":                   true,
 }
 
-// ExtractAssetRefs 提取 body 里全部的 asset:// 引用并去重。
-func ExtractAssetRefs(body []byte) []string {
-	matches := assetRefPattern.FindAllSubmatch(body, -1)
-	if len(matches) == 0 {
-		return nil
-	}
-	seen := make(map[string]bool, len(matches))
-	out := make([]string, 0, len(matches))
-	for _, m := range matches {
-		id := string(m[1])
+// errIllegalAssetRef 引用形态非法（asset:// 后跟的不是合法 ID）。
+type errIllegalAssetRef struct{}
+
+func (errIllegalAssetRef) Error() string { return "illegal asset ref" }
+
+// extractRefsFromString 在字符串 s 里大小写不敏感地找 asset:// 并提取 ID。
+// asset:// 后首字符不是合法 ID 字符 → errIllegalAssetRef。
+func extractRefsFromString(s string, seen map[string]bool, out *[]string) error {
+	lower := strings.ToLower(s)
+	for pos := 0; ; {
+		idx := strings.Index(lower[pos:], "asset://")
+		if idx < 0 {
+			return nil
+		}
+		start := pos + idx + len("asset://")
+		if start >= len(s) || !assetIDFirst(s[start]) {
+			return errIllegalAssetRef{}
+		}
+		end := start
+		for end < len(s) && assetIDChar(s[end]) && end-start < 128 {
+			end++
+		}
+		id := s[start:end]
 		if !seen[id] {
 			seen[id] = true
-			out = append(out, id)
+			*out = append(*out, id)
+		}
+		pos = end
+	}
+}
+
+// walkJSONStrings 递归遍历 JSON 解码结果里的所有字符串值。
+func walkJSONStrings(v any, fn func(s string) error) error {
+	switch t := v.(type) {
+	case string:
+		return fn(t)
+	case map[string]any:
+		for _, val := range t {
+			if err := walkJSONStrings(val, fn); err != nil {
+				return err
+			}
+		}
+	case []any:
+		for _, item := range t {
+			if err := walkJSONStrings(item, fn); err != nil {
+				return err
+			}
 		}
 	}
-	return out
+	return nil
+}
+
+// ExtractAssetRefs 提取 body 里全部的 asset:// 引用并去重。
+// JSON body（去空白后以 {/[ 开头）先解析再递归扫描字符串值——编码层统一由
+// common.Unmarshal 处理，asset:\/\/x、asset:\u002f\u002fx、\u0061sset://x
+// 解码后都是 asset://x，不可能靠转义绕过。解析失败返回错误（调用方 400，不放行）。
+// 非 JSON（multipart/form）扫原始字节并对 url-decode 结果再扫一次。
+func ExtractAssetRefs(body []byte) ([]string, error) {
+	seen := make(map[string]bool)
+	out := []string{}
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[') {
+		var v any
+		if err := common.Unmarshal(trimmed, &v); err != nil {
+			return nil, err
+		}
+		if err := walkJSONStrings(v, func(s string) error {
+			return extractRefsFromString(s, seen, &out)
+		}); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	for _, candidate := range [][]byte{body} {
+		if err := scanRawBytes(candidate, seen, &out); err != nil {
+			return nil, err
+		}
+	}
+	if decoded, err := url.QueryUnescape(string(body)); err == nil && decoded != string(body) {
+		if err := scanRawBytes([]byte(decoded), seen, &out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// scanRawBytes 非 JSON 路径：大小写不敏感的字节扫描（url 解码后 content 里
+// 字母可能保持大小写混合，统一 lowercase 扫描 + 原串取 ID 会错位，直接用小写副本即可——
+// ID 字符集不含大小写敏感语义之外的字符，上游 ID 本身是大小写敏感的，因此用原串切片）。
+func scanRawBytes(b []byte, seen map[string]bool, out *[]string) error {
+	lower := bytes.ToLower(b)
+	for pos := 0; ; {
+		idx := bytes.Index(lower[pos:], []byte("asset://"))
+		if idx < 0 {
+			return nil
+		}
+		start := pos + idx + len("asset://")
+		if start >= len(b) || !assetIDFirst(b[start]) {
+			return errIllegalAssetRef{}
+		}
+		end := start
+		for end < len(b) && assetIDChar(b[end]) && end-start < 128 {
+			end++
+		}
+		id := string(b[start:end])
+		if !seen[id] {
+			seen[id] = true
+			*out = append(*out, id)
+		}
+		pos = end
+	}
 }
 
 // ShouldValidateAssetRefs 该请求是否需要执行 asset:// 引用校验。
+// 触发条件：路径命中且 body（大小写不敏感）含 asset:，或含 \/ 转义序列
+// （\u 检查意义不大——合法 JSON 里大量出现，但作为提取前的快速门，多扫无害）。
 func ShouldValidateAssetRefs(c *gin.Context, body []byte) bool {
 	if c.Request.Method != http.MethodPost {
 		return false
@@ -65,7 +173,16 @@ func ShouldValidateAssetRefs(c *gin.Context, body []byte) bool {
 	if !assetPaths[c.Request.URL.Path] {
 		return false
 	}
-	return strings.Contains(string(body), "asset://")
+	// 总开关关闭时 ValidateAssetRefs 本来就不介入；在这里先短路，免得每个视频/生图
+	// POST 都整包复制一份转小写（body 可能带几十 MB 的 base64）。
+	if !system_setting.GetArkAssetLibrarySettings().Enabled {
+		return false
+	}
+	lower := bytes.ToLower(body)
+	if bytes.Contains(lower, []byte("asset:")) {
+		return true
+	}
+	return bytes.Contains(body, []byte(`\/`)) || bytes.Contains(body, []byte(`\u`))
 }
 
 // AssetValidationError 校验失败，由 Distribute 按状态码/文案回给调用方。skip-retry 语义：
@@ -86,7 +203,13 @@ func ValidateAssetRefs(c *gin.Context, userId int, body []byte) *AssetValidation
 	if !settings.Enabled {
 		return nil
 	}
-	refs := ExtractAssetRefs(body)
+	refs, err := ExtractAssetRefs(body)
+	if err != nil {
+		if _, ok := err.(errIllegalAssetRef); ok {
+			return &AssetValidationError{Status: http.StatusBadRequest, Message: "非法素材引用"}
+		}
+		return &AssetValidationError{Status: http.StatusBadRequest, Message: "请求体不是合法的 JSON"}
+	}
 	if len(refs) == 0 {
 		return nil
 	}
@@ -130,12 +253,30 @@ func ValidateAssetRefs(c *gin.Context, userId int, body []byte) *AssetValidation
 				Message: "素材 " + id + " 不存在或无权使用",
 			}
 		}
+		// 终态检查：处理中/失败的素材不能用于生成（白名单引用不走这里，不受影响）。
+		switch asset.Status {
+		case model.ArkAssetStatusProcessing:
+			return &AssetValidationError{
+				Status:  http.StatusBadRequest,
+				Message: "素材 " + id + " 仍在处理中",
+			}
+		case model.ArkAssetStatusFailed:
+			return &AssetValidationError{
+				Status:  http.StatusBadRequest,
+				Message: "素材 " + id + " 处理失败，不能使用",
+			}
+		}
 		scopes[asset.ScopeHash] = true
 		hitIDs = append(hitIDs, id)
 	}
 
-	// 属主冻结 → asset:// 不可用于生成（可查看/删除）。
-	if ov, err := GetOverride(ownerId); err == nil && ov.Frozen {
+	// 属主冻结 → asset:// 不可用于生成（可查看/删除）。覆盖表查询出错视为不可用：
+	// 不能 fail-open 放过冻结用户。
+	ov, err := GetOverride(ownerId)
+	if err != nil {
+		return &AssetValidationError{Status: http.StatusServiceUnavailable, Message: "素材库暂时不可用"}
+	}
+	if ov.Frozen {
 		return &AssetValidationError{
 			Status:  http.StatusForbidden,
 			Message: "素材库已被冻结，素材暂停用于生成",

@@ -68,6 +68,9 @@ const routerMap = {
   userFeedback: '/console/user-feedback',
   myfeedback: '/console/myfeedback',
   subAccounts: '/console/sub-accounts',
+  arkAssets: '/console/ark-assets',
+  arkCredentials: '/console/ark-credentials',
+  arkAssetsAdmin: '/console/ark-assets-admin',
 };
 
 const SiderBar = ({ onNavigate = () => {} }) => {

@@ -486,8 +486,8 @@ const ArkAssetSetting = () => {
           />
         </div>
         <Row gutter={16}>
-          {numInput('platform_max_assets', t('平台素材上限'))}
-          {numInput('platform_max_groups', t('平台素材组上限'))}
+          {numInput('platform_max_assets', t('平台素材上限（0 = 不限）'))}
+          {numInput('platform_max_groups', t('平台素材组上限（0 = 不限）'))}
           {numInput('platform_create_qpm', t('平台每分钟入库上限'))}
           {numInput('warn_percent', t('容量预警百分比'), { min: 1, max: 100 })}
           {numInput('auto_reserve_percent', t('自动入库预留百分比'), {

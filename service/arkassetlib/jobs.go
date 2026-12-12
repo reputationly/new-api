@@ -53,14 +53,52 @@ func jobLoop(interval time.Duration, fn func(), gateEnabled ...bool) {
 
 // refreshProcessingAssets 每 30s：Processing 且创建 7 天内的素材（source api/upload）
 // 按 scope 找客户端刷新状态；Failed 触发退款；终态且带 ObsKey 的清理对象。
+// id 升序游标分页：Limit(200) 固定取前 200 会在积压超过 200 时永远扫同一批
+// （前 200 里没刷完的堵死后面的），进程内记住上次最大 id，扫完一轮归零。
+// 创建超过 24 小时仍是 Processing 的标记 Failed（ProcessingTimeout）并走退款——
+// 上游偶发会把素材永远挂在处理中，不能让用户的钱永远压着。
+var processingCursor int64
+
 func refreshProcessingAssets() {
 	cutoff := time.Now().Unix() - 7*86400
 	var rows []model.ArkAsset
-	model.DB.Where("status = ? AND source IN ? AND created_at > ?",
-		model.ArkAssetStatusProcessing, []string{model.ArkAssetSourceApi, model.ArkAssetSourceUpload}, cutoff).
-		Limit(200).Find(&rows)
+	model.DB.Where("status = ? AND source IN ? AND created_at > ? AND id > ?",
+		model.ArkAssetStatusProcessing, []string{model.ArkAssetSourceApi, model.ArkAssetSourceUpload}, cutoff, processingCursor).
+		Order("id asc").Limit(200).Find(&rows)
+	if len(rows) == 0 {
+		processingCursor = 0
+		return
+	}
 	for i := range rows {
 		refreshOneAsset(&rows[i])
+	}
+	processingCursor = int64(rows[len(rows)-1].Id)
+
+	// 24h 卡单兜底：与游标分页独立，全表扫一遍超时行（行数小，30s 一轮可接受）。
+	timeoutCutoff := time.Now().Unix() - 24*3600
+	var stuck []model.ArkAsset
+	model.DB.Where("status = ? AND source IN ? AND created_at < ?",
+		model.ArkAssetStatusProcessing, []string{model.ArkAssetSourceApi, model.ArkAssetSourceUpload}, timeoutCutoff).
+		Limit(100).Find(&stuck)
+	for i := range stuck {
+		row := &stuck[i]
+		uerr := model.DB.Model(&model.ArkAsset{}).Where("id = ?", row.Id).Updates(map[string]any{
+			"status":       model.ArkAssetStatusFailed,
+			"fail_code":    "ProcessingTimeout",
+			"fail_message": "素材处理超时",
+		}).Error
+		if uerr != nil {
+			common.SysLog("ark asset: mark processing-timeout failed: " + uerr.Error())
+			continue
+		}
+		row.Status = model.ArkAssetStatusFailed
+		if _, rerr := RefundAsset(row); rerr != nil {
+			common.SysError("ark asset: refund on processing-timeout failed: " + rerr.Error())
+		}
+		if row.ObsKey != "" {
+			deleteObsKey(row.ObsKey)
+			model.DB.Model(&model.ArkAsset{}).Where("id = ?", row.Id).Update("obs_key", "")
+		}
 	}
 }
 
@@ -193,18 +231,20 @@ func gcAutoAssets() {
 }
 
 func gcOneAutoAsset(row *model.ArkAsset) {
-	if api, _, err := APIForScope(row.ScopeHash); err == nil {
-		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-		err := api.DeleteAsset(ctx, row.UpstreamAssetId)
-		cancel()
-		if err != nil {
-			if !IsNotFoundErr(err) {
-				common.SysLog("ark asset: gc delete upstream failed for " + row.UpstreamAssetId + ": " + err.Error())
-				return
-			}
-		}
+	api, _, err := APIForScope(row.ScopeHash)
+	if err != nil {
+		// 找不到 scope 客户端（渠道已删/凭据轮换）：跳过并保留本地行——删了本地行
+		// 上游对象就成永久泄漏；行留着，渠道恢复后下一轮还能清。
+		common.SysLog("ark asset: gc skip " + row.UpstreamAssetId + ": scope client unavailable: " + err.Error())
+		return
 	}
-	// 找不到 scope 客户端（渠道已删）也继续本地清理——素材已不可能再被引用到。
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	derr := api.DeleteAsset(ctx, row.UpstreamAssetId)
+	cancel()
+	if derr != nil && !IsNotFoundErr(derr) {
+		common.SysLog("ark asset: gc delete upstream failed for " + row.UpstreamAssetId + ": " + derr.Error())
+		return
+	}
 	model.DB.Delete(&model.ArkAsset{}, row.Id)
 	if row.CacheKey != "" {
 		deleteAssetIDCache(row.CacheKey)

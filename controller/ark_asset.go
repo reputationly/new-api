@@ -93,7 +93,8 @@ func ArkAssetSelfStatus(c *gin.Context) {
 			"liveness":     settings.LivenessPrice,
 			"group_ratio":  groupRatio,
 		},
-		"endpoint": system_setting.ServerAddress,
+		"endpoint":      system_setting.ServerAddress,
+		"upload_limits": arkassetlib.UploadLimitsMB(),
 	})
 }
 

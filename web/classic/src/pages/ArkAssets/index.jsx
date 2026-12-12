@@ -213,18 +213,22 @@ const ArkAssets = () => {
       showError(t('请输入素材组名称'));
       return;
     }
-    const res = await API.post('/api/ark-asset/self/groups', {
-      name: newGroupName.trim(),
-      description: newGroupDesc,
-    });
-    if (res.data.success) {
-      showSuccess(t('创建成功'));
-      setShowNewGroup(false);
-      setNewGroupName('');
-      setNewGroupDesc('');
-      refresh();
-    } else {
-      showError(res.data.message);
+    try {
+      const res = await API.post('/api/ark-asset/self/groups', {
+        name: newGroupName.trim(),
+        description: newGroupDesc,
+      });
+      if (res.data.success) {
+        showSuccess(t('创建成功'));
+        setShowNewGroup(false);
+        setNewGroupName('');
+        setNewGroupDesc('');
+        refresh();
+      } else {
+        showError(res.data.message);
+      }
+    } catch {
+      showError(t('创建失败'));
     }
   };
 

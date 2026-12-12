@@ -51,11 +51,27 @@ func DoWorkerRequest(req *WorkerRequest) (*http.Response, error) {
 	return GetHttpClient().Post(workerUrl, "application/json", bytes.NewBuffer(workerPayload))
 }
 
-// DoDownloadRequestWithContext 与 DoDownloadRequest 同一套 SSRF 校验与 Worker 分流，
-// 仅非 Worker 的直连下载带 ctx（Worker 调用本身已有自己的超时语义）。
+// DoDownloadRequestWithContext 与 DoDownloadRequest 同一套 SSRF 校验与 Worker 分流。
+// Worker 分支同样受 ctx 约束：worker 调用本身没有调用方预算语义，智能入库的
+// 整体超时必须能打断它（goroutine + select；ctx 结束时 worker 响应会被丢弃，
+// 底层 HTTP 连接随 transport 空闲回收）。
 func DoDownloadRequestWithContext(ctx context.Context, originUrl string, reason ...string) (resp *http.Response, err error) {
 	if system_setting.EnableWorker() {
-		return DoDownloadRequest(originUrl, reason...)
+		type result struct {
+			resp *http.Response
+			err  error
+		}
+		ch := make(chan result, 1)
+		go func() {
+			r, e := DoDownloadRequest(originUrl, reason...)
+			ch <- result{r, e}
+		}()
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case r := <-ch:
+			return r.resp, r.err
+		}
 	}
 	fetchSetting := system_setting.GetFetchSetting()
 	if err := common.ValidateURLWithFetchSetting(originUrl, fetchSetting.EnableSSRFProtection, fetchSetting.AllowPrivateIp, fetchSetting.DomainFilterMode, fetchSetting.IpFilterMode, fetchSetting.DomainList, fetchSetting.IpList, fetchSetting.AllowedPorts, fetchSetting.ApplyIPFilterForDomain, mediastore.OwnOBSHost()); err != nil {

@@ -77,15 +77,19 @@ const ArkGroupList = ({
         t('」？'),
       okType: 'danger',
       onOk: async () => {
-        const res = await API.delete(
-          `/api/ark-asset/self/groups/${g.upstream_group_id}`,
-        );
-        if (res.data.success) {
-          showSuccess(t('已删除'));
-          load(page, keyword);
-          onRefresh && onRefresh();
-        } else {
-          showError(res.data.message);
+        try {
+          const res = await API.delete(
+            `/api/ark-asset/self/groups/${g.upstream_group_id}`,
+          );
+          if (res.data.success) {
+            showSuccess(t('已删除'));
+            load(page, keyword);
+            onRefresh && onRefresh();
+          } else {
+            showError(res.data.message);
+          }
+        } catch {
+          showError(t('删除失败'));
         }
       },
     });

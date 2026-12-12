@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -113,7 +114,7 @@ func (f *fakeArkServer) handle(w http.ResponseWriter, r *http.Request) {
 	switch action {
 	case "CreateAssetGroup":
 		f.seq++
-		id := "grp-" + str("Name") + "-" + itoa(f.seq)
+		id := "grp-" + str("Name") + "-" + strconv.Itoa(f.seq)
 		g := map[string]any{"Id": id, "Name": str("Name"), "GroupType": str("GroupType"), "ProjectName": str("ProjectName")}
 		f.groups[id] = g
 		writeResult(map[string]any{"Id": id})
@@ -156,7 +157,7 @@ func (f *fakeArkServer) handle(w http.ResponseWriter, r *http.Request) {
 		writeResult(map[string]any{"Id": str("Id")})
 	case "CreateAsset":
 		f.seq++
-		id := "asset-" + itoa(f.seq)
+		id := "asset-" + strconv.Itoa(f.seq)
 		a := map[string]any{
 			"Id": id, "GroupId": str("GroupId"), "URL": str("URL"),
 			"Name": str("Name"), "AssetType": str("AssetType"), "Status": "Active",
@@ -198,7 +199,7 @@ func (f *fakeArkServer) handle(w http.ResponseWriter, r *http.Request) {
 		delete(f.assets, str("Id"))
 		writeResult(map[string]any{"Id": str("Id")})
 	case "CreateVisualValidateSession":
-		writeResult(map[string]any{"BytedToken": "tok-" + itoa(f.seq+1000), "H5Link": "https://h5.example.com/x"})
+		writeResult(map[string]any{"BytedToken": "tok-" + strconv.Itoa(f.seq+1000), "H5Link": "https://h5.example.com/x"})
 	case "GetVisualValidateResult":
 		if f.livenessResult != nil {
 			writeResult(f.livenessResult)
@@ -266,6 +267,10 @@ func setupActionTest(t *testing.T) *actionTestFixture {
 		s.RequireCertification = true
 		s.CreateAssetPrice = 0
 		s.LivenessPrice = 0
+		// 全套件在一分钟内创建的素材远超默认限流（滑动窗口是进程内全局的），
+		// 测试基建一律放开；个别测试自己再收紧。
+		s.PlatformCreateQPM = 0
+		s.DefaultQuota.CreatePerMinute = 0
 	})
 
 	settingsJSON := `{"ark_asset_access_key":"AKTEST","ark_asset_secret_key":"SKTEST","ark_asset_endpoint":"` + srv.URL + `"}`

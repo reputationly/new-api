@@ -38,10 +38,10 @@ type ArkAsset struct {
 	UpstreamAssetId string         `json:"upstream_asset_id" gorm:"type:varchar(128);uniqueIndex:idx_ark_asset_scope_upstream"`
 	UpstreamGroupId string         `json:"upstream_group_id" gorm:"type:varchar(128);index"`
 	AssetType       string         `json:"asset_type" gorm:"type:varchar(16)"`
-	Status          string         `json:"status" gorm:"type:varchar(16)"` // Processing|Active|Failed
+	Status          string         `json:"status" gorm:"type:varchar(16);index:idx_ark_asset_status_source_created,priority:1"` // Processing|Active|Failed
 	FailCode        string         `json:"fail_code" gorm:"type:varchar(255)"`
 	FailMessage     string         `json:"fail_message" gorm:"type:varchar(255)"`
-	Source          string         `json:"source" gorm:"type:varchar(16)"` // api|upload|auto
+	Source          string         `json:"source" gorm:"type:varchar(16);index:idx_ark_asset_status_source_created,priority:2"` // api|upload|auto
 	Name            string         `json:"name" gorm:"type:varchar(128)"`
 	UrlDigest       string         `json:"url_digest" gorm:"type:varchar(64);index"`
 	ContentDigest   string         `json:"content_digest" gorm:"type:varchar(64);index"`
@@ -52,7 +52,7 @@ type ArkAsset struct {
 	ChargedCredit   int            `json:"charged_credit"`
 	ChargedTokenId  int            `json:"charged_token_id"`
 	Refunded        bool           `json:"refunded"`
-	CreatedAt       int64          `json:"created_at" gorm:"autoCreateTime"`
+	CreatedAt       int64          `json:"created_at" gorm:"autoCreateTime;index:idx_ark_asset_status_source_created,priority:3"`
 	UpdatedAt       int64          `json:"updated_at" gorm:"autoUpdateTime"`
 	DeletedAt       gorm.DeletedAt `json:"-" gorm:"index"`
 }
