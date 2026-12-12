@@ -178,11 +178,44 @@ func ShouldValidateAssetRefs(c *gin.Context, body []byte) bool {
 	if !system_setting.GetArkAssetLibrarySettings().Enabled {
 		return false
 	}
-	lower := bytes.ToLower(body)
-	if bytes.Contains(lower, []byte("asset:")) {
+	// 用不分配内存的 ASCII 折叠匹配，避免大 multipart 每请求都复制一整份 body。
+	if containsFoldASCII(body, []byte("asset:")) ||
+		containsFoldASCII(body, []byte(`asset:\/`)) ||
+		containsFoldASCII(body, []byte(`\u0061sset:`)) {
 		return true
 	}
+	trimmed := bytes.TrimSpace(body)
+	isJSON := len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[')
+	if !isJSON {
+		// 二进制 multipart 里出现 \/、\u 是常态；为它们走整包 URL 解码没有收益，
+		// 反而会把几十 MB 的图片/视频复制好几遍。
+		return false
+	}
 	return bytes.Contains(body, []byte(`\/`)) || bytes.Contains(body, []byte(`\u`))
+}
+
+// containsFoldASCII 在 b 中查找 needle（needle 必须是小写 ASCII），大小写不敏感。
+func containsFoldASCII(b, needle []byte) bool {
+	if len(needle) == 0 {
+		return true
+	}
+	for i := 0; i+len(needle) <= len(b); i++ {
+		matched := true
+		for j := 0; j < len(needle); j++ {
+			c := b[i+j]
+			if c >= 'A' && c <= 'Z' {
+				c += 'a' - 'A'
+			}
+			if c != needle[j] {
+				matched = false
+				break
+			}
+		}
+		if matched {
+			return true
+		}
+	}
+	return false
 }
 
 // AssetValidationError 校验失败，由 Distribute 按状态码/文案回给调用方。skip-retry 语义：

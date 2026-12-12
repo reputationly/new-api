@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/task/doubao/arkasset"
 	"github.com/QuantumNous/new-api/service/mediastore"
 	"github.com/QuantumNous/new-api/service/moderation"
 	"github.com/QuantumNous/new-api/setting/system_setting"
@@ -266,6 +267,20 @@ func TestCreateModeration(t *testing.T) {
 	if _, _, ae := envA.CreateAssetCore(ctx, gctx, gres.ID, "https://example.com/ok.png", "Image", "ok", model.ArkAssetSourceApi, "", ""); ae != nil {
 		t.Fatalf("pass create: %s %s", ae.Code, ae.Message)
 	}
+
+	// 5) 音频不送审：ModerateMedia 没有音频判定链，送进去会被当图片解码失败，
+	// blocking 下变成 fail-close。与 relay 输入审核的 MediaItemsFromFiles 同口径。
+	audioCalled := 0
+	assetModerateMediaFn = func(ctx context.Context, req *moderation.Request, items []moderation.MediaItem) *moderation.MediaResult {
+		audioCalled++
+		return &moderation.MediaResult{Result: moderation.Result{Action: moderation.ActionPass}}
+	}
+	if _, _, ae := envA.CreateAssetCore(ctx, gctx, gres.ID, "https://example.com/a.mp3", "Audio", "a", model.ArkAssetSourceApi, "", ""); ae != nil {
+		t.Fatalf("audio create: %s %s", ae.Code, ae.Message)
+	}
+	if audioCalled != 0 {
+		t.Fatalf("audio must not be sent to image moderation, called %d", audioCalled)
+	}
 }
 
 // B7：创建超过 24h 的 Processing 素材被标记 ProcessingTimeout 并退款。
@@ -296,6 +311,12 @@ func TestProcessingTimeoutRefund(t *testing.T) {
 	past := timeNowUnix() - 25*3600
 	fx.db.Model(&model.ArkAsset{}).Where("id = ?", row.Id).Update("created_at", past)
 
+	oldStuck := stuckAssetStatus
+	stuckAssetStatus = func(scopeHash, upstreamID string) (*arkasset.Asset, error) {
+		return &arkasset.Asset{Status: model.ArkAssetStatusProcessing}, nil
+	}
+	t.Cleanup(func() { stuckAssetStatus = oldStuck })
+
 	refreshProcessingAssets()
 
 	var after model.ArkAsset
@@ -305,6 +326,90 @@ func TestProcessingTimeoutRefund(t *testing.T) {
 	}
 	if !after.Refunded {
 		t.Fatal("refund flag expected")
+	}
+}
+
+// 超时兜底必须先向上游确认：上游已 Active 的素材不能被标失败并退款，
+// 否则之后被 ListAssets 刷新回 Active 就变成免费素材。
+func TestProcessingTimeoutKeepsActive(t *testing.T) {
+	fx := setupActionTest(t)
+	prevLog := model.LOG_DB
+	model.LOG_DB = fx.db
+	t.Cleanup(func() { model.LOG_DB = prevLog })
+	if err := fx.db.AutoMigrate(&model.Log{}); err != nil {
+		t.Fatalf("migrate log: %v", err)
+	}
+	settings := system_setting.GetArkAssetLibrarySettings()
+	snap := *settings
+	defer func() { *settings = snap }()
+	settings.CreateAssetPrice = 0.1
+	fx.db.Model(&model.User{}).Where("id = ?", fx.userA).Update("quota", 10_000_000_000)
+
+	row := model.ArkAsset{
+		UserId: fx.userA, ScopeHash: "scope-active", UpstreamAssetId: "asset-active",
+		UpstreamGroupId: "g", AssetType: "Image", Status: model.ArkAssetStatusProcessing,
+		Source: model.ArkAssetSourceApi, Name: "active",
+		ChargedQuota: 100,
+	}
+	if err := fx.db.Create(&row).Error; err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+	fx.db.Model(&model.ArkAsset{}).Where("id = ?", row.Id).Update("created_at", timeNowUnix()-25*3600)
+
+	oldStuck := stuckAssetStatus
+	stuckAssetStatus = func(scopeHash, upstreamID string) (*arkasset.Asset, error) {
+		return &arkasset.Asset{Status: model.ArkAssetStatusActive}, nil
+	}
+	t.Cleanup(func() { stuckAssetStatus = oldStuck })
+
+	refreshProcessingAssets()
+
+	var after model.ArkAsset
+	fx.db.Where("id = ?", row.Id).First(&after)
+	if after.Status != model.ArkAssetStatusActive || after.Refunded {
+		t.Fatalf("active asset must not be failed/refunded: status=%s refunded=%v", after.Status, after.Refunded)
+	}
+}
+
+// 退款失败后必须有扫描重试：否则 RefundAsset 把 refunded 放回 false 后无人再碰这笔钱。
+func TestRetryFailedRefunds(t *testing.T) {
+	fx := setupActionTest(t)
+	prevLog := model.LOG_DB
+	model.LOG_DB = fx.db
+	t.Cleanup(func() { model.LOG_DB = prevLog })
+	if err := fx.db.AutoMigrate(&model.Log{}); err != nil {
+		t.Fatalf("migrate log: %v", err)
+	}
+	fx.db.Model(&model.User{}).Where("id = ?", fx.userA).Update("quota", 0)
+
+	row := model.ArkAsset{
+		UserId: fx.userA, ScopeHash: "scope-refund", UpstreamAssetId: "asset-refund",
+		UpstreamGroupId: "g", AssetType: "Image", Status: model.ArkAssetStatusFailed,
+		Source: model.ArkAssetSourceApi, Name: "refund",
+		ChargedQuota: 100,
+	}
+	if err := fx.db.Create(&row).Error; err != nil {
+		t.Fatalf("insert: %v", err)
+	}
+
+	retryFailedRefunds()
+
+	var after model.ArkAsset
+	fx.db.Where("id = ?", row.Id).First(&after)
+	if !after.Refunded {
+		t.Fatal("refund flag expected after retry")
+	}
+	var user model.User
+	fx.db.Where("id = ?", fx.userA).First(&user)
+	if user.Quota != 100 {
+		t.Fatalf("user quota = %d, want 100 (refunded)", user.Quota)
+	}
+
+	// 第二轮不能再退一次。
+	retryFailedRefunds()
+	fx.db.Where("id = ?", fx.userA).First(&user)
+	if user.Quota != 100 {
+		t.Fatalf("double refund: user quota = %d, want 100", user.Quota)
 	}
 }
 

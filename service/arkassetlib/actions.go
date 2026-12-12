@@ -198,6 +198,7 @@ func (env *ActionEnv) CreateAssetGroup(ctx context.Context, c *gin.Context, in m
 		return nil, NewActionError("InvalidParameter.Name", "Name 长度不能超过 64", http.StatusBadRequest)
 	}
 	description, _ := in["Description"].(string)
+	description = truncateStr(description, 255)
 
 	quota := ResolveQuota(env.Principal.OwnerId, env.Principal.Group)
 	if quota.MaxGroups > 0 && GroupUsage(env.Principal.OwnerId) >= int64(quota.MaxGroups) {
@@ -452,9 +453,15 @@ func (env *ActionEnv) UpdateAssetGroup(ctx context.Context, in map[string]any) (
 	// 只下发请求里实际出现的字段——缺省字段序列化成 null 会把上游字段清空。
 	payload := map[string]any{"Id": id}
 	if v, ok := in["Name"]; ok {
+		if s, isStr := v.(string); isStr {
+			v = truncateStr(s, 64)
+		}
 		payload["Name"] = v
 	}
 	if v, ok := in["Description"]; ok {
+		if s, isStr := v.(string); isStr {
+			v = truncateStr(s, 255)
+		}
 		payload["Description"] = v
 	}
 	var raw json.RawMessage
@@ -463,10 +470,10 @@ func (env *ActionEnv) UpdateAssetGroup(ctx context.Context, in map[string]any) (
 	}
 	updates := map[string]any{}
 	if name, ok := in["Name"].(string); ok && name != "" {
-		updates["name"] = name
+		updates["name"] = truncateStr(name, 64)
 	}
 	if desc, ok := in["Description"].(string); ok {
-		updates["description"] = desc
+		updates["description"] = truncateStr(desc, 255)
 	}
 	if len(updates) > 0 {
 		model.DB.Model(&model.ArkAssetGroup{}).Where("id = ?", local.Id).Updates(updates)
@@ -565,6 +572,9 @@ func (env *ActionEnv) CreateAssetCore(ctx context.Context, c *gin.Context, group
 	if ae := env.precheckCreate(ctx, c, groupID, assetType); ae != nil {
 		return "", nil, ae
 	}
+	// 上游 Name 上限 64，本地列 varchar(128)：超长名会让本地落库失败（row.Id=0），
+	// 而上游素材已创建，形成无本地记录的孤儿。入口统一按 rune 截断。
+	name = truncateStr(name, 64)
 	lower := strings.ToLower(url)
 	if !strings.HasPrefix(lower, "http://") && !strings.HasPrefix(lower, "https://") {
 		return "", nil, NewActionError("InvalidParameter.URL", "URL 必须为公网 http(s) 链接；本地文件请改用 /ark-asset/upload 上传", http.StatusBadRequest)
@@ -684,7 +694,10 @@ func (env *ActionEnv) moderateCreateMedia(ctx context.Context, c *gin.Context, u
 	case "Video":
 		ft = types.FileTypeVideo
 	case "Audio":
-		ft = types.FileTypeAudio
+		// 音频不送审：ModerateMedia 只有图片/视频两条判定链，音频会被当成图片
+		// 送进视觉模型，解码失败后在 blocking 下 fail-close（正常素材被拒）。
+		// 与 relay 输入审核的 MediaItemsFromFiles 同口径。
+		return nil
 	default:
 		return nil
 	}

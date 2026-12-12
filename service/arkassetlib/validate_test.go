@@ -331,3 +331,32 @@ func TestValidateAssetRefsStatusGate(t *testing.T) {
 		t.Fatalf("failed: %+v", err)
 	}
 }
+
+// 二进制 multipart 里的 \/、\u 不应触发整包扫描；真正的 asset 引用无论
+// 以字面量还是 JSON 转义出现都必须触发。
+func TestShouldValidateAssetRefsTrigger(t *testing.T) {
+	settings := system_setting.GetArkAssetLibrarySettings()
+	snap := *settings
+	defer func() { *settings = snap }()
+	settings.Enabled = true
+
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", nil)
+
+	if ShouldValidateAssetRefs(c, []byte("--b\r\ncontent \\/ \\u binary\r\n")) {
+		t.Fatal("binary \\/ \\u must not trigger full-body scan")
+	}
+	if !ShouldValidateAssetRefs(c, []byte(`{"url":"asset://abc"}`)) {
+		t.Fatal("literal asset ref must trigger")
+	}
+	if !ShouldValidateAssetRefs(c, []byte(`{"url":"asset:\/\/abc"}`)) {
+		t.Fatal("escaped asset ref must trigger")
+	}
+	if !ShouldValidateAssetRefs(c, []byte(`{"url":"ASSET://abc"}`)) {
+		t.Fatal("uppercase asset ref must trigger")
+	}
+	if !ShouldValidateAssetRefs(c, []byte(`{"url":"\u0061sset://abc"}`)) {
+		t.Fatal("unicode-escaped scheme must trigger")
+	}
+}

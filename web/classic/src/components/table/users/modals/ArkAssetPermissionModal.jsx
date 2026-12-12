@@ -46,31 +46,36 @@ const ArkAssetPermissionModal = ({ userId, visible, onClose }) => {
     if (!visible || !userId) return;
     setLoading(true);
     (async () => {
-      const res = await API.get(
-        `/api/ark-asset/admin/users/${userId}/permission`,
-      );
-      if (res.data.success) {
-        const d = res.data.data;
-        setData(d);
-        const ov = d.override || {};
-        setForm({
-          granted: !!ov.granted,
-          expiresMode: ov.grant_expires_at > 0 ? 'date' : 'forever',
-          grantExpiresAt:
-            ov.grant_expires_at > 0
-              ? new Date(ov.grant_expires_at * 1000)
-              : null,
-          frozen: !!ov.frozen,
-          max_groups: ov.max_groups ?? '',
-          max_assets: ov.max_assets ?? '',
-          create_per_minute: ov.create_per_minute ?? '',
-          liveness_per_day: ov.liveness_per_day ?? '',
-          remark: ov.remark || '',
-        });
-      } else {
-        showError(res.data.message);
+      try {
+        const res = await API.get(
+          `/api/ark-asset/admin/users/${userId}/permission`,
+        );
+        if (res.data.success) {
+          const d = res.data.data;
+          setData(d);
+          const ov = d.override || {};
+          setForm({
+            granted: !!ov.granted,
+            expiresMode: ov.grant_expires_at > 0 ? 'date' : 'forever',
+            grantExpiresAt:
+              ov.grant_expires_at > 0
+                ? new Date(ov.grant_expires_at * 1000)
+                : null,
+            frozen: !!ov.frozen,
+            max_groups: ov.max_groups ?? '',
+            max_assets: ov.max_assets ?? '',
+            create_per_minute: ov.create_per_minute ?? '',
+            liveness_per_day: ov.liveness_per_day ?? '',
+            remark: ov.remark || '',
+          });
+        } else {
+          showError(res.data.message);
+        }
+      } catch {
+        showError(t('加载失败'));
+      } finally {
+        setLoading(false);
       }
-      setLoading(false);
     })();
   }, [visible, userId]);
 

@@ -18,6 +18,9 @@ import (
 // GC 必须照跑。
 func StartJobs() {
 	go jobLoop(30*time.Second, refreshProcessingAssets)
+	// 退款是资金操作：RefundAsset 瞬时失败会把 refunded 放回 false，必须有人重试。
+	// 与素材库总开关无关（关掉功能也要把欠用户的钱退完）。
+	go jobLoop(30*time.Second, retryFailedRefunds, false)
 	go jobLoop(time.Hour, gcAutoAssets, false)
 	go jobLoop(24*time.Hour, cleanExpiredLivenessSessions)
 	go jobLoop(5*time.Minute, registerLegacyGroups)
@@ -60,6 +63,11 @@ func jobLoop(interval time.Duration, fn func(), gateEnabled ...bool) {
 var processingCursor int64
 
 func refreshProcessingAssets() {
+	// 24h 卡单兜底必须先于游标批次执行：游标查询带 7 天下界，当只剩 7 天以上的
+	// Processing 行时它为空；若把兜底放在 "len(rows)==0 提前 return" 之后，这些
+	// 行就永远等不到 ProcessingTimeout，用户的钱也永远退不回来。
+	markProcessingTimeouts()
+
 	cutoff := time.Now().Unix() - 7*86400
 	var rows []model.ArkAsset
 	model.DB.Where("status = ? AND source IN ? AND created_at > ? AND id > ?",
@@ -73,22 +81,64 @@ func refreshProcessingAssets() {
 		refreshOneAsset(&rows[i])
 	}
 	processingCursor = int64(rows[len(rows)-1].Id)
+}
 
-	// 24h 卡单兜底：与游标分页独立，全表扫一遍超时行（行数小，30s 一轮可接受）。
+// stuckAssetStatus 查一张超时素材的上游状态（测试替换）。无法确认时必须保留
+// Processing 下轮再试——把实际 Active 的素材标失败并退款，之后它又可能被
+// ListAssets 刷新成 Active，等于白送一个素材。
+var stuckAssetStatus = func(scopeHash, upstreamID string) (*arkasset.Asset, error) {
+	api, _, err := APIForScope(scopeHash)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	return api.GetAsset(ctx, upstreamID)
+}
+
+// markProcessingTimeouts 24h 卡单兜底：先向上游确认，再按确认结果落终态。
+// 与游标分页独立，每轮都跑（只取 100 条，30s 一轮足够）。
+func markProcessingTimeouts() {
 	timeoutCutoff := time.Now().Unix() - 24*3600
 	var stuck []model.ArkAsset
 	model.DB.Where("status = ? AND source IN ? AND created_at < ?",
 		model.ArkAssetStatusProcessing, []string{model.ArkAssetSourceApi, model.ArkAssetSourceUpload}, timeoutCutoff).
-		Limit(100).Find(&stuck)
+		Order("id asc").Limit(100).Find(&stuck)
 	for i := range stuck {
 		row := &stuck[i]
-		uerr := model.DB.Model(&model.ArkAsset{}).Where("id = ?", row.Id).Updates(map[string]any{
-			"status":       model.ArkAssetStatusFailed,
-			"fail_code":    "ProcessingTimeout",
-			"fail_message": "素材处理超时",
-		}).Error
-		if uerr != nil {
-			common.SysLog("ark asset: mark processing-timeout failed: " + uerr.Error())
+		asset, err := stuckAssetStatus(row.ScopeHash, row.UpstreamAssetId)
+		if err != nil && !IsNotFoundErr(err) {
+			common.SysLog("ark asset: timeout confirm failed for " + row.UpstreamAssetId + ": " + err.Error())
+			continue
+		}
+		if err == nil && asset.Status == model.ArkAssetStatusActive {
+			model.DB.Model(&model.ArkAsset{}).
+				Where("id = ? AND status = ?", row.Id, model.ArkAssetStatusProcessing).
+				Update("status", model.ArkAssetStatusActive)
+			continue
+		}
+		failCode, failMessage := "ProcessingTimeout", "素材处理超时"
+		if err == nil && asset.Status == model.ArkAssetStatusFailed {
+			if asset.Error.Code != "" {
+				failCode = truncateStr(asset.Error.Code, 255)
+			}
+			if asset.Error.Message != "" {
+				failMessage = truncateStr(asset.Error.Message, 255)
+			}
+		}
+		// 条件更新抢占：与 refreshOneAsset / 退款重试并发时只有一轮能落终态。
+		res := model.DB.Model(&model.ArkAsset{}).
+			Where("id = ? AND status = ?", row.Id, model.ArkAssetStatusProcessing).
+			Updates(map[string]any{
+				"status":       model.ArkAssetStatusFailed,
+				"fail_code":    failCode,
+				"fail_message": failMessage,
+			})
+		if res.Error != nil {
+			common.SysLog("ark asset: mark processing-timeout failed: " + res.Error.Error())
+			continue
+		}
+		if res.RowsAffected == 0 {
 			continue
 		}
 		row.Status = model.ArkAssetStatusFailed
@@ -98,6 +148,22 @@ func refreshProcessingAssets() {
 		if row.ObsKey != "" {
 			deleteObsKey(row.ObsKey)
 			model.DB.Model(&model.ArkAsset{}).Where("id = ?", row.Id).Update("obs_key", "")
+		}
+	}
+}
+
+// retryFailedRefunds 每 30s 重试未完成的退款。RefundAsset 出错时会把
+// refunded 放回 false 等下一轮；没有这轮扫描，这笔钱就再也不会退。
+// Unscoped：上游 NotFound 的对账路径会先软删再退款，软删行同样要重试。
+func retryFailedRefunds() {
+	var rows []model.ArkAsset
+	model.DB.Unscoped().
+		Where("status = ? AND charged_quota > 0 AND refunded = ? AND source IN ?",
+			model.ArkAssetStatusFailed, false, []string{model.ArkAssetSourceApi, model.ArkAssetSourceUpload}).
+		Order("id asc").Limit(100).Find(&rows)
+	for i := range rows {
+		if _, err := RefundAsset(&rows[i]); err != nil {
+			common.SysError(fmt.Sprintf("ark asset: retry failed refund for asset %d: %s", rows[i].Id, err.Error()))
 		}
 	}
 }

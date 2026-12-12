@@ -61,6 +61,19 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
     })();
   }, [visible]);
 
+  // 关闭即清空。列表里的已完成项如果不重置，下次打开时 itemCount 仍然 > 0，
+  // 再点一次上传就会把同一批文件重复入库并重复扣费。
+  useEffect(() => {
+    if (visible) return;
+    setFileList([]);
+    setLinksText('');
+    setLinkType('');
+    setLinkResults([]);
+    setMode('file');
+    setAgreed(false);
+    setNewGroupName('');
+  }, [visible]);
+
   const addFiles = async (files) => {
     const arr = Array.from(files);
     const validated = [];

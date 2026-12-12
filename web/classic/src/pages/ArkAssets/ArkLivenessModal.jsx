@@ -82,7 +82,13 @@ const ArkLivenessModal = ({ visible, onClose, onDone }) => {
     stopTimers();
     setResult('');
     setDetail('');
-    const res = await API.post('/api/ark-asset/self/liveness/sessions', {});
+    let res;
+    try {
+      res = await API.post('/api/ark-asset/self/liveness/sessions', {});
+    } catch {
+      showError(t('创建认证会话失败'));
+      return;
+    }
     if (!res.data.success) {
       showError(res.data.message);
       return;
