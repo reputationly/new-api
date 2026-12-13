@@ -340,3 +340,29 @@ func TestConvertCreateRequestForwardsEnhancePrompt(t *testing.T) {
 	require.Contains(t, md, "enhance_prompt")
 	require.Equal(t, false, md["enhance_prompt"])
 }
+
+// 方舟用 resolution，自建渠道（GPUStackPlus）按 size 档位词决定画布/短边。
+// 只给 resolution 时必须补出同值的 size，否则 H3 这类引擎会静默走 768P 缺省档。
+func TestConvertCreateRequestMapsResolutionToSize(t *testing.T) {
+	body, _ := convert(t, `{
+		"model": "minimax-h3-ref2va",
+		"content": [{"type": "text", "text": "x"}],
+		"duration": 5,
+		"ratio": "16:9",
+		"resolution": "2k"
+	}`)
+
+	require.Equal(t, "2K", body["size"])
+	require.Equal(t, "2k", metadataOf(t, body)["resolution"])
+}
+
+func TestConvertCreateRequestOmitsSizeWithoutResolution(t *testing.T) {
+	body, _ := convert(t, `{
+		"model": "magi-2",
+		"content": [{"type": "text", "text": "x"}],
+		"duration": 5,
+		"ratio": "16:9"
+	}`)
+
+	require.NotContains(t, body, "size")
+}

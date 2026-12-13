@@ -157,6 +157,13 @@ func ConvertCreateRequest(raw []byte) (map[string]any, *Snapshot, *APIError) {
 		"prompt":   parsed.prompt,
 		"metadata": metadata,
 	}
+	// 方舟用 resolution（1080p / 720p），自建渠道（GPUStackPlus）按 size 档位词决定
+	// 画布与短边。只传 resolution 时，自建引擎会走缺省档（H3 是 768P）——调用方要的
+	// 2K/1080P 被静默降级。这里补一个同值的 size 作为两条协议的共同表达；方舟/豆包
+	// 适配器读的是 metadata.resolution，多一个 size 不影响它。
+	if resolution != "" {
+		body["size"] = strings.ToUpper(resolution)
+	}
 	if len(frameImages) > 0 {
 		body["images"] = toAnySlice(frameImages)
 	}
