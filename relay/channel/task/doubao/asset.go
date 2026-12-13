@@ -163,9 +163,7 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 		}
 	}
 	decisions := arkassetlib.PlanSmartIngest(ctx, ownerId, scopeHash, imageInputs)
-	for _, u := range videoURLs {
-		decisions = append(decisions, arkassetlib.PlanSmartIngestVideo(ctx, ownerId, scopeHash, u))
-	}
+	decisions = append(decisions, arkassetlib.PlanSmartIngestVideos(ctx, ownerId, scopeHash, videoURLs)...)
 	decisionOf := map[string]arkassetlib.IngestDecision{}
 	for _, d := range decisions {
 		decisionOf[d.URL] = d

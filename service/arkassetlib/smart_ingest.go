@@ -426,16 +426,60 @@ func PlanSmartIngest(ctx context.Context, ownerId int, scopeHash string, images 
 // PlanSmartIngestVideo 视频参考的入库决策：复用 → 抽 3 帧判断写实人脸 → 入库/直传。
 // 抽帧复用审核链路的 ExtractVideoFrames（HTTP 不落盘；data-url 临时文件 defer 删除）。
 func PlanSmartIngestVideo(ctx context.Context, ownerId int, scopeHash, videoURL string) IngestDecision {
-	dec := IngestDecision{
-		URL:    videoURL,
-		Type:   arkasset.AssetTypeVideo,
-		Action: IngestActionIngest,
-		Reason: "default",
+	ds := PlanSmartIngestVideos(ctx, ownerId, scopeHash, []string{videoURL})
+	if len(ds) == 0 {
+		return IngestDecision{URL: videoURL, Type: arkasset.AssetTypeVideo, Action: IngestActionIngest}
 	}
-	// 开关关闭时保持“全部入库”的显式语义；开启后只让有写实人脸的视频入库。
-	if !system_setting.GetArkAssetLibrarySettings().SmartIngestEnabled {
-		return dec
+	return ds[0]
+}
+
+// PlanSmartIngestVideos 多个参考视频并发判断，共用一个整体预算（与图片一致）。
+func PlanSmartIngestVideos(ctx context.Context, ownerId int, scopeHash string, urls []string) []IngestDecision {
+	decisions := make([]IngestDecision, len(urls))
+	for i, u := range urls {
+		decisions[i] = IngestDecision{URL: u, Type: arkasset.AssetTypeVideo, Action: IngestActionIngest, Reason: "default"}
 	}
+	settings := system_setting.GetArkAssetLibrarySettings()
+	if !settings.SmartIngestEnabled || len(urls) == 0 {
+		return decisions
+	}
+	if !FaceDetectConfigured() {
+		logFaceDetectMisconfig()
+		return decisions
+	}
+	concurrency := settings.FaceDetectConcurrency
+	if concurrency <= 0 {
+		concurrency = 4
+	}
+	timeout := settings.FaceDetectTimeoutSeconds
+	if timeout <= 0 {
+		timeout = 15
+	}
+	vctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+	tokenKey := faceDetectTokenKey(settings.FaceDetectTokenId)
+	sem := make(chan struct{}, concurrency)
+	var wg sync.WaitGroup
+	for i, u := range urls {
+		wg.Add(1)
+		go func(i int, u string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			decisions[i] = planOneVideo(vctx, ownerId, scopeHash, u, tokenKey, settings)
+		}(i, u)
+	}
+	wg.Wait()
+	for i := range decisions {
+		if decisions[i].Reason == "default" {
+			decisions[i].Reason = "timeout"
+		}
+	}
+	return decisions
+}
+
+func planOneVideo(ctx context.Context, ownerId int, scopeHash, videoURL, tokenKey string, settings *system_setting.ArkAssetLibrarySettings) IngestDecision {
+	dec := IngestDecision{URL: videoURL, Type: arkasset.AssetTypeVideo, Action: IngestActionIngest, Reason: "default"}
 	if id, ok := lookupReuseByURL(ownerId, scopeHash, urlDigestOf(videoURL)); ok {
 		WriteAssetHit(id)
 		dec.Action = IngestActionReuse
@@ -443,28 +487,15 @@ func PlanSmartIngestVideo(ctx context.Context, ownerId int, scopeHash, videoURL 
 		dec.Reason = "url-reuse"
 		return dec
 	}
-	if !FaceDetectConfigured() {
-		logFaceDetectMisconfig()
-		return dec
-	}
-	settings := system_setting.GetArkAssetLibrarySettings()
-	timeout := settings.FaceDetectTimeoutSeconds
-	if timeout <= 0 {
-		timeout = 15
-	}
-	vctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
-	defer cancel()
-
-	frames, err := moderation.ExtractVideoFrames(vctx, videoURL)
+	frames, err := moderation.ExtractVideoFrames(ctx, videoURL)
 	if err != nil || len(frames) == 0 {
 		dec.Action = IngestActionPassthrough
 		dec.Reason = "frame-error"
 		return dec
 	}
-	tokenKey := faceDetectTokenKey(settings.FaceDetectTokenId)
 	definite, anyFace, anyError := false, false, false
 	for _, frame := range frames {
-		face, ok, _, derr := DetectRealFace(vctx, tokenKey, settings.FaceDetectModel, frame, nil, "")
+		face, ok, _, derr := DetectRealFace(ctx, tokenKey, settings.FaceDetectModel, frame, nil, "")
 		if derr != nil || !ok {
 			anyError = true
 			continue
@@ -484,7 +515,6 @@ func PlanSmartIngestVideo(ctx context.Context, ownerId int, scopeHash, videoURL 
 		dec.Reason = "detect-noface"
 		return dec
 	}
-	// 全部帧识别失败：先直传，等上游 PrivacyInformation 再补入库。
 	dec.Action = IngestActionPassthrough
 	dec.Reason = "detect-error"
 	if !anyError {
@@ -574,6 +604,13 @@ func planOneImage(ctx context.Context, ownerId int, scopeHash string, img PlanIn
 		}
 		dec.Action = IngestActionPassthrough
 		dec.Reason = "detect-noface"
+		return dec
+	}
+	// 识别失败：默认直传，等上游 PrivacyInformation 兜底补入库；若运营关闭了
+	// 漏判重试，则回到“失败按入库”，避免带人脸请求直接失败。
+	if !system_setting.GetArkAssetLibrarySettings().PrivacyRetryEnabled {
+		dec.Action = IngestActionIngest
+		dec.Reason = "detect-error-ingest"
 		return dec
 	}
 	dec.Action = IngestActionPassthrough

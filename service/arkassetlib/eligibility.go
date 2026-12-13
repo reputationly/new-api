@@ -99,7 +99,7 @@ func eligibility(userId int, ignoreEnabled bool) EligibilityResult {
 			res.EnterpriseStatus = oc.EnterpriseStatus
 		}
 	}
-	res.GroupAllowed = !groupGateEnabled.Load() || ownerCache.Role >= common.RoleAdminUser || AllowedUserGroups()[ownerCache.Group]
+	res.GroupAllowed = !groupGateEnabled.Load() || !settings.Enabled || ownerCache.Role >= common.RoleAdminUser || AllowedUserGroups()[ownerCache.Group]
 
 	ov, err := GetOverride(ownerId)
 	if err != nil {

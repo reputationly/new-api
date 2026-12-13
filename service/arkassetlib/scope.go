@@ -262,6 +262,10 @@ func UserGroupAllowed(userId int) bool {
 	if !groupGateEnabled.Load() {
 		return true
 	}
+	// 总开关关闭时门禁短路：自动入库等存量能力不受分组白名单影响。
+	if !system_setting.GetArkAssetLibrarySettings().Enabled {
+		return true
+	}
 	if userId <= 0 {
 		return false
 	}
