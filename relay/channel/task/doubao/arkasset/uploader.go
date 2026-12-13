@@ -57,6 +57,12 @@ type AssetAPI interface {
 // Recorder 自动入库的业务回调，由 service/arkassetlib 实现（叶子包只定义接口，
 // 不反向依赖）。属主维度让缓存键与落库都按用户隔离；Recorder 为 nil 时行为与
 // 引入回调前完全一致（纯内存/Redis 缓存，无落库）。
+// SharedGroupProvider 由业务层提供共享组 ID，上传器不再自己 FindGroup/CreateGroup，
+// 避免用户接口与自动入库各建一个同名组。refresh=true 表示上游明确报组不存在，需要重建。
+type SharedGroupProvider interface {
+	SharedGroupID(ctx context.Context, refresh bool) (string, error)
+}
+
 type Recorder interface {
 	// Lookup 缓存未命中时查库复用（Active 且未删除的同名 URL 素材）。
 	Lookup(ctx context.Context, urlDigest, contentHex string) (assetID string, ok bool)
@@ -74,13 +80,14 @@ type idCache interface {
 }
 
 type Uploader struct {
-	api          AssetAPI
-	cache        idCache
-	scope        string // 缓存隔离：同一账号 + 项目下的素材 ID 才能互相复用
-	owner        string // 属主维度：同一渠道账号下不同用户的素材互不复用
-	groupName    string
-	recorder     Recorder
-	pollInterval time.Duration
+	api           AssetAPI
+	cache         idCache
+	scope         string // 缓存隔离：同一账号 + 项目下的素材 ID 才能互相复用
+	owner         string // 属主维度：同一渠道账号下不同用户的素材互不复用
+	groupName     string
+	groupProvider SharedGroupProvider
+	recorder      Recorder
+	pollInterval  time.Duration
 }
 
 // NewUploader scope 标识素材归属的账号与协议（见 Scope / EcloudScope）；groupName 是自动查找/创建的素材组名。
@@ -93,6 +100,15 @@ func NewUploader(api AssetAPI, scope, groupName string) *Uploader {
 func NewUploaderWithOwner(api AssetAPI, scope, owner, groupName string, recorder Recorder) *Uploader {
 	u := NewUploader(api, scope, groupName)
 	u.owner = owner
+	u.recorder = recorder
+	return u
+}
+
+// NewUploaderWithOwnerAndProvider 使用业务层共享组；groupName 仅用于日志/Recorder。
+func NewUploaderWithOwnerAndProvider(api AssetAPI, scope, owner, groupName string, provider SharedGroupProvider, recorder Recorder) *Uploader {
+	u := NewUploader(api, scope, groupName)
+	u.owner = owner
+	u.groupProvider = provider
 	u.recorder = recorder
 	return u
 }
@@ -181,7 +197,7 @@ func (u *Uploader) resolveOne(ctx context.Context, it Item) (string, error) {
 		// 只在错误明确是「组不存在」时清缓存重建重试一次：网络错误/超时重试会造成
 		// 「上游已建、本地无行」的孤儿素材（第一次请求其实成功了）。
 		groupIDs.Delete(u.groupKey())
-		if groupID, err = u.ensureGroup(ctx); err != nil {
+		if groupID, err = u.ensureGroupWithRefresh(ctx, true); err != nil {
 			return "", err
 		}
 		if id, err = u.api.CreateAsset(ctx, groupID, it.URL, it.Type, "newapi-"+cacheKey[:16]); err != nil {
@@ -239,8 +255,25 @@ func (u *Uploader) groupKey() string {
 }
 
 func (u *Uploader) ensureGroup(ctx context.Context) (string, error) {
+	return u.ensureGroupWithRefresh(ctx, false)
+}
+
+func (u *Uploader) ensureGroupWithRefresh(ctx context.Context, refresh bool) (string, error) {
+	if u.groupProvider != nil {
+		id, err := u.groupProvider.SharedGroupID(ctx, refresh)
+		if err != nil {
+			return "", err
+		}
+		if id == "" {
+			return "", errors.New("ark asset: empty shared group id")
+		}
+		if u.recorder != nil {
+			u.recorder.GroupReady(ctx, id, u.groupName)
+		}
+		return id, nil
+	}
 	key := u.groupKey()
-	if v, ok := groupIDs.Load(key); ok {
+	if v, ok := groupIDs.Load(key); ok && !refresh {
 		return v.(string), nil
 	}
 	v, err, _ := groupFlight.Do(key, func() (any, error) {

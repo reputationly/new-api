@@ -16,6 +16,7 @@ type fakeAPI struct {
 	existingGroup string
 	createdGroups int32
 	createdAssets int32
+	lastGroupID   string
 	// statusFor 决定每个 URL 入库后轮询到的终态，缺省 Active。
 	statusFor map[string]string
 	assetURL  map[string]string
@@ -34,6 +35,9 @@ func (f *fakeAPI) CreateGroup(context.Context, string, string) (string, error) {
 }
 
 func (f *fakeAPI) CreateAsset(_ context.Context, groupID, url, _, _ string) (string, error) {
+	f.mu.Lock()
+	f.lastGroupID = groupID
+	f.mu.Unlock()
 	n := atomic.AddInt32(&f.createdAssets, 1)
 	id := "asset-" + string(rune('a'+n-1))
 	f.mu.Lock()

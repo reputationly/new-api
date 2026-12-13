@@ -47,7 +47,7 @@ func GetSharedGroupID(scopeHash string) string {
 // EnsureSharedGroup 取共享组，不存在就创建。多节点用 Redis SETNX 抢占创建权；
 // 没有 Redis 时只靠进程内 singleflight，极端并发下可能建出同名组（官方允许同名，
 // 后续 FindGroup 会稳定命中其中一个），不影响单测与本地使用。
-func EnsureSharedGroup(ctx context.Context, api *arkasset.Client, scopeHash string) (string, error) {
+func EnsureSharedGroup(ctx context.Context, api arkasset.AssetAPI, scopeHash string) (string, error) {
 	if id := GetSharedGroupID(scopeHash); id != "" {
 		return id, nil
 	}
@@ -56,11 +56,9 @@ func EnsureSharedGroup(ctx context.Context, api *arkasset.Client, scopeHash stri
 			return id, nil
 		}
 		lockKey := "ark_asset:shared_group:" + scopeHash
-		locked := false
 		if common.RedisEnabled && common.RDB != nil {
 			ok, lerr := common.RDB.SetNX(ctx, lockKey, 1, 30*time.Second).Result()
 			if lerr == nil && ok {
-				locked = true
 				defer common.RDB.Del(context.Background(), lockKey)
 			} else if lerr == nil {
 				// 另一个节点在建，等它把本地登记写出来。
@@ -74,8 +72,6 @@ func EnsureSharedGroup(ctx context.Context, api *arkasset.Client, scopeHash stri
 				common.SysLog("ark asset: shared group redis lock failed, fallback local: " + lerr.Error())
 			}
 		}
-		_ = locked
-
 		id, ferr := api.FindGroup(ctx, SharedGroupName)
 		if ferr != nil {
 			return "", ferr

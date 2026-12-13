@@ -22,9 +22,22 @@ import (
 // arkAssetWaitTimeout 提交请求里同步等待素材入库的上限。图片实测约 5 秒 Active，视频更慢。
 const arkAssetWaitTimeout = 2 * time.Minute
 
+type sharedGroupProvider struct {
+	api       arkasset.AssetAPI
+	scopeHash string
+}
+
+func (p *sharedGroupProvider) SharedGroupID(ctx context.Context, refresh bool) (string, error) {
+	if refresh {
+		arkassetlib.InvalidateSharedGroup(p.scopeHash)
+	}
+	return arkassetlib.EnsureSharedGroup(ctx, p.api, p.scopeHash)
+}
+
 // resolveArkAssets 是入库的接缝，单测替换它以免真打素材库。
 var resolveArkAssets = func(ctx context.Context, api arkasset.AssetAPI, scope, owner, groupName string, recorder arkasset.Recorder, items []arkasset.Item) (map[string]string, error) {
-	return arkasset.NewUploaderWithOwner(api, scope, owner, groupName, recorder).Resolve(ctx, items)
+	provider := &sharedGroupProvider{api: api, scopeHash: arkassetlib.HashScope(scope)}
+	return arkasset.NewUploaderWithOwnerAndProvider(api, scope, owner, groupName, provider, recorder).Resolve(ctx, items)
 }
 
 // assetEndpoint / resolveAssetBackend / buildAssetAPI / assetError 的实体已移到
@@ -93,8 +106,7 @@ func applyAssetIDs(content []ContentItem, ids map[string]string) {
 
 // autoGroupName 自动入库统一落到该素材库账号的共享组；用户隔离由本地
 // ArkAsset.UserId 承担，不再按用户建组。
-func autoGroupName(ownerId int) string {
-	_ = ownerId
+func autoGroupName() string {
 	return arkassetlib.SharedGroupName
 }
 
@@ -205,7 +217,7 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 		}
 	}
 	if len(ingestItems) > 0 {
-		resolved, err := resolveArkAssets(ctx, api, scope, owner, autoGroupName(ownerId), recorder, ingestItems)
+		resolved, err := resolveArkAssets(ctx, api, scope, owner, autoGroupName(), recorder, ingestItems)
 		if err != nil {
 			logger.LogWarn(c, fmt.Sprintf("ark asset: 素材入库失败（协议=%s 地址=%s %d 个媒体，耗时 %s）：%s",
 				backend.Protocol, backend.Endpoint, len(ingestItems), time.Since(start), err.Error()))
@@ -222,7 +234,7 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 			api:         api,
 			scope:       scope,
 			owner:       owner,
-			groupName:   autoGroupName(ownerId),
+			groupName:   autoGroupName(),
 			recorder:    recorder,
 			passthrough: passthrough,
 		}
