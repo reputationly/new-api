@@ -116,12 +116,6 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 	if len(items) == 0 {
 		return nil
 	}
-	// 用户分组不在素材库允许名单内：自动入库也不参与，原样透传。
-	if !arkassetlib.UserGroupAllowed(info.UserId) {
-		logger.LogInfo(c, "ark asset: 用户分组未开放素材库，自动入库跳过")
-		return nil
-	}
-
 	// 认证门槛：开关打开且用户无资格（或已冻结）时跳过入库、原样透传——
 	// 自动入库是生成链路的内部优化，不能因为它把本来能生成的请求挡掉。
 	libSettings := system_setting.GetArkAssetLibrarySettings()

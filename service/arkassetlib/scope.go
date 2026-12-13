@@ -250,11 +250,82 @@ func AllowedUserGroups() map[string]bool {
 	return out
 }
 
-// resetAllowedGroupsCacheForTest 清空允许分组缓存（测试用）。
+type anyAssetGroupsEntry struct {
+	at     time.Time
+	groups map[string]bool
+}
+
+var (
+	anyAssetGroupsMu    sync.Mutex
+	anyAssetGroupsCache anyAssetGroupsEntry
+)
+
+// AssetGroupsWithLibrary 所有开启素材库的 Seedance 渠道 group 并集（不要求同 scope）。
+// 用于 asset:// 校验：请求实际走哪个分组，就按那个分组有没有素材库渠道判断。
+func AssetGroupsWithLibrary() map[string]bool {
+	anyAssetGroupsMu.Lock()
+	defer anyAssetGroupsMu.Unlock()
+	if time.Since(anyAssetGroupsCache.at) < 30*time.Second && anyAssetGroupsCache.groups != nil {
+		out := make(map[string]bool, len(anyAssetGroupsCache.groups))
+		for k, v := range anyAssetGroupsCache.groups {
+			out[k] = v
+		}
+		return out
+	}
+	groups := map[string]bool{}
+	var channels []*model.Channel
+	if err := model.DB.Where("type IN ? AND status = ?",
+		[]int{constant.ChannelTypeDoubaoVideo, constant.ChannelTypeVolcEngine},
+		common.ChannelStatusEnabled).Find(&channels).Error; err == nil {
+		for _, ch := range channels {
+			if !ch.GetOtherSettings().ArkAssetEnabled {
+				continue
+			}
+			for _, g := range strings.Split(ch.Group, ",") {
+				if g = strings.TrimSpace(g); g != "" {
+					groups[g] = true
+				}
+			}
+		}
+	}
+	anyAssetGroupsCache = anyAssetGroupsEntry{at: time.Now(), groups: groups}
+	out := make(map[string]bool, len(groups))
+	for k, v := range groups {
+		out[k] = v
+	}
+	return out
+}
+
+// AssetRefsGroupAllowed asset:// 引用校验的分组口径：优先看请求实际使用的分组，
+// auto/空时回落到用户分组；管理员豁免。
+func AssetRefsGroupAllowed(userId int, usingGroup string) bool {
+	if !groupGateEnabled.Load() {
+		return true
+	}
+	if userId <= 0 {
+		return false
+	}
+	uc, err := model.GetUserCache(userId)
+	if err != nil {
+		return false
+	}
+	if uc.Role >= common.RoleAdminUser {
+		return true
+	}
+	if usingGroup != "" && usingGroup != "auto" {
+		return AssetGroupsWithLibrary()[usingGroup]
+	}
+	return UserGroupAllowed(userId)
+}
+
+// resetAllowedGroupsCacheForTest 清空允许分组缓存（测试用）。// resetAllowedGroupsCacheForTest 清空允许分组缓存（测试用）。
 func resetAllowedGroupsCacheForTest() {
 	allowedGroupsMu.Lock()
 	allowedGroupsCache = allowedGroupsEntry{}
 	allowedGroupsMu.Unlock()
+	anyAssetGroupsMu.Lock()
+	anyAssetGroupsCache = anyAssetGroupsEntry{}
+	anyAssetGroupsMu.Unlock()
 }
 
 // UserGroupAllowed 用户（含子账号按主账号）是否在允许分组内；管理员豁免。

@@ -489,6 +489,11 @@ func planOneVideo(ctx context.Context, ownerId int, scopeHash, videoURL, tokenKe
 	}
 	frames, err := moderation.ExtractVideoFrames(ctx, videoURL)
 	if err != nil || len(frames) == 0 {
+		if !settings.PrivacyRetryEnabled {
+			dec.Action = IngestActionIngest
+			dec.Reason = "frame-error-ingest"
+			return dec
+		}
 		dec.Action = IngestActionPassthrough
 		dec.Reason = "frame-error"
 		return dec
@@ -513,6 +518,14 @@ func planOneVideo(ctx context.Context, ownerId int, scopeHash, videoURL, tokenKe
 	if definite {
 		dec.Action = IngestActionPassthrough
 		dec.Reason = "detect-noface"
+		return dec
+	}
+	if !settings.PrivacyRetryEnabled {
+		dec.Action = IngestActionIngest
+		dec.Reason = "detect-error-ingest"
+		if !anyError {
+			dec.Reason = "frame-error-ingest"
+		}
 		return dec
 	}
 	dec.Action = IngestActionPassthrough

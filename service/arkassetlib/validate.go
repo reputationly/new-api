@@ -270,7 +270,8 @@ func ValidateAssetRefs(c *gin.Context, userId int, body []byte) *AssetValidation
 		return nil
 	}
 	// 用户分组不在允许名单内：本人/他人素材都拒绝；纯白名单引用仍然放行。
-	if !UserGroupAllowed(userId) {
+	usingGroup := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
+	if !AssetRefsGroupAllowed(userId, usingGroup) {
 		return &AssetValidationError{Status: http.StatusForbidden, Message: "素材库未对当前账号分组开放"}
 	}
 
