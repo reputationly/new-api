@@ -91,16 +91,22 @@ func applyAssetIDs(content []ContentItem, ids map[string]string) {
 	}
 }
 
-// autoGroupName 自动入库的每用户组名。素材库按用户隔离后，组不再是渠道级共享——
-// 共享意味着 A 用户的人脸素材能被 B 用户的 asset:// 引用到。
+// autoGroupName 自动入库统一落到该素材库账号的共享组；用户隔离由本地
+// ArkAsset.UserId 承担，不再按用户建组。
 func autoGroupName(ownerId int) string {
-	return "newapi-auto-u" + strconv.Itoa(ownerId)
+	_ = ownerId
+	return arkassetlib.SharedGroupName
 }
 
 // useArkAssets 把 content 里的参考图 / 视频换成素材库引用。
 func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, body *requestPayload) error {
 	items := collectAssetItems(body.Content)
 	if len(items) == 0 {
+		return nil
+	}
+	// 用户分组不在素材库允许名单内：自动入库也不参与，原样透传。
+	if !arkassetlib.UserGroupAllowed(info.UserId) {
+		logger.LogInfo(c, "ark asset: 用户分组未开放素材库，自动入库跳过")
 		return nil
 	}
 
@@ -143,16 +149,23 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 	defer cancel()
 	start := time.Now()
 
-	// 智能入库：视频保持一律入库；图片先经 PlanSmartIngest 决策（开关关闭时全部 Ingest，
-	// 与现状逐字节一致）。复用命中直接引用，无人脸的直传并登记为漏判兜底候选。
+	// 智能入库：图片判断写实人脸；视频抽 3 帧判断。命中复用的直接引用，
+	// 无人脸的直传并登记为 PrivacyInformation 兜底候选。
 	scopeHash := arkassetlib.HashScope(scope)
 	var imageInputs []arkassetlib.PlanInput
+	var videoURLs []string
 	for _, it := range items {
-		if it.Type == arkasset.AssetTypeImage {
+		switch it.Type {
+		case arkasset.AssetTypeImage:
 			imageInputs = append(imageInputs, arkassetlib.PlanInput{URL: it.URL})
+		case arkasset.AssetTypeVideo:
+			videoURLs = append(videoURLs, it.URL)
 		}
 	}
 	decisions := arkassetlib.PlanSmartIngest(ctx, ownerId, scopeHash, imageInputs)
+	for _, u := range videoURLs {
+		decisions = append(decisions, arkassetlib.PlanSmartIngestVideo(ctx, ownerId, scopeHash, u))
+	}
 	decisionOf := map[string]arkassetlib.IngestDecision{}
 	for _, d := range decisions {
 		decisionOf[d.URL] = d
@@ -163,8 +176,8 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 	reuseCount, passCount, faceCount, errCount := 0, 0, 0, 0
 	// 按原始 content 顺序组装，开关关闭时入库清单与改造前完全一致。
 	for _, it := range items {
-		d, isImage := decisionOf[it.URL]
-		if !isImage {
+		d, ok := decisionOf[it.URL]
+		if !ok {
 			ingestItems = append(ingestItems, it)
 			continue
 		}
@@ -180,7 +193,11 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 			if d.ContentHex != "" {
 				key = "sha256:" + d.ContentHex
 			}
-			ingestItems = append(ingestItems, arkasset.Item{URL: d.URL, Type: arkasset.AssetTypeImage, Key: key})
+			itemType := d.Type
+			if itemType == "" {
+				itemType = it.Type
+			}
+			ingestItems = append(ingestItems, arkasset.Item{URL: d.URL, Type: itemType, Key: key})
 			switch d.Reason {
 			case "detect-face", "cache-face":
 				faceCount++
@@ -212,8 +229,8 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 			passthrough: passthrough,
 		}
 	}
-	logger.LogInfo(c, fmt.Sprintf("ark asset 智能入库：图片 %d 张，复用 %d、无人脸直传 %d、识别有人脸入库 %d、识别失败按入库 %d，耗时 %s",
-		len(imageInputs), reuseCount, passCount, faceCount, errCount, time.Since(start)))
+	logger.LogInfo(c, fmt.Sprintf("ark asset 智能入库：图片 %d 张、视频 %d 个，复用 %d、无人脸直传 %d、有人脸入库 %d、识别失败 %d，耗时 %s",
+		len(imageInputs), len(videoURLs), reuseCount, passCount, faceCount, errCount, time.Since(start)))
 	return nil
 }
 

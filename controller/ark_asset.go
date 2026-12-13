@@ -69,6 +69,7 @@ func ArkAssetSelfStatus(c *gin.Context) {
 		"kyc_status":        eli.KycStatus,
 		"enterprise_status": eli.EnterpriseStatus,
 		"frozen":            eli.Frozen,
+		"allowed":           eli.GroupAllowed,
 		"grant_expired":     eli.GrantExpired,
 		"grant_expires_at":  eli.GrantExpiresAt,
 		"read_only":         eli.ReadOnly,
@@ -126,7 +127,7 @@ func hostingScopeHashOrEmpty() string {
 	return hash
 }
 
-// arkSelfHasLibrary 托管 scope 下是否有任何本人素材组（含自动入库与真人认证）。
+// arkSelfHasLibrary 托管 scope 下是否有任何本人素材。
 // 认证失效的用户据此仍能进入主界面查看/删除已有素材，而不是落到「去认证」空状态。
 func arkSelfHasLibrary(ownerId int) bool {
 	scopeHash := hostingScopeHashOrEmpty()
@@ -134,7 +135,7 @@ func arkSelfHasLibrary(ownerId int) bool {
 		return false
 	}
 	var n int64
-	model.DB.Model(&model.ArkAssetGroup{}).Where("user_id = ? AND scope_hash = ?", ownerId, scopeHash).Limit(1).Count(&n)
+	model.DB.Model(&model.ArkAsset{}).Where("user_id = ? AND scope_hash = ?", ownerId, scopeHash).Limit(1).Count(&n)
 	return n > 0
 }
 
@@ -298,27 +299,16 @@ func ArkAssetSelfDeleteGroup(c *gin.Context) {
 	arkOK(c, gin.H{"id": gid})
 }
 
-// ArkAssetSelfListGroupAssets GET /groups/:gid/assets?status=&p=&page_size=
-// 上游 ListAssets（含临时 URL 供缩略图）。
-func ArkAssetSelfListGroupAssets(c *gin.Context) {
+// ArkAssetSelfListAssets GET /assets?status=&p=&page_size=
+// 共享组内按本地用户过滤后的素材列表（含临时 URL 供缩略图）。
+func ArkAssetSelfListAssets(c *gin.Context) {
 	env, ae := arkSelfEnv(c)
 	if ae != nil {
 		arkFail(c, ae)
 		return
 	}
-	gid := c.Param("gid")
-	group, ae := arkLocalGroupOwnedOrErr(c, gid)
-	if ae != nil {
-		arkFail(c, ae)
-		return
-	}
 	p, pageSize := pageParams(c)
-	// 官方 ListAssets 的 Filter.GroupType 必填；用本地登记的类型，legacy 组按 AIGC。
-	groupType := group.GroupType
-	if groupType == "" {
-		groupType = model.ArkAssetGroupTypeAIGC
-	}
-	filter := map[string]any{"GroupIds": []any{gid}, "GroupType": groupType}
+	filter := map[string]any{}
 	if st := c.Query("status"); st != "" {
 		filter["Statuses"] = []any{st}
 	}
@@ -347,8 +337,8 @@ func ArkAssetSelfCreateAssets(c *gin.Context) {
 		Name      string   `json:"name"`
 		AssetType string   `json:"asset_type"`
 	}
-	if err := c.ShouldBindJSON(&req); err != nil || req.GroupID == "" || len(req.URLs) == 0 {
-		arkFail(c, arkassetlib.NewActionError(arkassetlib.CodeMissingParameter, "group_id 与 urls 必填", http.StatusBadRequest))
+	if err := c.ShouldBindJSON(&req); err != nil || len(req.URLs) == 0 {
+		arkFail(c, arkassetlib.NewActionError(arkassetlib.CodeMissingParameter, "urls 必填", http.StatusBadRequest))
 		return
 	}
 	if req.AssetType != "" && !arkassetlib.ValidAssetType(req.AssetType) {
@@ -377,7 +367,7 @@ func ArkAssetSelfCreateAssets(c *gin.Context) {
 				Message: "无法从链接识别素材类型（" + arkassetlib.SupportedFormatsHint + "），请在请求中传 asset_type"})
 			continue
 		}
-		id, _, ae := env.CreateAssetCore(c.Request.Context(), c, req.GroupID, u, assetType, req.Name, model.ArkAssetSourceApi, "", "")
+		id, _, ae := env.CreateAssetCore(c.Request.Context(), c, "", u, assetType, req.Name, model.ArkAssetSourceApi, "", "")
 		if ae != nil {
 			items = append(items, itemResult{URL: u, Code: ae.Code, Message: ae.Message})
 		} else {
@@ -405,11 +395,6 @@ func ArkAssetSelfUpload(c *gin.Context) {
 	if c.Request.MultipartForm != nil {
 		defer c.Request.MultipartForm.RemoveAll()
 	}
-	groupID := c.PostForm("group_id")
-	if groupID == "" {
-		arkFail(c, arkassetlib.NewActionError(arkassetlib.CodeMissingParameter, "group_id 必填", http.StatusBadRequest))
-		return
-	}
 	name := c.PostForm("name")
 	form := c.Request.MultipartForm
 	if form == nil || len(form.File["file"]) == 0 {
@@ -434,7 +419,7 @@ func ArkAssetSelfUpload(c *gin.Context) {
 		}
 		files = append(files, arkassetlib.NewUploadedFile(fh.Filename, data))
 	}
-	results := arkassetlib.ProcessUpload(env, c.Request.Context(), c, groupID, name, files)
+	results := arkassetlib.ProcessUpload(env, c.Request.Context(), c, "", name, files)
 	arkOK(c, gin.H{"items": results})
 }
 

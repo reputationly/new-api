@@ -246,6 +246,10 @@ func ValidateAssetRefs(c *gin.Context, userId int, body []byte) *AssetValidation
 	if len(refs) == 0 {
 		return nil
 	}
+	// 用户分组不在允许名单内：引用生成也一并拒绝（白名单素材也不例外）。
+	if !UserGroupAllowed(userId) {
+		return &AssetValidationError{Status: http.StatusForbidden, Message: "素材库未对当前账号分组开放"}
+	}
 
 	// 生图类路径不支持素材引用：不论素材是否属于本人、不论白名单。
 	if imageGenPaths[c.Request.URL.Path] {

@@ -78,7 +78,6 @@ const Dashboard = lazy(() => import('./pages/Dashboard'));
 const ArkAssets = lazy(() => import('./pages/ArkAssets'));
 const ArkCredentials = lazy(() => import('./pages/ArkCredentials'));
 const ArkAssetsAdmin = lazy(() => import('./pages/ArkAssetsAdmin'));
-const ArkLivenessDone = lazy(() => import('./pages/ArkLivenessDone'));
 const About = lazy(() => import('./pages/About'));
 const Assistant = lazy(() => import('./pages/Assistant'));
 const UserAgreement = lazy(() => import('./pages/UserAgreement'));
@@ -423,14 +422,6 @@ function App() {
                 )}
               </Suspense>
             </AdminRoute>
-          }
-        />
-        <Route
-          path='/ark-liveness/done'
-          element={
-            <Suspense fallback={<Loading></Loading>} key={location.pathname}>
-              <ArkLivenessDone />
-            </Suspense>
           }
         />
         <Route

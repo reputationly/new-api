@@ -5,7 +5,6 @@ import {
   Modal,
   Radio,
   RadioGroup,
-  Select,
   Space,
   Spin,
   Tag,
@@ -30,9 +29,6 @@ const { Text } = Typography;
 // 上传素材弹窗：本地文件（拖拽多选）/ 公网链接两种模式，前端校验与后端白名单一致。
 const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
   const { t } = useTranslation();
-  const [groups, setGroups] = useState([]);
-  const [groupId, setGroupId] = useState('');
-  const [newGroupName, setNewGroupName] = useState('');
   const [mode, setMode] = useState('file');
   const [fileList, setFileList] = useState([]); // {file, type, error, status, message, id}
   const [linksText, setLinksText] = useState('');
@@ -40,26 +36,6 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
   const [agreed, setAgreed] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [linkResults, setLinkResults] = useState([]);
-
-  useEffect(() => {
-    if (!visible) return;
-    (async () => {
-      try {
-        const res = await API.get(
-          '/api/ark-asset/self/groups?type=AIGC&p=1&page_size=100',
-        );
-        if (res.data.success) {
-          const items = (res.data.data.items || []).filter(
-            (g) => g.source !== 'auto',
-          );
-          setGroups(items);
-          if (items.length > 0) setGroupId(items[0].upstream_group_id);
-        }
-      } catch {
-        showError(t('加载失败'));
-      }
-    })();
-  }, [visible]);
 
   // 关闭即清空。列表里的已完成项如果不重置，下次打开时 itemCount 仍然 > 0，
   // 再点一次上传就会把同一批文件重复入库并重复扣费。
@@ -71,7 +47,6 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
     setLinkResults([]);
     setMode('file');
     setAgreed(false);
-    setNewGroupName('');
   }, [visible]);
 
   const addFiles = async (files) => {
@@ -145,7 +120,6 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
   // 单文件失败也不会拖累同包其他文件的结果归属。
   const uploadOneFile = async (f) => {
     const form = new FormData();
-    form.append('group_id', groupId);
     form.append('file', f.file);
     try {
       const res = await API.post('/api/ark-asset/self/assets/upload', form, {
@@ -218,7 +192,6 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
     setUploading(true);
     try {
       const res = await API.post('/api/ark-asset/self/assets', {
-        group_id: groupId,
         urls: valid.map((l) => l.url),
         asset_type: linkType || undefined,
       });
@@ -241,35 +214,7 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
     }
   };
 
-  const createGroupInline = async () => {
-    if (!newGroupName.trim()) return;
-    try {
-      const res = await API.post('/api/ark-asset/self/groups', {
-        name: newGroupName.trim(),
-        description: '',
-      });
-      if (res.data.success) {
-        showSuccess(t('创建成功'));
-        setNewGroupName('');
-        const list = await API.get(
-          '/api/ark-asset/self/groups?type=AIGC&p=1&page_size=100',
-        );
-        if (list.data.success) {
-          const items = (list.data.data.items || []).filter(
-            (g) => g.source !== 'auto',
-          );
-          setGroups(items);
-          setGroupId(res.data.data.id);
-        }
-      } else {
-        showError(res.data.message);
-      }
-    } catch {
-      showError(t('创建失败'));
-    }
-  };
-
-  const canSubmit = agreed && !uploading && groupId && itemCount > 0;
+  const canSubmit = agreed && !uploading && itemCount > 0;
 
   return (
     <Modal
@@ -304,40 +249,6 @@ const ArkUploadModal = ({ visible, onClose, onDone, status }) => {
       }
     >
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-        <div>
-          <Text strong>{t('素材组')}</Text>
-          <Space style={{ marginTop: 8, display: 'flex' }}>
-            <Select
-              value={groupId}
-              onChange={setGroupId}
-              style={{ width: 280 }}
-              placeholder={t('选择素材组')}
-              optionList={groups.map((g) => ({
-                label: g.name || g.upstream_group_id,
-                value: g.upstream_group_id,
-              }))}
-            />
-            <input
-              style={{
-                padding: '4px 8px',
-                border: '1px solid var(--semi-color-border)',
-                borderRadius: 6,
-                width: 140,
-              }}
-              placeholder={t('新建组名')}
-              value={newGroupName}
-              onChange={(e) => setNewGroupName(e.target.value)}
-            />
-            <Button
-              size='small'
-              disabled={!newGroupName.trim()}
-              onClick={createGroupInline}
-            >
-              {t('新建')}
-            </Button>
-          </Space>
-        </div>
-
         <RadioGroup
           type='button'
           value={mode}

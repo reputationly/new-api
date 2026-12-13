@@ -102,7 +102,7 @@ func TestArkAssetsRewritesImagesAndVideosOnly(t *testing.T) {
 		{URL: "https://x/ref.mp4", Type: arkasset.AssetTypeVideo},
 	}, call.items, "音频与已是 asset:// 的不入库")
 	// 素材库按用户隔离后组名是每用户的（规格 §8）：未登录测试上下文 owner=0。
-	require.Equal(t, "newapi-auto-u0", call.groupName)
+	require.Equal(t, "newapi-face-shared", call.groupName)
 
 	byRole := contentByRole(p.Content)
 	require.Equal(t, "asset://asset-a", byRole["reference_image"][0].ImageURL.URL)

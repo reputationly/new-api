@@ -17,6 +17,7 @@ const (
 	CodeCertificationRequired   = "AccessDenied.CertificationRequired"
 	CodeAccessDeniedFrozen      = "AccessDenied.Frozen"
 	CodeAccessDeniedReadOnly    = "AccessDenied.ReadOnly"
+	CodeAccessDeniedGroup       = "AccessDenied.Group"
 	CodeQuotaExceededAssetGroup = "QuotaExceeded.AssetGroup"
 	CodeQuotaExceededAsset      = "QuotaExceeded.Asset"
 	CodeQuotaExceededLiveness   = "QuotaExceeded.Liveness"

@@ -39,22 +39,32 @@ func (r *dbRecorder) Lookup(ctx context.Context, urlDigest, contentHex string) (
 
 func (r *dbRecorder) GroupReady(ctx context.Context, groupID, name string) {
 	var existing model.ArkAssetGroup
-	err := model.DB.Where("user_id = ? AND scope_hash = ? AND upstream_group_id = ?",
-		r.ownerId, r.scopeHash, groupID).First(&existing).Error
+	err := model.DB.Where("scope_hash = ? AND source = ?", r.scopeHash, model.ArkAssetSourceShared).
+		First(&existing).Error
 	if err == nil {
+		// 上游共享组被删后重建会拿到新 ID：更新登记并让缓存失效。
+		if existing.UpstreamGroupId != groupID {
+			if uerr := model.DB.Model(&model.ArkAssetGroup{}).Where("id = ?", existing.Id).
+				Update("upstream_group_id", groupID).Error; uerr == nil {
+				sharedGroupCache.Delete(r.scopeHash)
+			} else {
+				common.SysLog("ark asset: update shared group failed: " + uerr.Error())
+			}
+		}
 		return
 	}
 	row := model.ArkAssetGroup{
-		UserId:          r.ownerId,
+		UserId:          0,
 		ScopeHash:       r.scopeHash,
 		UpstreamGroupId: groupID,
 		GroupType:       model.ArkAssetGroupTypeAIGC,
-		Source:          model.ArkAssetSourceAuto,
-		Name:            name,
+		Source:          model.ArkAssetSourceShared,
+		Name:            SharedGroupName,
 	}
 	if err := upsertLocalGroup(&row); err != nil && err != gorm.ErrDuplicatedKey {
-		common.SysLog("ark asset: record auto group failed: " + err.Error())
+		common.SysLog("ark asset: record shared group failed: " + err.Error())
 	}
+	sharedGroupCache.Delete(r.scopeHash)
 }
 
 func (r *dbRecorder) AssetCreated(ctx context.Context, it arkasset.Item, assetID, groupID, urlDigest, cacheKey string) {

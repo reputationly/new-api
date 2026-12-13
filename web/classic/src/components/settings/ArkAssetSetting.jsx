@@ -487,7 +487,6 @@ const ArkAssetSetting = () => {
         </div>
         <Row gutter={16}>
           {numInput('platform_max_assets', t('平台素材上限（0 = 不限）'))}
-          {numInput('platform_max_groups', t('平台素材组上限（0 = 不限）'))}
           {numInput('platform_create_qpm', t('平台每分钟入库上限'))}
           {numInput('warn_percent', t('容量预警百分比'), { min: 1, max: 100 })}
           {numInput('auto_reserve_percent', t('自动入库预留百分比'), {
@@ -511,8 +510,7 @@ const ArkAssetSetting = () => {
             <Space wrap>
               <Text strong>{t('平台用量')}</Text>
               <Text size='small'>
-                {t('素材')}: {usage.platform_assets}/{usage.max_assets} ·{' '}
-                {t('素材组')}: {usage.platform_groups}/{usage.max_groups} · QPM:{' '}
+                {t('素材')}: {usage.platform_assets}/{usage.max_assets} · QPM:{' '}
                 {usage.qpm} · {t('今日入库')}: {usage.today_creates}
               </Text>
               {usage.last_reconcile_error ? (
@@ -699,36 +697,17 @@ const ArkAssetSetting = () => {
               />
             </Space>
           </Col>
-          <Col span={8}>
-            <Space>
-              <Text strong>{t('真人认证')}</Text>
-              <Switch
-                checked={inputs.liveness_enabled}
-                onChange={(v) => set('liveness_enabled')(v)}
-              />
-              <Text type='tertiary' size='small'>
-                {t('兼容网关不支持时关闭')}
-              </Text>
-            </Space>
-          </Col>
         </Row>
 
         <Text strong>{t('默认配额')}</Text>
         <Row gutter={16} style={{ marginTop: 8, marginBottom: 16 }}>
-          {[
-            'max_groups',
-            'max_assets',
-            'create_per_minute',
-            'liveness_per_day',
-          ].map((f) => (
-            <Col span={6} key={f}>
+          {['max_assets', 'create_per_minute'].map((f) => (
+            <Col span={12} key={f}>
               <Text size='small'>
                 {
                   {
-                    max_groups: t('素材组上限'),
                     max_assets: t('素材上限'),
                     create_per_minute: t('每分钟入库'),
-                    liveness_per_day: t('每日真人认证'),
                   }[f]
                 }
               </Text>
@@ -763,17 +742,10 @@ const ArkAssetSetting = () => {
             }))}
             columns={[
               { title: t('分组'), dataIndex: 'group', width: 140 },
-              ...[
-                'max_groups',
-                'max_assets',
-                'create_per_minute',
-                'liveness_per_day',
-              ].map((f) => ({
+              ...['max_assets', 'create_per_minute'].map((f) => ({
                 title: {
-                  max_groups: t('组上限'),
                   max_assets: t('素材上限'),
                   create_per_minute: t('每分钟入库'),
-                  liveness_per_day: t('每日认证'),
                 }[f],
                 dataIndex: f,
                 render: (v, r) => (
@@ -825,18 +797,6 @@ const ArkAssetSetting = () => {
           </Col>
           <Col span={8}>
             <Text strong size='small'>
-              {t('真人认证单价（元/次）')}
-            </Text>
-            <InputNumber
-              style={{ width: '100%', marginTop: 4 }}
-              value={Number(inputs.liveness_price)}
-              min={0}
-              step={0.01}
-              onChange={(v) => set('liveness_price')(String(v ?? 0))}
-            />
-          </Col>
-          <Col span={8}>
-            <Text strong size='small'>
               {t('自动入库保留天数')}
             </Text>
             <InputNumber
@@ -860,17 +820,6 @@ const ArkAssetSetting = () => {
               value={Number(inputs.max_credentials_per_user)}
               min={1}
               onChange={(v) => set('max_credentials_per_user')(String(v ?? 5))}
-            />
-          </Col>
-          <Col span={16}>
-            <Text strong size='small'>
-              {t('真人认证回调地址（留空自动）')}
-            </Text>
-            <Input
-              style={{ width: '100%', marginTop: 4 }}
-              value={inputs.liveness_callback_url}
-              onChange={(v) => set('liveness_callback_url')(v)}
-              placeholder='https://…/ark-liveness/done'
             />
           </Col>
         </Row>

@@ -28,7 +28,7 @@ import { useSidebar } from '../../hooks/common/useSidebar';
 import { useMinimumLoadingTime } from '../../hooks/common/useMinimumLoadingTime';
 import { useFeedbackUnread } from '../../hooks/common/useFeedbackUnread';
 import { useReviewPendingCounts } from '../../hooks/common/useReviewPendingCounts';
-import { isAdmin, isRoot, showError } from '../../helpers';
+import { API, isAdmin, isRoot, showError } from '../../helpers';
 import SkeletonWrapper from './components/SkeletonWrapper';
 
 import { Nav, Divider, Button } from '@douyinfe/semi-ui';
@@ -124,6 +124,24 @@ const SiderBar = ({ onNavigate = () => {} }) => {
   const [openedKeys, setOpenedKeys] = useState([]);
   const location = useLocation();
   const [routerMapState, setRouterMapState] = useState(routerMap);
+  const [arkAssetVisible, setArkAssetVisible] = useState(false);
+
+  // 素材库入口按后端 allowed（同 scope 渠道分组并集）显隐；失败/未开放一律隐藏。
+  useEffect(() => {
+    let alive = true;
+    API.get('/api/ark-asset/self/status')
+      .then((res) => {
+        if (!alive) return;
+        const d = res.data?.data;
+        setArkAssetVisible(
+          !!(res.data?.success && d?.enabled && d?.allowed !== false),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, []);
 
   const workspaceItems = useMemo(() => {
     const items = [
@@ -214,6 +232,12 @@ const SiderBar = ({ onNavigate = () => {} }) => {
     // 根据配置过滤项目
     const filteredItems = items.filter((item) => {
       const configVisible = isModuleVisible('personal', item.itemKey);
+      if (
+        (item.itemKey === 'arkAssets' || item.itemKey === 'arkCredentials') &&
+        !arkAssetVisible
+      ) {
+        return false;
+      }
       // 子账户强制隐藏：钱包管理（不能充值）、个人设置（配置项过多，凭证由企业管理、
       // 密码走企业重置）。只读子账户的个人中心仅保留剩余必要入口。
       if (

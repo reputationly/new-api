@@ -16,7 +16,9 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/cachex"
+	"github.com/QuantumNous/new-api/relay/channel/task/doubao/arkasset"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/moderation"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/samber/hot"
@@ -38,6 +40,7 @@ type PlanInput struct {
 // IngestDecision 一张图的决策结果。
 type IngestDecision struct {
 	URL        string
+	Type       string
 	Action     string
 	AssetID    string
 	ContentHex string
@@ -85,10 +88,11 @@ var faceDetectHTTPDo = func(req *http.Request) (*http.Response, error) {
 	return client.Do(req)
 }
 
-// faceDetectSystemPrompt 识别提示词（规格 §5，逐字使用，不得改写）。
-const faceDetectSystemPrompt = "你是图像审核助手，只判断图片里是否出现真实人物的面部。真实人物指照片或视频截图中的真人，包括正脸、侧脸、部分遮挡、远景中仍可辨认的人脸。卡通、动漫、插画、3D 渲染角色、雕塑、玩偶、面具、只露出背影或身体其他部位都不算。只输出一行 JSON，不要任何解释：{\"real_face\": true} 或 {\"real_face\": false}。"
+// faceDetectSystemPrompt 识别提示词：只判断“写实人脸”，不区分真人还是 AI 合成。
+// 写实虚拟角色（看起来像照片的人像）要算有，卡通/动漫/风格化 3D 不算。
+const faceDetectSystemPrompt = "你是图像审核助手，只判断图片里是否出现写实人脸。写实人脸指看起来像真实照片、AI 生成的写实人像、写实数字人的人脸，包括正脸、侧脸、部分遮挡、远景中仍可辨认的人脸。卡通、动漫、插画、风格化 3D 渲染角色、雕塑、玩偶、面具、只露出背影或身体其他部位都不算。只输出一行 JSON，不要任何解释：{\"real_face\": true} 或 {\"real_face\": false}。"
 
-const faceDetectUserPrompt = "这张图片里有没有真实人物的面部？"
+const faceDetectUserPrompt = "这张图片里有没有写实人脸？"
 
 // buildFaceDetectPayload 构造识别请求体（规格 §5 形状）。
 func buildFaceDetectPayload(modelName, imageURL string) ([]byte, error) {
@@ -376,7 +380,7 @@ func urlDigestOf(url string) string {
 func PlanSmartIngest(ctx context.Context, ownerId int, scopeHash string, images []PlanInput) []IngestDecision {
 	decisions := make([]IngestDecision, len(images))
 	for i, img := range images {
-		decisions[i] = IngestDecision{URL: img.URL, Action: IngestActionIngest, ContentHex: img.ContentHex, Reason: "default"}
+		decisions[i] = IngestDecision{URL: img.URL, Type: arkasset.AssetTypeImage, Action: IngestActionIngest, ContentHex: img.ContentHex, Reason: "default"}
 	}
 	settings := system_setting.GetArkAssetLibrarySettings()
 	if !settings.SmartIngestEnabled || len(images) == 0 {
@@ -419,8 +423,78 @@ func PlanSmartIngest(ctx context.Context, ownerId int, scopeHash string, images 
 	return decisions
 }
 
+// PlanSmartIngestVideo 视频参考的入库决策：复用 → 抽 3 帧判断写实人脸 → 入库/直传。
+// 抽帧复用审核链路的 ExtractVideoFrames（HTTP 不落盘；data-url 临时文件 defer 删除）。
+func PlanSmartIngestVideo(ctx context.Context, ownerId int, scopeHash, videoURL string) IngestDecision {
+	dec := IngestDecision{
+		URL:    videoURL,
+		Type:   arkasset.AssetTypeVideo,
+		Action: IngestActionIngest,
+		Reason: "default",
+	}
+	// 开关关闭时保持“全部入库”的显式语义；开启后只让有写实人脸的视频入库。
+	if !system_setting.GetArkAssetLibrarySettings().SmartIngestEnabled {
+		return dec
+	}
+	if id, ok := lookupReuseByURL(ownerId, scopeHash, urlDigestOf(videoURL)); ok {
+		WriteAssetHit(id)
+		dec.Action = IngestActionReuse
+		dec.AssetID = id
+		dec.Reason = "url-reuse"
+		return dec
+	}
+	if !FaceDetectConfigured() {
+		logFaceDetectMisconfig()
+		return dec
+	}
+	settings := system_setting.GetArkAssetLibrarySettings()
+	timeout := settings.FaceDetectTimeoutSeconds
+	if timeout <= 0 {
+		timeout = 15
+	}
+	vctx, cancel := context.WithTimeout(ctx, time.Duration(timeout)*time.Second)
+	defer cancel()
+
+	frames, err := moderation.ExtractVideoFrames(vctx, videoURL)
+	if err != nil || len(frames) == 0 {
+		dec.Action = IngestActionPassthrough
+		dec.Reason = "frame-error"
+		return dec
+	}
+	tokenKey := faceDetectTokenKey(settings.FaceDetectTokenId)
+	definite, anyFace, anyError := false, false, false
+	for _, frame := range frames {
+		face, ok, _, derr := DetectRealFace(vctx, tokenKey, settings.FaceDetectModel, frame, nil, "")
+		if derr != nil || !ok {
+			anyError = true
+			continue
+		}
+		definite = true
+		if face {
+			anyFace = true
+			break
+		}
+	}
+	if anyFace {
+		dec.Reason = "detect-face"
+		return dec
+	}
+	if definite {
+		dec.Action = IngestActionPassthrough
+		dec.Reason = "detect-noface"
+		return dec
+	}
+	// 全部帧识别失败：先直传，等上游 PrivacyInformation 再补入库。
+	dec.Action = IngestActionPassthrough
+	dec.Reason = "detect-error"
+	if !anyError {
+		dec.Reason = "frame-error"
+	}
+	return dec
+}
+
 func planOneImage(ctx context.Context, ownerId int, scopeHash string, img PlanInput, tokenKey, modelName string) IngestDecision {
-	dec := IngestDecision{URL: img.URL, Action: IngestActionIngest, ContentHex: img.ContentHex}
+	dec := IngestDecision{URL: img.URL, Type: arkasset.AssetTypeImage, Action: IngestActionIngest, ContentHex: img.ContentHex}
 
 	// 1. URL 复用
 	if id, ok := lookupReuseByURL(ownerId, scopeHash, urlDigestOf(img.URL)); ok {
@@ -484,7 +558,8 @@ func planOneImage(ctx context.Context, ownerId int, scopeHash string, img PlanIn
 		}
 	}
 
-	// 5. 识别调用：明确 false → 直传；其余一切异常按入库（保守），不写缓存
+	// 5. 识别调用：明确 false → 直传；识别失败也先直传（由上游拒绝后的
+	// PrivacyInformation 兜底再补入库），避免一次模型抖动把 50 个额度塞满。
 	face, definite, _, err := DetectRealFace(ctx, tokenKey, modelName, img.URL, data, mime)
 	if err == nil && definite {
 		if face {
@@ -501,6 +576,7 @@ func planOneImage(ctx context.Context, ownerId int, scopeHash string, img PlanIn
 		dec.Reason = "detect-noface"
 		return dec
 	}
+	dec.Action = IngestActionPassthrough
 	dec.Reason = "detect-error"
 	return dec
 }

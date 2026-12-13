@@ -27,6 +27,7 @@ var initModelOnce sync.Once
 
 func setupDistributeDB(t *testing.T) *gorm.DB {
 	t.Helper()
+	t.Cleanup(arkassetlib.DisableGroupGateForTest())
 	// model 的 SQL 片段（commonGroupCol 等）只有 chooseDB 才初始化；
 	// 走一次内存 sqlite 的 InitDB 让它们就位（只跑一次）。
 	initModelOnce.Do(func() {

@@ -17,6 +17,7 @@ type EligibilityResult struct {
 	GrantExpired     bool   `json:"grant_expired"`
 	GrantExpiresAt   int64  `json:"grant_expires_at"`
 	ReadOnly         bool   `json:"read_only"`
+	GroupAllowed     bool   `json:"group_allowed"`
 	KycStatus        int    `json:"kyc_status"`
 	EnterpriseStatus int    `json:"enterprise_status"`
 	OwnerId          int    `json:"owner_id"`
@@ -98,6 +99,7 @@ func eligibility(userId int, ignoreEnabled bool) EligibilityResult {
 			res.EnterpriseStatus = oc.EnterpriseStatus
 		}
 	}
+	res.GroupAllowed = !groupGateEnabled.Load() || ownerCache.Role >= common.RoleAdminUser || AllowedUserGroups()[ownerCache.Group]
 
 	ov, err := GetOverride(ownerId)
 	if err != nil {
@@ -117,13 +119,17 @@ func eligibility(userId int, ignoreEnabled bool) EligibilityResult {
 		res.Source = "admin_role"
 		return res
 	}
-	// 3. RequireCertification=false → open。
+	// 3. 用户分组白名单：不在允许分组内，直接无资格（写接口/菜单都拒绝）。
+	if !res.GroupAllowed {
+		return res
+	}
+	// 4. RequireCertification=false → open。
 	if !settings.RequireCertification {
 		res.Eligible = true
 		res.Source = "open"
 		return res
 	}
-	// 4. 认证通过。两者都通过取 enterprise。
+	// 5. 认证通过。两者都通过取 enterprise。
 	kycOK := ownerCache.KycStatus == model.KYCStatusApproved
 	entOK := ownerCache.EnterpriseStatus == model.EnterpriseStatusApproved
 	switch {
@@ -136,7 +142,7 @@ func eligibility(userId int, ignoreEnabled bool) EligibilityResult {
 		res.Source = "kyc"
 		return res
 	}
-	// 5. 管理员手动开放（含有效期）。
+	// 6. 管理员手动开放（含有效期）。
 	if ov.Granted {
 		if ov.GrantExpiresAt == 0 || ov.GrantExpiresAt > now {
 			res.Eligible = true

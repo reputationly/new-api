@@ -273,12 +273,13 @@ func setupActionTest(t *testing.T) *actionTestFixture {
 		s.DefaultQuota.CreatePerMinute = 0
 	})
 
-	settingsJSON := `{"ark_asset_access_key":"AKTEST","ark_asset_secret_key":"SKTEST","ark_asset_endpoint":"` + srv.URL + `"}`
+	settingsJSON := `{"ark_asset_enabled":true,"ark_asset_access_key":"AKTEST","ark_asset_secret_key":"SKTEST","ark_asset_endpoint":"` + srv.URL + `"}`
 	baseURL := srv.URL
 	ch := model.Channel{
 		Name:          "hosting",
 		Type:          constant.ChannelTypeVolcEngine,
 		Key:           "channel-key",
+		Group:         "default",
 		BaseURL:       &baseURL,
 		Status:        common.ChannelStatusEnabled,
 		OtherSettings: settingsJSON,
@@ -287,6 +288,7 @@ func setupActionTest(t *testing.T) *actionTestFixture {
 		t.Fatalf("create channel: %v", err)
 	}
 	system_setting.GetArkAssetLibrarySettings().HostingChannelId = ch.Id
+	resetAllowedGroupsCacheForTest()
 
 	mk := func(name string, mutate func(u *model.User)) int {
 		u := &model.User{Username: name}

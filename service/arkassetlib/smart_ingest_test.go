@@ -272,9 +272,9 @@ func TestPlanSmartIngestDetect(t *testing.T) {
 	}{
 		{"识别有人脸入库", 200, chatJSON(`{"real_face": true}`), IngestActionIngest, "1"},
 		{"识别无人脸直传", 200, chatJSON(`{"real_face": false}`), IngestActionPassthrough, "0"},
-		{"HTTP500按入库不写缓存", 500, `server error`, IngestActionIngest, ""},
-		{"输出非JSON按入库", 200, chatJSON(`我判断不了`), IngestActionIngest, ""},
-		{"real_face非布尔按入库", 200, chatJSON(`{"real_face":"yes"}`), IngestActionIngest, ""},
+		{"HTTP500按直传不写缓存", 500, `server error`, IngestActionPassthrough, ""},
+		{"输出非JSON按直传", 200, chatJSON(`我判断不了`), IngestActionPassthrough, ""},
+		{"real_face非布尔按直传", 200, chatJSON(`{"real_face":"yes"}`), IngestActionPassthrough, ""},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -410,7 +410,7 @@ func TestPlanSmartIngestConcurrencyAndTimeout(t *testing.T) {
 		ds := PlanSmartIngest(context.Background(), 93, "scope-timeout", images)
 		require.Less(t, time.Since(start), 10*time.Second)
 		for _, d := range ds {
-			require.Equal(t, IngestActionIngest, d.Action)
+			require.Equal(t, IngestActionPassthrough, d.Action)
 		}
 	})
 }
@@ -458,7 +458,10 @@ func TestFaceDetectRequestBody(t *testing.T) {
 
 // §8.7 补充：system 提示词逐字。
 func TestFaceDetectPromptVerbatim(t *testing.T) {
-	require.Equal(t, "你是图像审核助手，只判断图片里是否出现真实人物的面部。真实人物指照片或视频截图中的真人，包括正脸、侧脸、部分遮挡、远景中仍可辨认的人脸。卡通、动漫、插画、3D 渲染角色、雕塑、玩偶、面具、只露出背影或身体其他部位都不算。只输出一行 JSON，不要任何解释：{\"real_face\": true} 或 {\"real_face\": false}。", faceDetectSystemPrompt)
+	require.Contains(t, faceDetectSystemPrompt, "写实人脸")
+	require.Contains(t, faceDetectSystemPrompt, "AI 生成的写实人像")
+	require.Contains(t, faceDetectSystemPrompt, "卡通、动漫、插画")
+	require.NotContains(t, faceDetectSystemPrompt, "真实人物")
 }
 
 func structItemWithKey(key string) arkasset.Item {

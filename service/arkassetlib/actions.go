@@ -27,7 +27,9 @@ type ActionEnv struct {
 	Client      *arkasset.Client
 	Scope       string
 	ScopeHash   string
-	ProjectName string // 托管渠道项目名（转发时强制）
+	// SharedGroupID 该 scope 下唯一的共享 AIGC 组；读接口可能为空（尚未创建）。
+	SharedGroupID string
+	ProjectName   string // 托管渠道项目名（转发时强制）
 }
 
 // PrepareEnv 公共门槛：Enabled → 托管渠道 → 资格快照。不做 frozen/readOnly 判定
@@ -42,6 +44,9 @@ func PrepareEnv(c *gin.Context, p Principal) (*ActionEnv, *ActionError) {
 		return nil, NewActionError(CodeHostingNotConfigured, "素材库服务未配置", http.StatusServiceUnavailable)
 	}
 	eli := Eligibility(p.UserId)
+	if !eli.GroupAllowed {
+		return nil, NewActionError(CodeAccessDeniedGroup, "素材库未对当前账号分组开放", http.StatusForbidden)
+	}
 	if p.OwnerId == 0 {
 		p.OwnerId = eli.OwnerId
 	}
@@ -51,12 +56,13 @@ func PrepareEnv(c *gin.Context, p Principal) (*ActionEnv, *ActionError) {
 		}
 	}
 	return &ActionEnv{
-		Principal:   p,
-		Eligibility: eli,
-		Client:      client,
-		Scope:       scope,
-		ScopeHash:   HashScope(scope),
-		ProjectName: client.ProjectName(),
+		Principal:     p,
+		Eligibility:   eli,
+		Client:        client,
+		Scope:         scope,
+		ScopeHash:     HashScope(scope),
+		SharedGroupID: GetSharedGroupID(HashScope(scope)),
+		ProjectName:   client.ProjectName(),
 	}, nil
 }
 
@@ -119,6 +125,18 @@ func asAPIError(err error) (*arkasset.APIError, bool) {
 		err = u.Unwrap()
 	}
 	return nil, false
+}
+
+// actionErrGroupNotFound 上游明确报组不存在（含 GroupId/NotFound），用于共享组重建重试。
+func actionErrGroupNotFound(ae *ActionError) bool {
+	if ae == nil {
+		return false
+	}
+	if ae.Status == http.StatusNotFound {
+		return true
+	}
+	c := strings.ToLower(ae.Code)
+	return strings.Contains(c, "notfound") || strings.Contains(c, "groupid")
 }
 
 // RewriteProjectName 把 Result 里所有 ProjectName 字段值改写为 "default"。
@@ -553,9 +571,6 @@ func (env *ActionEnv) precheckCreate(ctx context.Context, c *gin.Context, groupI
 	if !validAssetTypes[assetType] {
 		return NewActionError("InvalidParameter.AssetType", "AssetType 必须为 Image|Video|Audio", http.StatusBadRequest)
 	}
-	if _, err := env.findLocalGroup(groupID); err != nil {
-		return NewActionError(CodeNotFoundAssetGroup, "素材组不存在", http.StatusNotFound)
-	}
 	quota := ResolveQuota(env.Principal.OwnerId, env.Principal.Group)
 	if quota.MaxAssets > 0 && AssetUsage(env.Principal.OwnerId) >= int64(quota.MaxAssets) {
 		return NewActionError(CodeQuotaExceededAsset, "素材数量已达上限", http.StatusForbidden)
@@ -598,15 +613,50 @@ func (env *ActionEnv) CreateAssetCore(ctx context.Context, c *gin.Context, group
 		return "", nil, ae
 	}
 
+	// 兼容旧调用（Action 协议里仍可能带 GroupId）：带 GroupId 时仍按旧组校验；
+	// 新用户/新接口一律不传 GroupId，落到共享组。
+	useSharedGroup := strings.TrimSpace(groupID) == ""
+	if !useSharedGroup {
+		if _, gerr := env.findLocalGroup(groupID); gerr != nil {
+			return "", nil, NewActionError(CodeNotFoundAssetGroup, "素材组不存在", http.StatusNotFound)
+		}
+	}
+	if useSharedGroup {
+		gid, gerr := EnsureSharedGroup(ctx, env.Client, env.ScopeHash)
+		if gerr != nil {
+			common.SysError("ark asset: ensure shared group failed: " + gerr.Error())
+			return "", nil, NewActionError(CodeInternalServiceError, "素材库分组不可用", http.StatusBadGateway)
+		}
+		groupID = gid
+		env.SharedGroupID = gid
+	}
+
 	var raw struct {
 		ID string `json:"Id"`
 	}
-	if ae := env.callUpstream(ctx, "CreateAsset", map[string]any{
-		"GroupId":   groupID,
-		"URL":       url,
-		"Name":      name,
-		"AssetType": assetType,
-	}, &raw); ae != nil {
+	create := func() *ActionError {
+		return env.callUpstream(ctx, "CreateAsset", map[string]any{
+			"GroupId":   groupID,
+			"URL":       url,
+			"Name":      name,
+			"AssetType": assetType,
+		}, &raw)
+	}
+	ae := create()
+	if ae != nil && actionErrGroupNotFound(ae) && useSharedGroup {
+		// 共享组可能被控制台删了：清登记、重建一次再重试。
+		common.SysLog("ark asset: shared group missing upstream, recreate and retry")
+		InvalidateSharedGroup(env.ScopeHash)
+		if gid, rerr := EnsureSharedGroup(ctx, env.Client, env.ScopeHash); rerr == nil {
+			groupID = gid
+			env.SharedGroupID = gid
+			raw = struct {
+				ID string `json:"Id"`
+			}{}
+			ae = create()
+		}
+	}
+	if ae != nil {
 		return "", nil, ae
 	}
 	if raw.ID == "" {
@@ -720,9 +770,6 @@ func (env *ActionEnv) moderateCreateMedia(ctx context.Context, c *gin.Context, u
 
 func (env *ActionEnv) CreateAsset(ctx context.Context, c *gin.Context, in map[string]any) (json.RawMessage, *ActionError) {
 	groupID, _ := in["GroupId"].(string)
-	if groupID == "" {
-		return nil, NewActionError(CodeMissingParameter, "GroupId 必填", http.StatusBadRequest)
-	}
 	url, _ := in["URL"].(string)
 	if strings.TrimSpace(url) == "" {
 		return nil, NewActionError(CodeMissingParameter, "URL 必填", http.StatusBadRequest)
@@ -732,6 +779,7 @@ func (env *ActionEnv) CreateAsset(ctx context.Context, c *gin.Context, in map[st
 	if len([]rune(name)) > 64 {
 		return nil, NewActionError("InvalidParameter.Name", "Name 长度不能超过 64", http.StatusBadRequest)
 	}
+	// GroupId 可省略：不传时统一落到该素材库账号的共享组；旧客户端传了仍按旧组校验。
 	id, _, ae := env.CreateAssetCore(ctx, c, groupID, url, assetType, name, model.ArkAssetSourceApi, "", "")
 	if ae != nil {
 		return nil, ae
@@ -755,31 +803,127 @@ func (env *ActionEnv) ListAssets(ctx context.Context, in map[string]any) (json.R
 	if filter == nil {
 		filter = map[string]any{}
 	}
+	// 兼容旧调用：带 GroupIds 的列表沿用旧的按组逻辑（新 UI 不会传）。
+	if ids := stringSliceFromMap(filter, "GroupIds"); len(ids) > 0 {
+		return env.listAssetsLegacy(ctx, in, filter, ids)
+	}
+	empty := func() json.RawMessage {
+		out, _ := common.Marshal(map[string]any{"Items": []any{}, "TotalCount": 0})
+		return out
+	}
+	groupID := env.SharedGroupID
+	if groupID == "" {
+		groupID = GetSharedGroupID(env.ScopeHash)
+	}
+	if groupID == "" {
+		return empty(), nil
+	}
+
+	// 共享组里混着所有用户的素材，上游分页是全局的：先按 100 条翻完（官方入门版
+	// 总量只有 50，翻页成本可忽略），再按本地 user_id 过滤、本地分页。
+	owned := make(map[string]model.ArkAsset)
+	var localRows []model.ArkAsset
+	if err := model.DB.Where("user_id = ? AND scope_hash = ?", env.Principal.OwnerId, env.ScopeHash).
+		Find(&localRows).Error; err == nil {
+		for _, row := range localRows {
+			owned[row.UpstreamAssetId] = row
+		}
+	}
+	if len(owned) == 0 {
+		return empty(), nil
+	}
+
+	statusSet := make(map[string]bool)
+	for _, s := range stringSliceFromMap(filter, "Statuses") {
+		statusSet[s] = true
+	}
+	nameFilter, _ := filter["Name"].(string)
+	nameFilter = strings.TrimSpace(nameFilter)
+
+	items := make([]json.RawMessage, 0, len(owned))
+	for page := 1; page <= 20; page++ {
+		payload := map[string]any{
+			"Filter":     map[string]any{"GroupType": model.ArkAssetGroupTypeAIGC, "GroupIds": []string{groupID}},
+			"PageNumber": page,
+			"PageSize":   100,
+		}
+		var raw json.RawMessage
+		if ae := env.callUpstream(ctx, "ListAssets", payload, &raw); ae != nil {
+			return nil, ae
+		}
+		env.refreshAssetsFromList(raw)
+		var pageData struct {
+			Items []json.RawMessage `json:"Items"`
+		}
+		if err := common.Unmarshal(raw, &pageData); err != nil {
+			return nil, NewActionError(CodeInternalServiceError, "上游素材列表解析失败", http.StatusBadGateway)
+		}
+		for _, item := range pageData.Items {
+			var idOnly struct {
+				ID string `json:"Id"`
+			}
+			if err := common.Unmarshal(item, &idOnly); err != nil || idOnly.ID == "" {
+				continue
+			}
+			row, ok := owned[idOnly.ID]
+			if !ok {
+				continue
+			}
+			if len(statusSet) > 0 && !statusSet[row.Status] {
+				continue
+			}
+			if nameFilter != "" && !strings.Contains(strings.ToLower(row.Name), strings.ToLower(nameFilter)) {
+				continue
+			}
+			items = append(items, item)
+		}
+		if len(pageData.Items) < 100 {
+			break
+		}
+	}
+
+	pageNo := intFromMap(in, "PageNumber", 1)
+	pageSize := intFromMap(in, "PageSize", 20)
+	if pageNo < 1 {
+		pageNo = 1
+	}
+	if pageSize < 1 {
+		pageSize = 20
+	}
+	if pageSize > 100 {
+		pageSize = 100
+	}
+	start := (pageNo - 1) * pageSize
+	if start > len(items) {
+		start = len(items)
+	}
+	end := start + pageSize
+	if end > len(items) {
+		end = len(items)
+	}
+	out, _ := common.Marshal(map[string]any{
+		"Items":      items[start:end],
+		"TotalCount": len(items),
+	})
+	return out, nil
+}
+
+// listAssetsLegacy 旧的按组列表路径，仅供带 GroupIds 的兼容调用。
+func (env *ActionEnv) listAssetsLegacy(ctx context.Context, in map[string]any, filter map[string]any, ids []string) (json.RawMessage, *ActionError) {
 	owned := env.ownedGroupIDs()
 	ownedSet := make(map[string]bool, len(owned))
 	for _, id := range owned {
 		ownedSet[id] = true
 	}
-	var groupIDs []string
-	if ids := stringSliceFromMap(filter, "GroupIds"); len(ids) > 0 {
-		for _, id := range ids {
-			if ownedSet[id] {
-				groupIDs = append(groupIDs, id)
-			}
+	groupIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if ownedSet[id] {
+			groupIDs = append(groupIDs, id)
 		}
-		if len(groupIDs) == 0 {
-			out, _ := common.Marshal(map[string]any{"Items": []any{}, "TotalCount": 0})
-			return out, nil
-		}
-	} else {
-		if len(owned) > 100 {
-			return nil, NewActionError("InvalidParameter.GroupIds", "素材组超过 100 个，请在 Filter.GroupIds 中指定", http.StatusBadRequest)
-		}
-		groupIDs = owned
-		if len(groupIDs) == 0 {
-			out, _ := common.Marshal(map[string]any{"Items": []any{}, "TotalCount": 0})
-			return out, nil
-		}
+	}
+	if len(groupIDs) == 0 {
+		out, _ := common.Marshal(map[string]any{"Items": []any{}, "TotalCount": 0})
+		return out, nil
 	}
 	filter["GroupIds"] = groupIDs
 	payload := map[string]any{
@@ -1100,16 +1244,6 @@ func (env *ActionEnv) GetVisualValidateResult(ctx context.Context, c *gin.Contex
 // DispatchAction 按 Action 名分发。返回 (result, actionErr)。未知 Action → 400。
 func DispatchAction(env *ActionEnv, ctx context.Context, c *gin.Context, action string, in map[string]any) (json.RawMessage, *ActionError) {
 	switch action {
-	case "CreateAssetGroup":
-		return env.CreateAssetGroup(ctx, c, in)
-	case "ListAssetGroups":
-		return env.ListAssetGroups(ctx, in)
-	case "GetAssetGroup":
-		return env.GetAssetGroup(ctx, in)
-	case "UpdateAssetGroup":
-		return env.UpdateAssetGroup(ctx, in)
-	case "DeleteAssetGroup":
-		return env.DeleteAssetGroup(ctx, in)
 	case "CreateAsset":
 		return env.CreateAsset(ctx, c, in)
 	case "ListAssets":
@@ -1120,10 +1254,6 @@ func DispatchAction(env *ActionEnv, ctx context.Context, c *gin.Context, action 
 		return env.UpdateAsset(ctx, in)
 	case "DeleteAsset":
 		return env.DeleteAsset(ctx, in)
-	case "CreateVisualValidateSession":
-		return env.CreateVisualValidateSession(ctx, in)
-	case "GetVisualValidateResult":
-		return env.GetVisualValidateResult(ctx, c, in)
 	}
 	return nil, NewActionError("InvalidParameter.Action", "未知 Action: "+action, http.StatusBadRequest)
 }

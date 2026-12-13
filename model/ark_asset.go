@@ -27,6 +27,8 @@ const (
 	ArkAssetSourceAuto     = "auto"
 	ArkAssetSourceLiveness = "liveness"
 	ArkAssetSourceLegacy   = "legacy"
+	// ArkAssetSourceShared 全部用户共用的一个 AIGC 组（虚拟人像素材库）。
+	ArkAssetSourceShared = "shared"
 )
 
 // ArkAsset 素材的本地登记。计费字段（ChargedQuota/ChargedCredit/ChargedTokenId/Refunded）

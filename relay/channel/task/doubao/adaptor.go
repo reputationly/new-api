@@ -258,7 +258,11 @@ func (a *TaskAdaptor) ingestPrivacyPassthrough(c *gin.Context) ([]byte, int) {
 		if d.ContentHex != "" {
 			key = "sha256:" + d.ContentHex
 		}
-		items = append(items, arkasset.Item{URL: d.URL, Type: arkasset.AssetTypeImage, Key: key})
+		itemType := d.Type
+		if itemType == "" {
+			itemType = arkasset.AssetTypeImage
+		}
+		items = append(items, arkasset.Item{URL: d.URL, Type: itemType, Key: key})
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), arkAssetWaitTimeout)
 	defer cancel()

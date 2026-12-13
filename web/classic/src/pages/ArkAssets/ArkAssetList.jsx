@@ -1,42 +1,34 @@
-import React, { useEffect, useState, useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Button,
-  Input,
+  Empty,
   Modal,
   Pagination,
-  SideSheet,
+  Select,
   Space,
   Spin,
   Tag,
   Tooltip,
   Typography,
-  Empty,
-  Select,
 } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 import { API, showError, showSuccess } from '../../helpers';
 
 const { Text } = Typography;
 
-// 素材组详情抽屉：缩略图网格 + 改名 + 复制 asset:// + 删除。
-const ArkGroupDetailDrawer = ({
-  group,
-  visible,
-  onClose,
-  readOnly,
-  canWrite,
-  onChanged,
-}) => {
+const PAGE_SIZE = 24;
+
+const assetUrl = (a) =>
+  a.URL || a.Url || a.DownloadURL || a.ImageUrl || a.ThumbnailURL || '';
+
+const ArkAssetList = ({ readOnly, canWrite, refreshKey, onChanged }) => {
   const { t } = useTranslation();
   const [assets, setAssets] = useState([]);
   const [total, setTotal] = useState(0);
   const [page, setPage] = useState(1);
   const [statusFilter, setStatusFilter] = useState('');
   const [loading, setLoading] = useState(false);
-  const [renaming, setRenaming] = useState(false);
-  const [newName, setNewName] = useState(group.name || '');
   const timerRef = useRef(null);
-  const pageSize = 24;
 
   const hasProcessing = assets.some((a) => a.Status === 'Processing');
 
@@ -44,7 +36,7 @@ const ArkGroupDetailDrawer = ({
     async (p = page, st = statusFilter) => {
       setLoading(true);
       try {
-        let url = `/api/ark-asset/self/groups/${group.upstream_group_id}/assets?p=${p}&page_size=${pageSize}`;
+        let url = `/api/ark-asset/self/assets?p=${p}&page_size=${PAGE_SIZE}`;
         if (st) url += `&status=${st}`;
         const res = await API.get(url);
         if (res.data.success) {
@@ -59,47 +51,29 @@ const ArkGroupDetailDrawer = ({
         setLoading(false);
       }
     },
-    [page, statusFilter, group.upstream_group_id],
+    [page, statusFilter, t],
   );
 
   useEffect(() => {
-    if (visible) load(1, statusFilter);
+    load(1, statusFilter);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, statusFilter]);
+  }, [refreshKey, statusFilter]);
 
   // Processing 每 3s 自动刷新。
   useEffect(() => {
-    if (visible && hasProcessing) {
+    if (hasProcessing) {
       timerRef.current = setTimeout(() => load(page, statusFilter), 3000);
       return () => clearTimeout(timerRef.current);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [visible, hasProcessing, assets, page, statusFilter]);
+  }, [hasProcessing, assets, page, statusFilter]);
 
   const copyAssetRef = async (a) => {
-    const text = `asset://${a.Id}`;
     try {
-      await navigator.clipboard.writeText(text);
+      await navigator.clipboard.writeText(`asset://${a.Id}`);
       showSuccess(t('已复制'));
     } catch {
       showError(t('复制失败'));
-    }
-  };
-
-  const doRename = async () => {
-    const res = await API.put(
-      `/api/ark-asset/self/groups/${group.upstream_group_id}`,
-      {
-        name: newName,
-        description: '',
-      },
-    );
-    if (res.data.success) {
-      showSuccess(t('已改名'));
-      setRenaming(false);
-      onChanged && onChanged();
-    } else {
-      showError(res.data.message);
     }
   };
 
@@ -123,13 +97,6 @@ const ArkGroupDetailDrawer = ({
         }
       },
     });
-  };
-
-  const assetUrl = (a) => {
-    // 上游返回里的临时 URL（不同版本字段名兼容）。
-    return (
-      a.URL || a.Url || a.DownloadURL || a.ImageUrl || a.ThumbnailURL || ''
-    );
   };
 
   const statusBadge = (a) => {
@@ -159,41 +126,7 @@ const ArkGroupDetailDrawer = ({
   };
 
   return (
-    <SideSheet
-      title={
-        <Space>
-          <span>{group.name || group.upstream_group_id}</span>
-          {!readOnly && !renaming && (
-            <Button
-              size='small'
-              theme='borderless'
-              onClick={() => setRenaming(true)}
-            >
-              {t('改名')}
-            </Button>
-          )}
-        </Space>
-      }
-      visible={visible}
-      onCancel={onClose}
-      width={720}
-    >
-      {renaming && (
-        <Space style={{ marginBottom: 12 }}>
-          <Input
-            value={newName}
-            onChange={setNewName}
-            maxLength={64}
-            style={{ width: 240 }}
-          />
-          <Button type='primary' size='small' onClick={doRename}>
-            {t('保存')}
-          </Button>
-          <Button size='small' onClick={() => setRenaming(false)}>
-            {t('取消')}
-          </Button>
-        </Space>
-      )}
+    <>
       <div style={{ marginBottom: 12 }}>
         <Select
           value={statusFilter}
@@ -291,7 +224,7 @@ const ArkGroupDetailDrawer = ({
                       >
                         {t('复制 asset://')}
                       </Button>
-                      {!readOnly && (
+                      {!readOnly && canWrite && (
                         <Button
                           size='small'
                           type='danger'
@@ -308,11 +241,11 @@ const ArkGroupDetailDrawer = ({
             })}
           </div>
         )}
-        {total > pageSize && (
+        {total > PAGE_SIZE && (
           <div style={{ marginTop: 12, textAlign: 'right' }}>
             <Pagination
               total={total}
-              pageSize={pageSize}
+              pageSize={PAGE_SIZE}
               currentPage={page}
               onPageChange={(p) => {
                 setPage(p);
@@ -322,8 +255,8 @@ const ArkGroupDetailDrawer = ({
           </div>
         )}
       </Spin>
-    </SideSheet>
+    </>
   );
 };
 
-export default ArkGroupDetailDrawer;
+export default ArkAssetList;

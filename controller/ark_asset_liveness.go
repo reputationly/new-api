@@ -133,6 +133,10 @@ func digestOf(s string) string {
 // ArkAssetSelfListCredentials GET /credentials（永不返回 SK）
 func ArkAssetSelfListCredentials(c *gin.Context) {
 	userId := c.GetInt("id")
+	if !arkassetlib.UserGroupAllowed(userId) {
+		arkFail(c, arkassetlib.NewActionError(arkassetlib.CodeAccessDeniedGroup, "素材库未对当前账号分组开放", http.StatusForbidden))
+		return
+	}
 	var rows []model.UserAccessKey
 	model.DB.Where("user_id = ?", userId).Order("id desc").Find(&rows)
 	items := make([]gin.H, 0, len(rows))

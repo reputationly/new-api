@@ -5,8 +5,10 @@ import (
 	"encoding/hex"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
@@ -170,4 +172,115 @@ func APIForScope(scopeHash string) (arkasset.AssetAPI, string, error) {
 // ResetScopeCache 测试用：清掉 scope 客户端缓存。
 func ResetScopeCache() {
 	scopeAPIs = sync.Map{}
+}
+
+// ── 允许使用素材库的用户分组 ─────────────────────────────────────────────────
+
+// groupGateEnabled 生产恒为 true；单测里跨包调用 DisableGroupGateForTest 关闭分组门禁，
+// 避免每个包都去铺一套渠道/分组数据。
+var groupGateEnabled atomic.Bool
+
+func init() { groupGateEnabled.Store(true) }
+
+// DisableGroupGateForTest 单测用：关闭分组门禁，返回恢复函数。
+func DisableGroupGateForTest() func() {
+	groupGateEnabled.Store(false)
+	return func() { groupGateEnabled.Store(true) }
+}
+
+type allowedGroupsEntry struct {
+	at     time.Time
+	groups map[string]bool
+}
+
+var (
+	allowedGroupsMu    sync.Mutex
+	allowedGroupsCache allowedGroupsEntry
+)
+
+// AllowedUserGroups 允许使用素材库的用户分组：
+// 与托管渠道同 scope、且开启了「参考图/参考视频先入素材库」的 Seedance 渠道 group 并集。
+// 这样 org/dev 这种多渠道线路都能覆盖，又不会把不同素材库账号的分组混进来。
+func AllowedUserGroups() map[string]bool {
+	allowedGroupsMu.Lock()
+	defer allowedGroupsMu.Unlock()
+	if time.Since(allowedGroupsCache.at) < 30*time.Second && allowedGroupsCache.groups != nil {
+		out := make(map[string]bool, len(allowedGroupsCache.groups))
+		for k, v := range allowedGroupsCache.groups {
+			out[k] = v
+		}
+		return out
+	}
+	groups := map[string]bool{}
+	settings := system_setting.GetArkAssetLibrarySettings()
+	if settings.HostingChannelId != 0 {
+		if hosting, err := model.GetChannelById(settings.HostingChannelId, true); err == nil {
+			if hostingHash, ok := ChannelScopeHash(hosting); ok {
+				var channels []*model.Channel
+				if err := model.DB.Where("type IN ? AND status = ?",
+					[]int{constant.ChannelTypeDoubaoVideo, constant.ChannelTypeVolcEngine},
+					common.ChannelStatusEnabled).Find(&channels).Error; err == nil {
+					for _, ch := range channels {
+						if !ch.GetOtherSettings().ArkAssetEnabled {
+							continue
+						}
+						hash, ok := ChannelScopeHash(ch)
+						if !ok || hash != hostingHash {
+							continue
+						}
+						for _, g := range strings.Split(ch.Group, ",") {
+							if g = strings.TrimSpace(g); g != "" {
+								groups[g] = true
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	if len(groups) > 0 {
+		// auto 分组的用户可以被路由到任意分组；只要存在可用渠道就允许。
+		groups["auto"] = true
+	}
+	allowedGroupsCache = allowedGroupsEntry{at: time.Now(), groups: groups}
+	out := make(map[string]bool, len(groups))
+	for k, v := range groups {
+		out[k] = v
+	}
+	return out
+}
+
+// resetAllowedGroupsCacheForTest 清空允许分组缓存（测试用）。
+func resetAllowedGroupsCacheForTest() {
+	allowedGroupsMu.Lock()
+	allowedGroupsCache = allowedGroupsEntry{}
+	allowedGroupsMu.Unlock()
+}
+
+// UserGroupAllowed 用户（含子账号按主账号）是否在允许分组内；管理员豁免。
+func UserGroupAllowed(userId int) bool {
+	if !groupGateEnabled.Load() {
+		return true
+	}
+	if userId <= 0 {
+		return false
+	}
+	uc, err := model.GetUserCache(userId)
+	if err != nil {
+		return false
+	}
+	if uc.Role >= common.RoleAdminUser {
+		return true
+	}
+	ownerId, _ := effectiveOwnerFromCache(uc)
+	owner := uc
+	if ownerId != uc.Id {
+		if oc, err := model.GetUserCache(ownerId); err == nil {
+			owner = oc
+		}
+	}
+	if owner.Group == "" {
+		return false
+	}
+	return AllowedUserGroups()[owner.Group]
 }

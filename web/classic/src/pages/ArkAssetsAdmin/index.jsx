@@ -8,8 +8,6 @@ import {
   Select,
   Space,
   Table,
-  TabPane,
-  Tabs,
   Tag,
   Tooltip,
 } from '@douyinfe/semi-ui';
@@ -17,21 +15,13 @@ import { useTranslation } from 'react-i18next';
 import { API, showError, showSuccess } from '../../helpers';
 import ArkAssetPermissionModal from '../../components/table/users/modals/ArkAssetPermissionModal';
 
-// 素材库管理 /console/ark-assets-admin：素材组/素材两个页签 + 筛选 + 删除 + 打开用户权限抽屉。
+// 素材库管理 /console/ark-assets-admin：共享组下按用户隔离的素材列表 + 筛选 + 删除 + 用户权限。
 const ArkAssetsAdmin = () => {
   const { t } = useTranslation();
-  const [tab, setTab] = useState('groups');
   return (
     <div className='mt-[60px] px-2'>
       <Card style={{ marginTop: 12 }}>
-        <Tabs type='line' activeKey={tab} onChange={setTab}>
-          <TabPane tab={t('素材组')} itemKey='groups'>
-            <AdminGroups t={t} />
-          </TabPane>
-          <TabPane tab={t('素材')} itemKey='assets'>
-            <AdminAssets t={t} />
-          </TabPane>
-        </Tabs>
+        <AdminAssets t={t} />
       </Card>
     </div>
   );
@@ -42,7 +32,6 @@ const SOURCE_OPTIONS = (t) => [
   { label: t('手动 (api)'), value: 'api' },
   { label: t('上传 (upload)'), value: 'upload' },
   { label: t('自动入库 (auto)'), value: 'auto' },
-  { label: t('真人认证 (liveness)'), value: 'liveness' },
   { label: t('旧版渠道组 (legacy)'), value: 'legacy' },
 ];
 
