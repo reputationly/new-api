@@ -119,12 +119,15 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 	// 认证门槛：开关打开且用户无资格（或已冻结）时跳过入库、原样透传——
 	// 自动入库是生成链路的内部优化，不能因为它把本来能生成的请求挡掉。
 	libSettings := system_setting.GetArkAssetLibrarySettings()
-	if libSettings.AutoIngestRequireCertification {
-		eli := arkassetlib.EligibilityForAutoIngest(info.UserId)
-		if !eli.Eligible || eli.Frozen {
-			logger.LogInfo(c, "ark asset: 用户未通过认证门槛，自动入库跳过，原样透传")
-			return nil
-		}
+	eli := arkassetlib.EligibilityForAutoIngest(info.UserId)
+	// 冻结是硬门禁，不依赖「自动入库需要认证」开关：冻结后连后台自动入库也要停。
+	if eli.Frozen {
+		logger.LogInfo(c, "ark asset: 用户素材库已冻结，自动入库跳过")
+		return nil
+	}
+	if libSettings.AutoIngestRequireCertification && !eli.Eligible {
+		logger.LogInfo(c, "ark asset: 用户未通过认证门槛，自动入库跳过，原样透传")
+		return nil
 	}
 
 	settings := info.ChannelOtherSettings

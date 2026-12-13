@@ -21,7 +21,7 @@ import {
   eligibilitySourceText,
 } from '../../../../helpers/arkAsset';
 
-const { Text } = Typography;
+const { Text, Paragraph } = Typography;
 
 // 用户管理「素材库权限」抽屉。认证状态、资格、手动开放+有效期、四个自定义配额、
 // 冻结、备注（必填）、当前用量、操作记录。
@@ -209,6 +209,11 @@ const ArkAssetPermissionModal = ({ userId, visible, onClose }) => {
                 />
               )}
             </div>
+            <Paragraph type='tertiary' size='small' style={{ marginTop: 4 }}>
+              {t(
+                '手动开放是“准入”：给未认证用户临时使用权；已认证用户无需开启。关闭后未认证用户将无法打开素材库。',
+              )}
+            </Paragraph>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
               <Text strong>{t('冻结')}</Text>
@@ -222,6 +227,11 @@ const ArkAssetPermissionModal = ({ userId, visible, onClose }) => {
                 </Tag>
               )}
             </div>
+            <Paragraph type='tertiary' size='small' style={{ marginTop: 4 }}>
+              {t(
+                '冻结是“临时停用”：保留查看/删除，但禁止新增、上传、asset:// 生成与后台自动入库；解冻后恢复。',
+              )}
+            </Paragraph>
 
             <div>
               <Text strong>{t('自定义配额（留空跟随分组/默认）')}</Text>
