@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -803,83 +804,13 @@ func (env *ActionEnv) ListAssets(ctx context.Context, in map[string]any) (json.R
 	if filter == nil {
 		filter = map[string]any{}
 	}
-	// 兼容旧调用：带 GroupIds 的列表沿用旧的按组逻辑（新 UI 不会传）。
-	if ids := stringSliceFromMap(filter, "GroupIds"); len(ids) > 0 {
-		return env.listAssetsLegacy(ctx, in, filter, ids)
-	}
 	empty := func() json.RawMessage {
 		out, _ := common.Marshal(map[string]any{"Items": []any{}, "TotalCount": 0})
 		return out
 	}
-	groupID := env.SharedGroupID
-	if groupID == "" {
-		groupID = GetSharedGroupID(env.ScopeHash)
-	}
-	if groupID == "" {
-		return empty(), nil
-	}
-
-	// 共享组里混着所有用户的素材，上游分页是全局的：先按 100 条翻完（官方入门版
-	// 总量只有 50，翻页成本可忽略），再按本地 user_id 过滤、本地分页。
-	owned := make(map[string]model.ArkAsset)
-	var localRows []model.ArkAsset
-	if err := model.DB.Where("user_id = ? AND scope_hash = ?", env.Principal.OwnerId, env.ScopeHash).
-		Find(&localRows).Error; err == nil {
-		for _, row := range localRows {
-			owned[row.UpstreamAssetId] = row
-		}
-	}
-	if len(owned) == 0 {
-		return empty(), nil
-	}
-
-	statusSet := make(map[string]bool)
-	for _, s := range stringSliceFromMap(filter, "Statuses") {
-		statusSet[s] = true
-	}
-	nameFilter, _ := filter["Name"].(string)
-	nameFilter = strings.TrimSpace(nameFilter)
-
-	items := make([]json.RawMessage, 0, len(owned))
-	for page := 1; page <= 20; page++ {
-		payload := map[string]any{
-			"Filter":     map[string]any{"GroupType": model.ArkAssetGroupTypeAIGC, "GroupIds": []string{groupID}},
-			"PageNumber": page,
-			"PageSize":   100,
-		}
-		var raw json.RawMessage
-		if ae := env.callUpstream(ctx, "ListAssets", payload, &raw); ae != nil {
-			return nil, ae
-		}
-		env.refreshAssetsFromList(raw)
-		var pageData struct {
-			Items []json.RawMessage `json:"Items"`
-		}
-		if err := common.Unmarshal(raw, &pageData); err != nil {
-			return nil, NewActionError(CodeInternalServiceError, "上游素材列表解析失败", http.StatusBadGateway)
-		}
-		for _, item := range pageData.Items {
-			var idOnly struct {
-				ID string `json:"Id"`
-			}
-			if err := common.Unmarshal(item, &idOnly); err != nil || idOnly.ID == "" {
-				continue
-			}
-			row, ok := owned[idOnly.ID]
-			if !ok {
-				continue
-			}
-			if len(statusSet) > 0 && !statusSet[row.Status] {
-				continue
-			}
-			if nameFilter != "" && !strings.Contains(strings.ToLower(row.Name), strings.ToLower(nameFilter)) {
-				continue
-			}
-			items = append(items, item)
-		}
-		if len(pageData.Items) < 100 {
-			break
-		}
+	// 兼容旧调用：带 GroupIds 的列表沿用旧的按组逻辑（新 UI 不会传）。
+	if ids := stringSliceFromMap(filter, "GroupIds"); len(ids) > 0 {
+		return env.listAssetsLegacy(ctx, in, filter, ids)
 	}
 
 	pageNo := intFromMap(in, "PageNumber", 1)
@@ -893,18 +824,93 @@ func (env *ActionEnv) ListAssets(ctx context.Context, in map[string]any) (json.R
 	if pageSize > 100 {
 		pageSize = 100
 	}
-	start := (pageNo - 1) * pageSize
-	if start > len(items) {
-		start = len(items)
+
+	query := model.DB.Model(&model.ArkAsset{}).
+		Where("user_id = ? AND scope_hash = ?", env.Principal.OwnerId, env.ScopeHash)
+	if statuses := stringSliceFromMap(filter, "Statuses"); len(statuses) > 0 {
+		query = query.Where("status IN ?", statuses)
 	}
-	end := start + pageSize
-	if end > len(items) {
-		end = len(items)
+	if name, _ := filter["Name"].(string); strings.TrimSpace(name) != "" {
+		query = query.Where("name LIKE ?", "%"+strings.TrimSpace(name)+"%")
 	}
-	out, _ := common.Marshal(map[string]any{
-		"Items":      items[start:end],
-		"TotalCount": len(items),
-	})
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		return nil, NewActionError(CodeInternalServiceError, "素材列表查询失败", http.StatusInternalServerError)
+	}
+	var rows []model.ArkAsset
+	if err := query.Order("created_at DESC").Offset((pageNo - 1) * pageSize).Limit(pageSize).Find(&rows).Error; err != nil {
+		return nil, NewActionError(CodeInternalServiceError, "素材列表查询失败", http.StatusInternalServerError)
+	}
+	if len(rows) == 0 {
+		return empty(), nil
+	}
+
+	// 本地库负责归属与分页；只对当前页的素材查上游详情拿状态和 12h 预签名 URL。
+	items := make([]map[string]any, len(rows))
+	sem := make(chan struct{}, 8)
+	var wg sync.WaitGroup
+	for i := range rows {
+		wg.Add(1)
+		go func(i int, row model.ArkAsset) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			status := row.Status
+			name := row.Name
+			assetType := row.AssetType
+			url, groupID := "", row.UpstreamGroupId
+			failCode, failMessage := row.FailCode, row.FailMessage
+			var detail json.RawMessage
+			if ae := env.callUpstream(ctx, "GetAsset", map[string]any{"Id": row.UpstreamAssetId}, &detail); ae == nil {
+				var d struct {
+					Name      string `json:"Name"`
+					URL       string `json:"URL"`
+					AssetType string `json:"AssetType"`
+					Status    string `json:"Status"`
+					GroupID   string `json:"GroupId"`
+					Error     *struct {
+						Code    string `json:"Code"`
+						Message string `json:"Message"`
+					} `json:"Error"`
+				}
+				if err := common.Unmarshal(detail, &d); err == nil {
+					if d.Status != "" && d.Status != row.Status {
+						env.refreshLocalAsset(row.UpstreamAssetId, d.Status, d.Error)
+						status = d.Status
+					}
+					if d.Name != "" {
+						name = d.Name
+					}
+					if d.AssetType != "" {
+						assetType = d.AssetType
+					}
+					if d.GroupID != "" {
+						groupID = d.GroupID
+					}
+					url = d.URL
+					if d.Error != nil {
+						failCode, failMessage = d.Error.Code, d.Error.Message
+					}
+				}
+			}
+			item := map[string]any{
+				"Id":         row.UpstreamAssetId,
+				"Name":       name,
+				"AssetType":  assetType,
+				"Status":     status,
+				"URL":        url,
+				"GroupId":    groupID,
+				"CreateTime": time.Unix(row.CreatedAt, 0).UTC().Format(time.RFC3339),
+			}
+			if failCode != "" || failMessage != "" {
+				item["Error"] = map[string]any{"Code": failCode, "Message": failMessage}
+			}
+			items[i] = item
+		}(i, rows[i])
+	}
+	wg.Wait()
+	out, _ := common.Marshal(map[string]any{"Items": items, "TotalCount": total})
 	return out, nil
 }
 

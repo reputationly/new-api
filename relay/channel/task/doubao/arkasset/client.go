@@ -213,9 +213,14 @@ func (c *Client) CreateAsset(ctx context.Context, groupID, url, assetType, name 
 }
 
 type Asset struct {
-	ID     string `json:"Id"`
-	Status string `json:"Status"`
-	Error  struct {
+	ID         string `json:"Id"`
+	Name       string `json:"Name"`
+	URL        string `json:"URL"`
+	AssetType  string `json:"AssetType"`
+	GroupID    string `json:"GroupId"`
+	CreateTime string `json:"CreateTime"`
+	Status     string `json:"Status"`
+	Error      struct {
 		Code    string `json:"Code"`
 		Message string `json:"Message"`
 	} `json:"Error"`

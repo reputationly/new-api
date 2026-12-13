@@ -41,6 +41,11 @@ func ArkAssetAdminHostingCandidates(c *gin.Context) {
 	items := make([]gin.H, 0)
 	for _, ch := range channels {
 		settings := ch.GetOtherSettings()
+		// 只暴露真正开了「参考图/参考视频先入素材库」的渠道；否则托管选了也不会
+		// 自动入库，用户还会以为素材库已生效。
+		if !settings.ArkAssetEnabled {
+			continue
+		}
 		backend := arkassetlib.ResolveBackend(settings, ch.GetBaseURL())
 		if backend.Protocol != "ark-action" {
 			continue

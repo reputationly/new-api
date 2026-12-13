@@ -259,13 +259,21 @@ func (c *EcloudClient) CreateAsset(ctx context.Context, groupID, url, assetType,
 func (c *EcloudClient) GetAsset(ctx context.Context, id string) (*Asset, error) {
 	var out struct {
 		AssetID      string `json:"assetId"`
+		AssetName    string `json:"assetName"`
+		AssetURL     string `json:"assetUrl"`
+		AssetType    string `json:"assetType"`
+		GroupID      string `json:"groupId"`
+		CreatedTime  string `json:"createdTime"`
 		Status       string `json:"status"`
 		ErrorMessage string `json:"errorMessage"`
 	}
 	if err := c.call(ctx, "查询素材详情", http.MethodGet, ecloudAssetPath+"/"+url.PathEscape(id), nil, &out); err != nil {
 		return nil, err
 	}
-	asset := &Asset{ID: out.AssetID, Status: ecloudAssetStatus(out.Status)}
+	asset := &Asset{
+		ID: out.AssetID, Name: out.AssetName, URL: out.AssetURL, AssetType: out.AssetType,
+		GroupID: out.GroupID, CreateTime: out.CreatedTime, Status: ecloudAssetStatus(out.Status),
+	}
 	if asset.ID == "" {
 		asset.ID = id
 	}
