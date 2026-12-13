@@ -220,7 +220,7 @@ func ReconcilePlatformTotals() {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
 
-	var groupTotal int64
+	var groupTotal, assetTotal int64
 	for _, gt := range []string{model.ArkAssetGroupTypeAIGC, model.ArkAssetGroupTypeLivenessFace} {
 		var out struct {
 			TotalCount int64 `json:"TotalCount"`
@@ -236,20 +236,24 @@ func ReconcilePlatformTotals() {
 			return
 		}
 		groupTotal += out.TotalCount
+
+		// 官方 ListAssets 的 Filter.GroupType 必填，按类型分别统计后求和。
+		var assetsOut struct {
+			TotalCount int64 `json:"TotalCount"`
+		}
+		err = client.Call(ctx, "ListAssets", map[string]any{
+			"Filter":      map[string]any{"GroupType": gt},
+			"PageNumber":  1,
+			"PageSize":    1,
+			"ProjectName": client.ProjectName(),
+		}, &assetsOut)
+		if err != nil {
+			SetPlatformTotals(0, 0, err.Error())
+			return
+		}
+		assetTotal += assetsOut.TotalCount
 	}
-	var assetsOut struct {
-		TotalCount int64 `json:"TotalCount"`
-	}
-	err = client.Call(ctx, "ListAssets", map[string]any{
-		"PageNumber":  1,
-		"PageSize":    1,
-		"ProjectName": client.ProjectName(),
-	}, &assetsOut)
-	if err != nil {
-		SetPlatformTotals(0, 0, err.Error())
-		return
-	}
-	SetPlatformTotals(assetsOut.TotalCount, groupTotal, "")
+	SetPlatformTotals(assetTotal, groupTotal, "")
 
 	// 预警：>= WarnPercent 时每小时最多一条告警。
 	settings := system_setting.GetArkAssetLibrarySettings()

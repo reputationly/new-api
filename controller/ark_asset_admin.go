@@ -130,21 +130,30 @@ func ArkAssetAdminVerify(c *gin.Context) {
 		arkOK(c, gin.H{"ok": false, "error": err.Error()})
 		return
 	}
-	var assetsOut struct {
-		TotalCount int64 `json:"TotalCount"`
-	}
-	err = client.Call(ctx, "ListAssets", map[string]any{
-		"PageNumber": 1, "PageSize": 1, "ProjectName": project,
-	}, &assetsOut)
-	if err != nil {
-		arkOK(c, gin.H{"ok": false, "error": err.Error()})
-		return
+	// 火山官方 ListAssets 的 Filter.GroupType 是必填项（Jieyun 等兼容网关不校验），
+	// 必须按两种组类型分别统计再求和。
+	var assetsTotal int64
+	for _, gt := range []string{model.ArkAssetGroupTypeAIGC, model.ArkAssetGroupTypeLivenessFace} {
+		var assetsOut struct {
+			TotalCount int64 `json:"TotalCount"`
+		}
+		err = client.Call(ctx, "ListAssets", map[string]any{
+			"Filter":      map[string]any{"GroupType": gt},
+			"PageNumber":  1,
+			"PageSize":    1,
+			"ProjectName": project,
+		}, &assetsOut)
+		if err != nil {
+			arkOK(c, gin.H{"ok": false, "error": err.Error()})
+			return
+		}
+		assetsTotal += assetsOut.TotalCount
 	}
 	arkOK(c, gin.H{
 		"ok":              true,
 		"aigc_groups":     aigc,
 		"liveness_groups": liveness,
-		"assets":          assetsOut.TotalCount,
+		"assets":          assetsTotal,
 	})
 }
 

@@ -307,12 +307,18 @@ func ArkAssetSelfListGroupAssets(c *gin.Context) {
 		return
 	}
 	gid := c.Param("gid")
-	if _, ae := arkLocalGroupOwnedOrErr(c, gid); ae != nil {
+	group, ae := arkLocalGroupOwnedOrErr(c, gid)
+	if ae != nil {
 		arkFail(c, ae)
 		return
 	}
 	p, pageSize := pageParams(c)
-	filter := map[string]any{"GroupIds": []any{gid}}
+	// 官方 ListAssets 的 Filter.GroupType 必填；用本地登记的类型，legacy 组按 AIGC。
+	groupType := group.GroupType
+	if groupType == "" {
+		groupType = model.ArkAssetGroupTypeAIGC
+	}
+	filter := map[string]any{"GroupIds": []any{gid}, "GroupType": groupType}
 	if st := c.Query("status"); st != "" {
 		filter["Statuses"] = []any{st}
 	}
