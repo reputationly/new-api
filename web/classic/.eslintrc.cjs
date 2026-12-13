@@ -9,7 +9,8 @@ module.exports = {
     sourceType: 'module',
     ecmaFeatures: { jsx: true },
   },
-  plugins: ['header', 'react-hooks'],
+  plugins: ['header', 'react-hooks', 'react'],
+  settings: { react: { version: 'detect' } },
   overrides: [
     {
       files: ['**/*.{js,jsx}'],
@@ -24,6 +25,9 @@ module.exports = {
         // 一提交就挂（见 commit 38860d141）。全仓开启后只暴露出一个历史死函数，
         // 说明存量代码是干净的，这条规则的维护成本几乎为零。
         'no-undef': 'error',
+        // no-undef 不检查 JSX 标签；vite build 同样拦不住未导入的组件。
+        // 2026-12-13 上传弹窗漏 import Select，只有切到公网链接模式才崩，故补这条。
+        'react/jsx-no-undef': 'error',
       },
     },
   ],
