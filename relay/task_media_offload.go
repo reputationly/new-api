@@ -50,6 +50,7 @@ var offloadChannelTypes = map[int]bool{
 	constant.ChannelTypeVidu:        true, // Images 原样透传
 	constant.ChannelTypeAli:         true, // InputReference → Input.ImgURL
 	constant.ChannelTypeParatera:    true, // Image/Images[0] → FirstFrameImage
+	constant.ChannelTypeMagiVideo:   true, // 复用豆包适配器,content[].image_url.url 原样透传
 }
 
 // mediaUploader 落盘 + 签名的接缝。mediastore 的包级函数无法在没有真 OBS 时打桩,

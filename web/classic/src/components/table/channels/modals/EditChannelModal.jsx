@@ -792,6 +792,13 @@ const EditChannelModal = (props) => {
             base_url: 'https://llmapi.paratera.com',
           }));
           break;
+        case 60:
+          localModels = ['magi-2'];
+          setInputs((prevInputs) => ({
+            ...prevInputs,
+            base_url: 'https://api.edgecloudapp.com/v2/llm/doubao',
+          }));
+          break;
         default:
           localModels = getChannelModels(value);
           break;
@@ -4293,9 +4300,15 @@ const EditChannelModal = (props) => {
                                   }
                                   showClear
                                   disabled={isIonetLocked}
-                                  extraText={t(
-                                    '对于官方渠道，new-api已经内置地址，除非是第三方代理站点或者Azure的特殊接入地址，否则不需要填写',
-                                  )}
+                                  extraText={
+                                    inputs.type === 60
+                                      ? t(
+                                          '填写到 /doubao 为止，例如 https://api.edgecloudapp.com/v2/llm/doubao；网关会自动拼接 /contents/generations/tasks',
+                                        )
+                                      : t(
+                                          '对于官方渠道，new-api已经内置地址，除非是第三方代理站点或者Azure的特殊接入地址，否则不需要填写',
+                                        )
+                                  }
                                 />
                               </div>
                             )}

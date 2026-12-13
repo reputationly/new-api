@@ -57,6 +57,7 @@ const (
 	ChannelTypeCodex          = 57
 	ChannelTypeParatera       = 58
 	ChannelTypeGPUStackPlus   = 59
+	ChannelTypeMagiVideo      = 60
 	ChannelTypeDummy          // this one is only for count, do not add any channel after this
 
 )
@@ -122,6 +123,7 @@ var ChannelBaseURLs = []string{
 	"https://chatgpt.com",                       //57
 	"https://llmapi.paratera.com",               //58
 	"",                                          //59 GPUStackPlus: 每渠道自填(GPUStack 网关/通用代理地址)
+	"https://api.edgecloudapp.com/v2/llm/doubao", //60 MagiVideo: 豆包直连,填到 /doubao 为止
 }
 
 var ChannelTypeNames = map[int]string{
@@ -181,6 +183,7 @@ var ChannelTypeNames = map[int]string{
 	ChannelTypeCodex:          "Codex",
 	ChannelTypeParatera:       "Paratera",
 	ChannelTypeGPUStackPlus:   "GPUStackPlus",
+	ChannelTypeMagiVideo:      "MagiVideo",
 }
 
 func GetChannelTypeName(channelType int) string {

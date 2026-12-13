@@ -161,6 +161,9 @@ const EditTagModal = (props) => {
             'deepseek-ai/DeepSeek-V3.1',
           ];
           break;
+        case 60:
+          localModels = ['magi-2'];
+          break;
         default:
           localModels = getChannelModels(value);
           break;

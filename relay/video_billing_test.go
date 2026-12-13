@@ -33,6 +33,10 @@ const videoMatrixCfg = `{
   "ltx2.5": {
     "mode": "per_second",
     "per_second": { "544p": 0.01, "1080p": 0.05, "2k": 0.1 }
+  },
+  "magi-2": {
+    "mode": "per_second",
+    "per_second": { "*": 0.5 }
   }
 }`
 
@@ -676,4 +680,60 @@ func TestApplyVideoPricingSeedanceEstimateMatrixMissSkipsVideoInputRatio(t *test
 	expectedQuota := int(math.Round(float64(expectedTokens) / 1e6 * 4.6027 * common.QuotaPerYuan))
 	require.Equal(t, expectedQuota, info.PriceData.Quota, "预扣就是估算本身，不能再乘 video_input≈0.607")
 	require.False(t, info.PriceData.UsePrice)
+}
+
+// magi-2 的供应商价目表是「每秒 0.5 元」，且只按请求时长计费。这里同时守住三件事：
+// 按秒单价来自矩阵、秒数取请求里的 duration、最终额度 = 单价 × 秒数（不再按 token 折算）。
+func TestApplyVideoPricing_MagiPerSecondUsesRequestDuration(t *testing.T) {
+	c, info := videoPricingCtx(t, "magi-2", relaycommon.TaskSubmitReq{Duration: 6})
+
+	require.True(t, applyVideoPricing(c, info))
+	require.True(t, info.PriceData.UsePrice)
+	require.NotNil(t, info.VideoBilling)
+	require.Equal(t, ratio_setting.VideoPriceModePerSecond, info.VideoBilling.Mode)
+	require.InDelta(t, 0.5, info.VideoBilling.UnitPrice, 1e-9)
+	require.InDelta(t, 3.0, info.PriceData.ModelPrice, 1e-9)
+	require.Equal(t, int(3.0*common.QuotaPerYuan), info.PriceData.Quota)
+	require.Zero(t, info.VideoBilling.DeliveredSeconds, "magi-2 不是 H3，不存在交付秒数换算")
+}
+
+// OpenAI /v1/videos 形状只给 seconds 时，magi-2 适配器会把它写进上游 duration。
+// 计费侧必须同样认它，否则按秒矩阵被跳过、退回固定价。
+func TestApplyVideoPricing_MagiPerSecondAcceptsSecondsFallback(t *testing.T) {
+	c, info := videoPricingCtx(t, "magi-2", relaycommon.TaskSubmitReq{Seconds: "6"})
+	c.Set("channel_type", constant.ChannelTypeMagiVideo)
+
+	require.True(t, applyVideoPricing(c, info))
+	require.InDelta(t, 3.0, info.PriceData.ModelPrice, 1e-9)
+	require.Equal(t, int(3.0*common.QuotaPerYuan), info.PriceData.Quota)
+}
+
+// 带参考视频的请求也不能去 ffprobe 参考片：magi-2 的产出长度由 duration 决定，
+// 与参考视频时长无关。拿探测值计价会既慢又错。
+func TestApplyVideoPricing_MagiPerSecondDoesNotProbeReferenceVideo(t *testing.T) {
+	c, info := videoPricingCtx(t, "magi-2", relaycommon.TaskSubmitReq{
+		Seconds: "6",
+		Metadata: map[string]any{
+			"reference_videos": []any{"https://invalid.example/no.mp4"},
+		},
+	})
+	c.Set("channel_type", constant.ChannelTypeMagiVideo)
+
+	require.True(t, applyVideoPricing(c, info))
+	require.InDelta(t, 3.0, info.PriceData.ModelPrice, 1e-9)
+	require.Zero(t, info.VideoBilling.DeliveredSeconds)
+}
+
+// per_second 的模型不需要 ModelPrice/ModelRatio 当预扣锚点：提交侧靠这个门放行
+// （relay_task.go 在 ModelPriceHelperPerCall 报 model_price_error 时会再问一次）。
+func TestVideoPerCallPriceable_MagiPerSecond(t *testing.T) {
+	c, info := videoPricingCtx(t, "magi-2", relaycommon.TaskSubmitReq{Duration: 5})
+	c.Set("channel_type", constant.ChannelTypeMagiVideo)
+	require.True(t, videoPerCallPriceable(c, info))
+}
+
+func TestVideoPerCallPriceable_MagiPerSecondNeedsSeconds(t *testing.T) {
+	c, info := videoPricingCtx(t, "magi-2", relaycommon.TaskSubmitReq{})
+	c.Set("channel_type", constant.ChannelTypeMagiVideo)
+	require.False(t, videoPerCallPriceable(c, info), "没有时长就算不出按秒总价，不能放行")
 }

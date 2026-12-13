@@ -43,6 +43,15 @@ func videoBillingSeconds(c *gin.Context, req *relaycommon.TaskSubmitReq, seconds
 	if seconds > 0 {
 		return seconds
 	}
+	// magi-2（豆包直连）的适配器同时接受 duration 与 OpenAI 风格的 seconds，后者上游
+	// 真会读并据此出片，计费必须跟它一致。秒数只从请求参数取，**不做输入视频探测**：
+	// 这个模型按请求时长计费，参考视频的长度与产出长度无关。
+	if isMagiVideoTask(c) {
+		if s := relaycommon.VideoSecondsFallback(req); s > 0 {
+			return s
+		}
+		return 0
+	}
 	if GetTaskPlatform(c) != constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeGPUStackPlus)) {
 		return 0
 	}
@@ -56,6 +65,10 @@ func videoBillingSeconds(c *gin.Context, req *relaycommon.TaskSubmitReq, seconds
 	// 那正是超分一直没法按秒计费的原因。探测不到照样返回 0、照常回退,不阻断请求。
 	// 见 video_input_duration.go。
 	return probeInputVideoSeconds(c, req)
+}
+
+func isMagiVideoTask(c *gin.Context) bool {
+	return GetTaskPlatform(c) == constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeMagiVideo))
 }
 
 // warnVideoMatrixMiss 在「矩阵配了、但这次请求查不到价」时打 WARN。
@@ -318,7 +331,7 @@ func applyVideoPricing(c *gin.Context, info *relaycommon.RelayInfo) bool {
 	// H3 这类有帧栅格的引擎:交付秒数与请求秒数不同(1 s → 1.625 s)。
 	// 冻结进上下文,供 per_second 计价与排障/对账使用。
 	deliveredSeconds := h3DeliveredBillingSeconds(info, seconds)
-	if deliveredSeconds <= 0 && requestedSeconds <= 0 {
+	if deliveredSeconds <= 0 && requestedSeconds <= 0 && !isMagiVideoTask(c) {
 		// 秒数是从**输入视频探测**来的(sr / v2a:输出长度 = 输入长度)。
 		// 这里取精确值——探测内部为列名向上取整过,按它计钱会把 5.167 s 的源片
 		// 收成 6 s(超分段实测多收一成六),而交付的视频就是 5.167 s。

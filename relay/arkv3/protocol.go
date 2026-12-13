@@ -66,6 +66,8 @@ type CreateRequest struct {
 	// 仅 Seedance 2.5。不收的话会被 Unmarshal 静默丢掉，调用方以为生效了。
 	OmniReferenceTaskType string `json:"omni_reference_task_type"`
 	OutputFormat          string `json:"output_format"`
+	// 仅豆包直连（magi-2）。方舟没有该字段，适配器按渠道类型决定是否下发。
+	EnhancePrompt *bool `json:"enhance_prompt"`
 }
 
 // arkInt 是一个能收下**整值浮点**的整数。

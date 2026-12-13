@@ -314,3 +314,25 @@ func TestConvertToOpenAIVideoEchoesActualDuration(t *testing.T) {
 		require.NotContains(t, string(raw), `"seconds"`)
 	})
 }
+
+// enhance_prompt 是豆包直连的原生字段。方舟没有它，只有 magi-2 渠道可以下发；
+// 其它渠道从 metadata 误传时必须被丢回，不能变成上游的未知参数。
+func TestConvertToRequestPayloadEnhancePromptOnlyForMagi(t *testing.T) {
+	req := &relaycommon.TaskSubmitReq{
+		Model:    "magi-2",
+		Prompt:   "x",
+		Duration: 5,
+		Metadata: map[string]any{"enhance_prompt": true},
+	}
+
+	ark := &TaskAdaptor{ChannelType: constant.ChannelTypeDoubaoVideo}
+	r, err := ark.convertToRequestPayload(req)
+	require.NoError(t, err)
+	require.Nil(t, r.EnhancePrompt)
+
+	magi := &TaskAdaptor{ChannelType: constant.ChannelTypeMagiVideo}
+	r, err = magi.convertToRequestPayload(req)
+	require.NoError(t, err)
+	require.NotNil(t, r.EnhancePrompt)
+	require.True(t, bool(*r.EnhancePrompt))
+}

@@ -69,6 +69,7 @@ func testChannel(channel *model.Channel, testModel string, endpointType string, 
 		constant.ChannelTypeVidu,
 		constant.ChannelTypeParatera,
 		constant.ChannelTypeGPUStackPlus,
+		constant.ChannelTypeMagiVideo,
 	}
 	if lo.Contains(unsupportedTestChannelTypes, channel.Type) {
 		channelTypeName := constant.GetChannelTypeName(channel.Type)

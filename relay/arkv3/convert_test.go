@@ -324,3 +324,19 @@ func TestConvertToolsBecomeMetadata(t *testing.T) {
 	body, _ := convert(t, `{"model":"m","content":[{"type":"text","text":"x"}],"tools":[{"type":"web_search"}]}`)
 	require.Equal(t, []any{map[string]any{"type": "web_search"}}, metadataOf(t, body)["tools"])
 }
+
+// magi-2（豆包直连）的官方文档在提交体里带 enhance_prompt。兼容层必须原样落到
+// metadata，否则客户端按文档迁移过来后这个开关会被静默丢掉。
+func TestConvertCreateRequestForwardsEnhancePrompt(t *testing.T) {
+	body, _ := convert(t, `{
+		"model": "magi-2",
+		"content": [{"type": "text", "text": "x"}],
+		"duration": 5,
+		"ratio": "16:9",
+		"enhance_prompt": false
+	}`)
+
+	md := metadataOf(t, body)
+	require.Contains(t, md, "enhance_prompt")
+	require.Equal(t, false, md["enhance_prompt"])
+}

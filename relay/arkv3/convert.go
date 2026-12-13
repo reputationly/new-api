@@ -131,6 +131,7 @@ func ConvertCreateRequest(raw []byte) (map[string]any, *Snapshot, *APIError) {
 	putBool(metadata, "camera_fixed", req.CameraFixed)
 	putBool(metadata, "return_last_frame", req.ReturnLastFrame)
 	putBool(metadata, "draft", req.Draft)
+	putBool(metadata, "enhance_prompt", req.EnhancePrompt)
 	if len(req.Tools) > 0 {
 		metadata["tools"] = toolsToAny(req.Tools)
 	}

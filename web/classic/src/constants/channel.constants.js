@@ -199,6 +199,11 @@ export const CHANNEL_OPTIONS = [
     color: 'orange',
     label: 'GPUStackPlus (自建图片/视频/语音)',
   },
+  {
+    value: 60,
+    color: 'purple',
+    label: 'Magi 视频（豆包直连）',
+  },
 ];
 
 // Channel types that support upstream model list fetching in UI.

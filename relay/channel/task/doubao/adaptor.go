@@ -46,6 +46,10 @@ type MediaURL struct {
 	URL string `json:"url,omitempty"`
 }
 
+// defaultTaskAPIPath 火山方舟的视频任务端点。豆包直连这类兼容网关复用本适配器时，
+// 通过 TaskAdaptor.APIPath 改成自己的路径（见 relay/channel/task/magi）。
+const defaultTaskAPIPath = "/api/v3/contents/generations/tasks"
+
 type requestPayload struct {
 	Model                 string         `json:"model"`
 	Content               []ContentItem  `json:"content,omitempty"`
@@ -72,6 +76,8 @@ type requestPayload struct {
 	// 仅 Seedance 2.5:全模态参考的子任务类型(auto/reference/edit/extend)与输出格式(mp4/mov)。
 	OmniReferenceTaskType string `json:"omni_reference_task_type,omitempty"`
 	OutputFormat          string `json:"output_format,omitempty"`
+	// 仅豆包直连（magi-2）：是否启用提示词增强。火山方舟没有该字段，未配置时不会下发。
+	EnhancePrompt *dto.BoolValue `json:"enhance_prompt,omitempty"`
 }
 
 type responsePayload struct {
@@ -123,12 +129,18 @@ type TaskAdaptor struct {
 	apiKey      string
 	baseURL     string
 	arkPrivacy  *arkPrivacyRetry
+	// APIPath 覆盖视频任务端点路径。留空表示火山方舟的 defaultTaskAPIPath；
+	// 豆包直连（magi-2）在 Init 中设为 /contents/generations/tasks。
+	APIPath string
 }
 
 func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
 	a.ChannelType = info.ChannelType
 	a.baseURL = info.ChannelBaseUrl
 	a.apiKey = info.ApiKey
+	if a.APIPath == "" {
+		a.APIPath = defaultTaskAPIPath
+	}
 }
 
 // ValidateRequestAndSetAction parses body, validates fields and sets default action.
@@ -145,7 +157,15 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 
 // BuildRequestURL constructs the upstream URL.
 func (a *TaskAdaptor) BuildRequestURL(_ *relaycommon.RelayInfo) (string, error) {
-	return fmt.Sprintf("%s/api/v3/contents/generations/tasks", a.baseURL), nil
+	return strings.TrimRight(a.baseURL, "/") + a.taskAPIPath(), nil
+}
+
+// taskAPIPath 返回端点路径。零值保护好让没走 Init 的调用（测试/异常路径）仍按方舟。
+func (a *TaskAdaptor) taskAPIPath() string {
+	if a.APIPath == "" {
+		return defaultTaskAPIPath
+	}
+	return a.APIPath
 }
 
 // BuildRequestHeader sets required headers.
@@ -324,7 +344,7 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 		return nil, fmt.Errorf("invalid task_id")
 	}
 
-	uri := fmt.Sprintf("%s/api/v3/contents/generations/tasks/%s", baseUrl, taskID)
+	uri := fmt.Sprintf("%s%s/%s", strings.TrimRight(baseUrl, "/"), a.taskAPIPath(), taskID)
 
 	req, err := http.NewRequest(http.MethodGet, uri, nil)
 	if err != nil {
@@ -351,7 +371,7 @@ func (a *TaskAdaptor) FetchTask(baseUrl, key string, body map[string]any, proxy 
 // 404 当成成功：任务在上游已经不存在，取消的目的（让它别再消耗算力）已经达成，
 // 报错只会让调用方以为取消失败。
 func (a *TaskAdaptor) CancelTask(ctx context.Context, baseURL, key, upstreamTaskID, proxy string) error {
-	uri := fmt.Sprintf("%s/api/v3/contents/generations/tasks/%s", baseURL, upstreamTaskID)
+	uri := fmt.Sprintf("%s%s/%s", strings.TrimRight(baseURL, "/"), a.taskAPIPath(), upstreamTaskID)
 	req, err := http.NewRequestWithContext(ctx, http.MethodDelete, uri, nil)
 	if err != nil {
 		return err
@@ -392,6 +412,11 @@ func (a *TaskAdaptor) convertToRequestPayload(req *relaycommon.TaskSubmitReq) (*
 	metadata := req.Metadata
 	if err := taskcommon.UnmarshalMetadata(metadata, &r); err != nil {
 		return nil, errors.Wrap(err, "unmarshal metadata failed")
+	}
+	// enhance_prompt 只有豆包直连（magi-2）认。方舟没有这个字段，按渠道类型收口，
+	// 避免调用方从 metadata 里误传时被方舟按未知参数拒绝。
+	if a.ChannelType != constant.ChannelTypeMagiVideo {
+		r.EnhancePrompt = nil
 	}
 
 	// metadata.content 是整包覆盖的逃生口:客户端自己排好了 Ark 的 content 数组(含 role),
