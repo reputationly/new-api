@@ -236,6 +236,7 @@ const EditChannelModal = (props) => {
     gpustack_affinity_key_gjson: '',
     gpustack_affinity_max_inflight: '',
     gpustack_affinity_max_inflight_bytes: '',
+    gpustack_affinity_long_prefill_bytes: '',
     settings: '',
     // 仅 Vertex: 密钥格式（存入 settings.vertex_key_type）
     vertex_key_type: 'json',
@@ -1006,6 +1007,8 @@ const EditChannelModal = (props) => {
             parsedSettings.gpustack_affinity_max_inflight ?? '';
           data.gpustack_affinity_max_inflight_bytes =
             parsedSettings.gpustack_affinity_max_inflight_bytes ?? '';
+          data.gpustack_affinity_long_prefill_bytes =
+            parsedSettings.gpustack_affinity_long_prefill_bytes ?? '';
         } catch (error) {
           console.error('解析渠道设置失败:', error);
           data.force_format = false;
@@ -1020,6 +1023,7 @@ const EditChannelModal = (props) => {
           data.gpustack_affinity_key_gjson = '';
           data.gpustack_affinity_max_inflight = '';
           data.gpustack_affinity_max_inflight_bytes = '';
+          data.gpustack_affinity_long_prefill_bytes = '';
         }
       } else {
         data.force_format = false;
@@ -1034,6 +1038,7 @@ const EditChannelModal = (props) => {
         data.gpustack_affinity_key_gjson = '';
         data.gpustack_affinity_max_inflight = '';
         data.gpustack_affinity_max_inflight_bytes = '';
+        data.gpustack_affinity_long_prefill_bytes = '';
       }
 
       if (data.settings) {
@@ -1171,6 +1176,8 @@ const EditChannelModal = (props) => {
           data.gpustack_affinity_max_inflight ?? '',
         gpustack_affinity_max_inflight_bytes:
           data.gpustack_affinity_max_inflight_bytes ?? '',
+        gpustack_affinity_long_prefill_bytes:
+          data.gpustack_affinity_long_prefill_bytes ?? '',
       });
       initialModelsRef.current = (data.models || [])
         .map((model) => (model || '').trim())
@@ -1572,6 +1579,7 @@ const EditChannelModal = (props) => {
       gpustack_affinity_key_gjson: '',
       gpustack_affinity_max_inflight: '',
       gpustack_affinity_max_inflight_bytes: '',
+      gpustack_affinity_long_prefill_bytes: '',
     });
     // 重置密钥模式状态
     setKeyMode('append');
@@ -2061,6 +2069,8 @@ const EditChannelModal = (props) => {
         Number(localInputs.gpustack_affinity_max_inflight) || 0,
       gpustack_affinity_max_inflight_bytes:
         Number(localInputs.gpustack_affinity_max_inflight_bytes) || 0,
+      gpustack_affinity_long_prefill_bytes:
+        Number(localInputs.gpustack_affinity_long_prefill_bytes) || 0,
     };
     localInputs.setting = JSON.stringify(channelExtraSettings);
 
@@ -2152,6 +2162,7 @@ const EditChannelModal = (props) => {
     delete localInputs.gpustack_affinity_key_gjson;
     delete localInputs.gpustack_affinity_max_inflight;
     delete localInputs.gpustack_affinity_max_inflight_bytes;
+    delete localInputs.gpustack_affinity_long_prefill_bytes;
     delete localInputs.is_enterprise_account;
     // 方舟素材库的值已经由 handleChannelOtherSettingsChange 写进 settings
     delete localInputs.model_alias_keep_internal;
@@ -3425,6 +3436,21 @@ const EditChannelModal = (props) => {
                         }
                         extraText={t(
                           '按请求体总长度估算在飞上下文，防大上下文并发把单实例 KV 打满。0/留空 = 默认 3145728（3MB）；填 -1 关闭',
+                        )}
+                      />
+                      <Form.Input
+                        field='gpustack_affinity_long_prefill_bytes'
+                        label={t('长首次计算字节阈值（可选）')}
+                        placeholder='262144'
+                        type='number'
+                        onChange={(value) =>
+                          handleChannelSettingsChange(
+                            'gpustack_affinity_long_prefill_bytes',
+                            value,
+                          )
+                        }
+                        extraText={t(
+                          '达到阈值的请求首次计算期间，后续请求优先溢出到次选实例；首个响应 chunk 或请求结束后恢复。0/留空 = 默认 262144（256KB）；填 -1 关闭',
                         )}
                       />
                     </>

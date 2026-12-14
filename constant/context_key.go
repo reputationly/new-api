@@ -132,6 +132,10 @@ const (
 	// 改走网关时提前调一次——那次失败不该给实例记在飞账。
 	ContextKeyGPUStackAffinityDone ContextKey = "gpustack_affinity_done"
 
+	// ContextKeyGPUStackAffinityPrefillDone 长首次计算标记的清除函数。
+	// 首个响应 chunk、请求结束、错误与直连回退都可能触发它；实现必须幂等。
+	ContextKeyGPUStackAffinityPrefillDone ContextKey = "gpustack_affinity_prefill_done"
+
 	// ContextKeyContinuationSnapshot 续写(video-extension)的预处理结果。
 	//
 	// 中间件在提交阶段算完(源片时长、生成段秒数、总时长)后挂在这里,任务落库时由

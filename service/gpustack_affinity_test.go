@@ -2,12 +2,18 @@ package service
 
 import (
 	"fmt"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/alicebob/miniredis/v2/server"
+	"github.com/gin-gonic/gin"
 )
 
 func msg(role, content string) dto.Message {
@@ -30,6 +36,17 @@ func resetGPUMemLoad() {
 	gpustackMem.mu.Lock()
 	defer gpustackMem.mu.Unlock()
 	gpustackMem.entries = map[string]map[string]gpustackMemLoadEntry{}
+}
+
+func resetGPUPrefillMem() {
+	gpustackPrefillMem.mu.Lock()
+	defer gpustackPrefillMem.mu.Unlock()
+	gpustackPrefillMem.entries = map[string]map[string]time.Time{}
+}
+
+func resetGPUStackAffinityTestState() {
+	resetGPUMemLoad()
+	resetGPUPrefillMem()
 }
 
 // 亲和键必须在多轮之间不变，否则第二轮就会换实例、前缀缓存全废。
@@ -250,12 +267,12 @@ func TestPickSpillsOnInflightCount(t *testing.T) {
 	for i := 0; i < 6; i++ {
 		gpustackLoadAcquire(ranked[0].hashKey(), gpustackLoadMember(fmt.Sprintf("r%d", i), 1))
 	}
-	picked, spilled, _ := gpustackPickWithLoad(insts, "会话", 6, 3*1024*1024)
+	picked, spilled, _ := gpustackPickWithLoad(insts, "会话", 6, 3*1024*1024, false)
 	if !spilled || picked != ranked[1] {
 		t.Fatalf("首选在飞满时应溢出到次选 %+v，实际 %+v spilled=%v", ranked[1], picked, spilled)
 	}
 	gpustackLoadRelease(ranked[0].hashKey(), gpustackLoadMember("r0", 1))
-	picked, spilled, _ = gpustackPickWithLoad(insts, "会话", 6, 3*1024*1024)
+	picked, spilled, _ = gpustackPickWithLoad(insts, "会话", 6, 3*1024*1024, false)
 	if spilled || picked != ranked[0] {
 		t.Fatalf("释放后应回到首选 %+v，实际 %+v spilled=%v", ranked[0], picked, spilled)
 	}
@@ -267,7 +284,7 @@ func TestPickSpillsOnInflightBytes(t *testing.T) {
 	insts := instances(4)
 	ranked := gpustackRankInstances(insts, "会话")
 	gpustackLoadAcquire(ranked[0].hashKey(), gpustackLoadMember("big", 4*1024*1024))
-	picked, spilled, _ := gpustackPickWithLoad(insts, "会话", 6, 3*1024*1024)
+	picked, spilled, _ := gpustackPickWithLoad(insts, "会话", 6, 3*1024*1024, false)
 	if !spilled || picked != ranked[1] {
 		t.Fatalf("首选在飞字节超限时应溢出到次选 %+v，实际 %+v spilled=%v", ranked[1], picked, spilled)
 	}
@@ -286,7 +303,7 @@ func TestPickLeastLoadedWhenAllSaturated(t *testing.T) {
 		}
 		gpustackLoadAcquire(inst.hashKey(), gpustackLoadMember(fmt.Sprintf("r%d", i), bytes))
 	}
-	picked, spilled, _ := gpustackPickWithLoad(insts, "会话", 6, 3*1024*1024)
+	picked, spilled, _ := gpustackPickWithLoad(insts, "会话", 6, 3*1024*1024, false)
 	if !spilled || picked != ranked[2] {
 		t.Fatalf("全饱和时应选最轻的 %+v，实际 %+v spilled=%v", ranked[2], picked, spilled)
 	}
@@ -298,7 +315,7 @@ func TestPickPureAffinityWhenCapsDisabled(t *testing.T) {
 	insts := instances(4)
 	ranked := gpustackRankInstances(insts, "会话")
 	gpustackLoadAcquire(ranked[0].hashKey(), gpustackLoadMember("big", 1<<62))
-	picked, spilled, _ := gpustackPickWithLoad(insts, "会话", -1, -1)
+	picked, spilled, _ := gpustackPickWithLoad(insts, "会话", -1, -1, false)
 	if spilled || picked != ranked[0] {
 		t.Fatalf("阈值全关时应无条件选首选 %+v，实际 %+v spilled=%v", ranked[0], picked, spilled)
 	}
@@ -433,6 +450,173 @@ func TestContentKeySkipsMediaOnlyContent(t *testing.T) {
 	}})
 	if k := gpustackAffinityContentKey([]dto.Message{m}); k != "" {
 		t.Fatalf("纯图片消息不该产生键，实际 %q", k)
+	}
+}
+
+func prefillTestContext() *gin.Context {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	return c
+}
+
+// 活跃长首次计算标记与在飞计数一样让首选饱和：同键请求应溢出到 HRW 次选。
+func TestPickSpillsOnActivePrefillMark(t *testing.T) {
+	resetGPUStackAffinityTestState()
+	insts := instances(4)
+	ranked := gpustackRankInstances(insts, "会话")
+	gpustackPrefillMark(ranked[0].hashKey(), "long-req", time.Now().Add(time.Minute))
+	picked, spilled, hint := gpustackPickWithLoad(insts, "会话", 6, 3*1024*1024, true)
+	if !spilled || picked != ranked[1] {
+		t.Fatalf("长首次计算中应溢出到次选 %+v，实际 %+v spilled=%v", ranked[1], picked, spilled)
+	}
+	if !strings.Contains(hint, "首选实例正在做长首次计算") {
+		t.Fatalf("溢出提示缺少长首次计算原因: %q", hint)
+	}
+}
+
+// 首个响应 chunk 到达时清除标记；清掉后同键应重新钉回首选。
+func TestPrefillMarkClearedByFirstToken(t *testing.T) {
+	resetGPUStackAffinityTestState()
+	insts := instances(4)
+	ranked := gpustackRankInstances(insts, "会话")
+	key := ranked[0].hashKey()
+	gpustackPrefillMark(key, "long-req", time.Now().Add(time.Minute))
+	c := prefillTestContext()
+	common.SetContextKey(c, constant.ContextKeyGPUStackAffinityPrefillDone, func() {
+		gpustackPrefillClear(key, "long-req")
+	})
+	GPUStackAffinityFirstToken(c)
+	GPUStackAffinityFirstToken(c)
+	if gpustackPrefillActive(key) {
+		t.Fatal("FirstToken 后标记仍活跃")
+	}
+	picked, spilled, _ := gpustackPickWithLoad(insts, "会话", 6, 3*1024*1024, true)
+	if spilled || picked != ranked[0] {
+		t.Fatalf("清除后应回到首选 %+v，实际 %+v spilled=%v", ranked[0], picked, spilled)
+	}
+}
+
+// 请求结束路径同样清除标记，覆盖非流式、错误与客户端中断。
+func TestPrefillMarkClearedByDone(t *testing.T) {
+	resetGPUStackAffinityTestState()
+	insts := instances(4)
+	ranked := gpustackRankInstances(insts, "会话")
+	key := ranked[0].hashKey()
+	gpustackPrefillMark(key, "long-req", time.Now().Add(time.Minute))
+	c := prefillTestContext()
+	common.SetContextKey(c, constant.ContextKeyGPUStackAffinityPrefillDone, func() {
+		gpustackPrefillClear(key, "long-req")
+	})
+	GPUStackAffinityDone(c)
+	if gpustackPrefillActive(key) {
+		t.Fatal("Done 后标记仍活跃")
+	}
+	picked, spilled, _ := gpustackPickWithLoad(insts, "会话", 6, 3*1024*1024, true)
+	if spilled || picked != ranked[0] {
+		t.Fatalf("Done 清除后应回到首选 %+v，实际 %+v spilled=%v", ranked[0], picked, spilled)
+	}
+}
+
+// 过期 deadline 在进程内后端不再视为活跃。
+func TestPrefillExpiredDeadlineMemoryBackend(t *testing.T) {
+	resetGPUStackAffinityTestState()
+	prevRDB, prevEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = nil, false
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = prevRDB, prevEnabled })
+	gpustackPrefillMark("model-7-1", "old", time.Now().Add(-time.Second))
+	if gpustackPrefillActive("model-7-1") {
+		t.Fatal("过期的进程内标记仍活跃")
+	}
+}
+
+// 过期 deadline 在 Redis 后端也会被清掉。miniredis 用真实时钟，过去时间立即可测。
+func TestPrefillExpiredDeadlineRedisBackend(t *testing.T) {
+	withRedis(t)
+	gpustackPrefillMark("model-7-1", "old", time.Now().Add(-time.Second))
+	if gpustackPrefillActive("model-7-1") {
+		t.Fatal("过期的 Redis 标记仍活跃")
+	}
+}
+
+// 阈值语义：低于不标，达到就标，负数完全关闭；0 走 256KB 默认。
+func TestLongPrefillThreshold(t *testing.T) {
+	base := dto.ChannelSettings{}
+	if !gpustackAffinityShouldMarkPrefill(base, gpustackAffinityDefaultLongPrefillBytes) {
+		t.Fatal("默认阈值处应标记")
+	}
+	if gpustackAffinityShouldMarkPrefill(base, gpustackAffinityDefaultLongPrefillBytes-1) {
+		t.Fatal("默认阈值以下不应标记")
+	}
+	custom := dto.ChannelSettings{GPUStackAffinityLongPrefillBytes: 1024}
+	if !gpustackAffinityShouldMarkPrefill(custom, 1024) || gpustackAffinityShouldMarkPrefill(custom, 1023) {
+		t.Fatal("自定义阈值边界错误")
+	}
+	disabled := dto.ChannelSettings{GPUStackAffinityLongPrefillBytes: -1}
+	if gpustackAffinityShouldMarkPrefill(disabled, 1<<62) {
+		t.Fatal("负数阈值应完全关闭长首次计算标记")
+	}
+}
+
+// 所有实例都在长首次计算时仍要服务：退到在飞字节最少的实例。
+func TestPickLeastBytesWhenAllPrefilling(t *testing.T) {
+	resetGPUStackAffinityTestState()
+	insts := instances(4)
+	ranked := gpustackRankInstances(insts, "会话")
+	for i, inst := range ranked {
+		gpustackPrefillMark(inst.hashKey(), fmt.Sprintf("p%d", i), time.Now().Add(time.Minute))
+		bytes := int64(3*1024*1024 + i*1024)
+		if i == 2 {
+			bytes = 1024
+		}
+		gpustackLoadAcquire(inst.hashKey(), gpustackLoadMember(fmt.Sprintf("l%d", i), bytes))
+	}
+	picked, spilled, _ := gpustackPickWithLoad(insts, "会话", 6, 3*1024*1024, true)
+	if !spilled || picked != ranked[2] {
+		t.Fatalf("全部长首次计算时应选字节最少的 %+v，实际 %+v spilled=%v", ranked[2], picked, spilled)
+	}
+}
+
+// 两个在飞上限都关闭时，长首次计算检查仍必须生效。
+func TestPrefillCheckWorksWhenCapsDisabled(t *testing.T) {
+	resetGPUStackAffinityTestState()
+	insts := instances(4)
+	ranked := gpustackRankInstances(insts, "会话")
+	gpustackPrefillMark(ranked[0].hashKey(), "long-req", time.Now().Add(time.Minute))
+	picked, spilled, _ := gpustackPickWithLoad(insts, "会话", -1, -1, true)
+	if !spilled || picked != ranked[1] {
+		t.Fatalf("阈值全关时长首次计算仍应溢出到 %+v，实际 %+v spilled=%v", ranked[1], picked, spilled)
+	}
+}
+
+// Redis 后端只使用 Redis 3.0 可用的四个 ZSET 命令。
+func TestPrefillRedisBackendUsesRedis30Commands(t *testing.T) {
+	mr := withRedis(t)
+	var mu sync.Mutex
+	commands := map[string]int{}
+	mr.Server().SetPreHook(func(_ *server.Peer, cmd string, args ...string) bool {
+		mu.Lock()
+		commands[strings.ToLower(cmd)]++
+		mu.Unlock()
+		return false
+	})
+
+	b := gpustackRedisPrefill{}
+	deadline := time.Now().Add(time.Minute)
+	b.mark("model-7-1", "req", deadline)
+	_ = b.active("model-7-1")
+	b.clear("model-7-1", "req")
+
+	allowed := map[string]bool{
+		"zadd": true, "zrem": true, "zremrangebyscore": true, "zcard": true,
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(commands) == 0 {
+		t.Fatal("没有记录到 Redis 命令")
+	}
+	for cmd := range commands {
+		if !allowed[cmd] {
+			t.Errorf("Redis 后端使用了非允许命令 %q", cmd)
+		}
 	}
 }
 

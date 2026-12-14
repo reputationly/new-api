@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 )
 
@@ -290,6 +292,78 @@ func TestAffinityHeaderEndToEndIsStableAcrossTurns(t *testing.T) {
 	}
 	if len(seen) < 3 {
 		t.Errorf("60 段不同对话只落到 %d 个实例，分布过于集中", len(seen))
+	}
+}
+
+func longPrefillIntegrationServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"items":[
+		  {"id":1,"model_id":7,"state":"running","model_name":"m","worker_ip":"10.0.0.1","port":40001}
+		]}`))
+	}))
+}
+
+// BaseURL 的完整记账路径：达到阈值的请求必须真的给选中实例打标记，并把幂等
+// 清除函数挂到 context；首个响应 chunk 清除后实例恢复可选。这里两个在飞上限
+// 都关闭，顺便守住「prefill 检查不依赖在飞阈值」的集成路径。
+func TestBaseURLMarksLongPrefillAndFirstTokenClears(t *testing.T) {
+	resetGPUStackCache()
+	resetGPUStackAffinityTestState()
+	srv := longPrefillIntegrationServer(t)
+	defer srv.Close()
+	waitForInstances(t, 15, srv.URL, "k", 1)
+
+	setting := dto.ChannelSettings{
+		GPUStackAffinity: true, GPUStackAffinityKey: "k",
+		GPUStackAffinityMaxInflight: -1, GPUStackAffinityMaxInflightBytes: -1,
+		GPUStackAffinityLongPrefillBytes: 10,
+	}
+	c := prefillTestContext()
+	req := &dto.GeneralOpenAIRequest{Messages: []dto.Message{msg("user", "一段超过十字节的长输入")}}
+	if got := GPUStackAffinityBaseURL(c, setting, 15, srv.URL, "m", req); got == "" {
+		t.Fatal("长输入仍应返回直连实例")
+	}
+	if !gpustackPrefillActive("model-7-1") {
+		t.Fatal("达到阈值后实例没有活跃长首次计算标记")
+	}
+	if _, ok := common.GetContextKey(c, constant.ContextKeyGPUStackAffinityPrefillDone); !ok {
+		t.Fatal("context 缺少长首次计算清除函数")
+	}
+	GPUStackAffinityFirstToken(c)
+	if gpustackPrefillActive("model-7-1") {
+		t.Fatal("FirstToken 后标记仍活跃")
+	}
+}
+
+// 低于阈值不打标记；负数配置即使输入很长也完全关闭该机制。
+func TestBaseURLLongPrefillThresholdAndDisableIntegration(t *testing.T) {
+	for name, tc := range map[string]struct {
+		threshold int64
+		wantMark  bool
+	}{
+		"低于阈值": {threshold: 1024, wantMark: false},
+		"负数关闭": {threshold: -1, wantMark: false},
+		"达到阈值": {threshold: 10, wantMark: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			resetGPUStackCache()
+			resetGPUStackAffinityTestState()
+			srv := longPrefillIntegrationServer(t)
+			defer srv.Close()
+			waitForInstances(t, 15, srv.URL, "k", 1)
+			setting := dto.ChannelSettings{
+				GPUStackAffinity: true, GPUStackAffinityKey: "k",
+				GPUStackAffinityLongPrefillBytes: tc.threshold,
+			}
+			req := &dto.GeneralOpenAIRequest{Messages: []dto.Message{msg("user", "一段超过十字节的长输入")}}
+			if got := GPUStackAffinityBaseURL(nil, setting, 15, srv.URL, "m", req); got == "" {
+				t.Fatal("应返回直连实例")
+			}
+			if got := gpustackPrefillActive("model-7-1"); got != tc.wantMark {
+				t.Fatalf("标记活跃 = %v，期望 %v", got, tc.wantMark)
+			}
+		})
 	}
 }
 

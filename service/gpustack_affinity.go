@@ -234,15 +234,31 @@ func GPUStackAffinityBaseURL(
 		return ""
 	}
 	maxInflight, maxBytes := gpustackAffinityCaps(setting)
-	picked, spilled, hint := gpustackPickWithLoad(instances, affKey, maxInflight, maxBytes)
+	prefillThreshold := gpustackAffinityLongPrefillThreshold(setting)
+	prefillEnabled := prefillThreshold >= 0
+	picked, spilled, hint := gpustackPickWithLoad(instances, affKey, maxInflight, maxBytes, prefillEnabled)
+	promptBytes := gpustackPromptBytes(c, request)
+	requestID := ""
+	needRequestID := (c != nil && (maxInflight >= 0 || maxBytes >= 0)) || (prefillEnabled && promptBytes >= prefillThreshold)
+	if needRequestID {
+		requestID = gpustackAffinityRequestID(c)
+	}
 	// 只有需要溢出判断时才记账：两维都关就是纯亲和，省掉每次请求的读写。
 	// 没有 context 就没有收尾钩子的落点（内部测试路径），不记账。
 	if c != nil && (maxInflight >= 0 || maxBytes >= 0) {
-		member := gpustackLoadMember(gpustackAffinityRequestID(c), gpustackPromptBytes(c, request))
+		member := gpustackLoadMember(requestID, promptBytes)
 		gpustackLoadAcquire(picked.hashKey(), member)
 		var once sync.Once
 		done := func() { once.Do(func() { gpustackLoadRelease(picked.hashKey(), member) }) }
 		common.SetContextKey(c, appconstant.ContextKeyGPUStackAffinityDone, done)
+	}
+	if gpustackAffinityShouldMarkPrefill(setting, promptBytes) {
+		gpustackPrefillMark(picked.hashKey(), requestID, time.Now().Add(gpustackAffinityPrefillDuration(promptBytes)))
+		if c != nil {
+			var once sync.Once
+			done := func() { once.Do(func() { gpustackPrefillClear(picked.hashKey(), requestID) }) }
+			common.SetContextKey(c, appconstant.ContextKeyGPUStackAffinityPrefillDone, done)
+		}
 	}
 	target := picked.DirectBaseURL()
 	entrySuffix := ""
@@ -273,6 +289,22 @@ func gpustackAffinityEntryPath(c *gin.Context) string {
 	return c.Request.URL.Path
 }
 
+// GPUStackAffinityFirstToken 在长 prefill 的首个响应 chunk 到达时清除标记。
+// 它可能被流式扫描器逐 chunk 调用，所以读取后立刻置空，重复调用是零成本 no-op。
+func GPUStackAffinityFirstToken(c *gin.Context) {
+	if c == nil {
+		return
+	}
+	v, ok := common.GetContextKey(c, appconstant.ContextKeyGPUStackAffinityPrefillDone)
+	if !ok {
+		return
+	}
+	common.SetContextKey(c, appconstant.ContextKeyGPUStackAffinityPrefillDone, nil)
+	if done, ok := v.(func()); ok && done != nil {
+		done()
+	}
+}
+
 // GPUStackAffinityDone 释放在飞计数。三条文本入口（TextHelper / ClaudeHelper /
 // ResponsesHelper 的 chat 转换分支）都在函数返回处 defer 调用；DoApiRequest
 // 放弃直连改走网关时也会提前调用。重复调用安全。
@@ -280,6 +312,7 @@ func GPUStackAffinityDone(c *gin.Context) {
 	if c == nil {
 		return
 	}
+	GPUStackAffinityFirstToken(c)
 	v, ok := common.GetContextKey(c, appconstant.ContextKeyGPUStackAffinityDone)
 	if !ok {
 		return
@@ -317,7 +350,7 @@ func gpustackAffinityRequestID(c *gin.Context) string {
 // gpustackPromptBytes 用原始请求体长度估计在飞上下文体量。比逐字段相加准
 // （messages/tools/system 全覆盖），且 BodyStorage 本来就有缓存，几乎免费。
 func gpustackPromptBytes(c *gin.Context, req *dto.GeneralOpenAIRequest) int64 {
-	if c != nil {
+	if c != nil && c.Request != nil {
 		if storage, err := common.GetBodyStorage(c); err == nil {
 			if body, err := storage.Bytes(); err == nil && len(body) > 0 {
 				return int64(len(body))
@@ -518,28 +551,32 @@ func gpustackPickInstance(instances []GPUStackInstance, key string) GPUStackInst
 }
 
 // gpustackPickWithLoad 有界负载的一致性哈希：按 HRW 名次取第一个未超在飞阈值
-// 的实例；全部超限时取在飞字节最少的那个（退化成 least-loaded，不为亲和牺牲
-// 可用性）。hint 是首选实例的负载描述，供溢出日志用。
+// 且没有活跃长首次计算标记的实例；全部饱和时取在飞字节最少的那个（退化成
+// least-loaded，不为亲和牺牲可用性）。hint 是首选实例的负载描述，供溢出日志用。
 func gpustackPickWithLoad(
-	instances []GPUStackInstance, key string, maxInflight, maxBytes int64,
+	instances []GPUStackInstance, key string, maxInflight, maxBytes int64, prefillEnabled bool,
 ) (picked GPUStackInstance, spilled bool, hint string) {
 	ranked := gpustackRankInstances(instances, key)
-	if maxInflight < 0 && maxBytes < 0 {
+	if maxInflight < 0 && maxBytes < 0 && !prefillEnabled {
 		return ranked[0], false, ""
 	}
 	leastIdx, leastBytes := 0, int64(-1)
 	firstLoad := ""
 	for i, inst := range ranked {
 		count, bytes := gpustackLoadSnapshot(inst.hashKey())
+		prefilling := prefillEnabled && gpustackPrefillActive(inst.hashKey())
 		if i == 0 {
 			firstLoad = fmt.Sprintf("在飞 %d 请求 / %.1fMB", count, float64(bytes)/1048576)
+			if prefilling {
+				firstLoad = "首选实例正在做长首次计算，" + firstLoad
+			}
 		}
 		if leastBytes < 0 || bytes < leastBytes {
 			leastIdx, leastBytes = i, bytes
 		}
 		underCount := maxInflight < 0 || count < maxInflight
 		underBytes := maxBytes < 0 || bytes < maxBytes
-		if underCount && underBytes {
+		if !prefilling && underCount && underBytes {
 			return inst, i > 0, firstLoad
 		}
 	}
