@@ -71,8 +71,9 @@ type ChannelSettings struct {
 	// 总长做上下文代理。0 = 默认 3MB（约「在飞 ≤2 个大会话」，按线上实测
 	// KV 饱和点反推）；负数 = 关闭该维度。两维都关才退化成纯亲和。
 	GPUStackAffinityMaxInflightBytes int64 `json:"gpustack_affinity_max_inflight_bytes,omitempty"`
-	// GPUStackAffinityLongPrefillBytes 长首次计算阈值，用请求体总长估算。
-	// 达到阈值的请求会给选中实例打一个短寿命标记；标记期间其它请求优先溢出到
+	// GPUStackAffinityLongPrefillBytes 长首次计算阈值，按同一亲和会话本轮相对上一轮的
+	// 请求体增量估算（新会话或上下文收缩时按整轮计）。达到阈值的请求会给选中实例打一个
+	// 短寿命标记；标记期间其它请求优先溢出到
 	// HRW 次选实例，首个响应 chunk 或请求结束时清除。0 = 默认 256KB；负数 = 关闭。
 	GPUStackAffinityLongPrefillBytes int64 `json:"gpustack_affinity_long_prefill_bytes,omitempty"`
 }

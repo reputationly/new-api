@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"hash/fnv"
 	"strconv"
 	"sync"
 	"time"
@@ -25,7 +26,9 @@ import (
 
 const (
 	gpustackPrefillRedisNamespace = "new-api:gpustack_affinity_prefill:v1"
+	gpustackSeenRedisNamespace    = "new-api:gpustack_affinity_seen:v1"
 	gpustackPrefillRedisTimeout   = time.Second
+	gpustackSeenTTL               = time.Hour
 	// gpustackAffinityDefaultLongPrefillBytes 默认把约 85k token 以上的请求视为
 	// 长首次计算（按约 3 字节/token 估算）。
 	gpustackAffinityDefaultLongPrefillBytes = 256 * 1024
@@ -116,6 +119,98 @@ func (b *gpustackMemPrefill) clear(instKey, member string) {
 			delete(b.entries, instKey)
 		}
 	}
+}
+
+type gpustackSeenBackend interface {
+	load(affKey string) (int64, bool)
+	store(affKey string, promptBytes int64)
+}
+
+func gpustackSeenHash(affKey string) string {
+	h := fnv.New64a()
+	_, _ = h.Write([]byte(affKey))
+	return strconv.FormatUint(h.Sum64(), 16)
+}
+
+type gpustackRedisSeen struct{}
+
+func (gpustackRedisSeen) key(affKey string) string {
+	return gpustackSeenRedisNamespace + ":" + gpustackSeenHash(affKey)
+}
+
+func (b gpustackRedisSeen) load(affKey string) (int64, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), gpustackPrefillRedisTimeout)
+	defer cancel()
+	value, err := common.RDB.Get(ctx, b.key(affKey)).Result()
+	if err != nil {
+		return 0, false
+	}
+	n, err := strconv.ParseInt(value, 10, 64)
+	return n, err == nil
+}
+
+func (b gpustackRedisSeen) store(affKey string, promptBytes int64) {
+	ctx, cancel := context.WithTimeout(context.Background(), gpustackPrefillRedisTimeout)
+	defer cancel()
+	_ = common.RDB.Set(ctx, b.key(affKey), strconv.FormatInt(promptBytes, 10), gpustackSeenTTL).Err()
+}
+
+type gpustackMemSeenEntry struct {
+	promptBytes int64
+	expiresAt   time.Time
+}
+
+type gpustackMemSeen struct {
+	mu      sync.Mutex
+	entries map[string]gpustackMemSeenEntry
+}
+
+var gpustackSeenMem = &gpustackMemSeen{entries: map[string]gpustackMemSeenEntry{}}
+
+func (b *gpustackMemSeen) load(affKey string) (int64, bool) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	key := gpustackSeenHash(affKey)
+	entry, ok := b.entries[key]
+	if !ok {
+		return 0, false
+	}
+	if !time.Now().Before(entry.expiresAt) {
+		delete(b.entries, key)
+		return 0, false
+	}
+	return entry.promptBytes, true
+}
+
+func (b *gpustackMemSeen) store(affKey string, promptBytes int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.entries[gpustackSeenHash(affKey)] = gpustackMemSeenEntry{
+		promptBytes: promptBytes,
+		expiresAt:   time.Now().Add(gpustackSeenTTL),
+	}
+}
+
+func gpustackSeenBackendNow() gpustackSeenBackend {
+	if common.RedisEnabled && common.RDB != nil {
+		return gpustackRedisSeen{}
+	}
+	return gpustackSeenMem
+}
+
+// gpustackPrefillIncrementalBytes 返回同一亲和会话本轮相对上一轮的请求体增量，
+// 并把本轮体量记作下一轮基线。线上长会话前缀命中率很高，整轮请求体几乎总是超过
+// 阈值；真正需要重算的只是新增尾部。上下文收缩或记录过期时按整轮计，宁可多 spill
+// 一次也不漏掉真实的长首次计算。
+func gpustackPrefillIncrementalBytes(affKey string, promptBytes int64) int64 {
+	backend := gpustackSeenBackendNow()
+	previous, ok := backend.load(affKey)
+	delta := promptBytes
+	if ok && promptBytes >= previous {
+		delta = promptBytes - previous
+	}
+	backend.store(affKey, promptBytes)
+	return delta
 }
 
 func gpustackPrefillBackendNow() gpustackPrefillBackend {

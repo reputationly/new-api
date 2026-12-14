@@ -238,8 +238,12 @@ func GPUStackAffinityBaseURL(
 	prefillEnabled := prefillThreshold >= 0
 	picked, spilled, hint := gpustackPickWithLoad(instances, affKey, maxInflight, maxBytes, prefillEnabled)
 	promptBytes := gpustackPromptBytes(c, request)
+	prefillBytes := promptBytes
+	if prefillEnabled {
+		prefillBytes = gpustackPrefillIncrementalBytes(affKey, promptBytes)
+	}
 	requestID := ""
-	needRequestID := (c != nil && (maxInflight >= 0 || maxBytes >= 0)) || (prefillEnabled && promptBytes >= prefillThreshold)
+	needRequestID := (c != nil && (maxInflight >= 0 || maxBytes >= 0)) || (prefillEnabled && prefillBytes >= prefillThreshold)
 	if needRequestID {
 		requestID = gpustackAffinityRequestID(c)
 	}
@@ -252,8 +256,8 @@ func GPUStackAffinityBaseURL(
 		done := func() { once.Do(func() { gpustackLoadRelease(picked.hashKey(), member) }) }
 		common.SetContextKey(c, appconstant.ContextKeyGPUStackAffinityDone, done)
 	}
-	if gpustackAffinityShouldMarkPrefill(setting, promptBytes) {
-		gpustackPrefillMark(picked.hashKey(), requestID, time.Now().Add(gpustackAffinityPrefillDuration(promptBytes)))
+	if gpustackAffinityShouldMarkPrefill(setting, prefillBytes) {
+		gpustackPrefillMark(picked.hashKey(), requestID, time.Now().Add(gpustackAffinityPrefillDuration(prefillBytes)))
 		if c != nil {
 			var once sync.Once
 			done := func() { once.Do(func() { gpustackPrefillClear(picked.hashKey(), requestID) }) }
@@ -292,17 +296,7 @@ func gpustackAffinityEntryPath(c *gin.Context) string {
 // GPUStackAffinityFirstToken 在长 prefill 的首个响应 chunk 到达时清除标记。
 // 它可能被流式扫描器逐 chunk 调用，所以读取后立刻置空，重复调用是零成本 no-op。
 func GPUStackAffinityFirstToken(c *gin.Context) {
-	if c == nil {
-		return
-	}
-	v, ok := common.GetContextKey(c, appconstant.ContextKeyGPUStackAffinityPrefillDone)
-	if !ok {
-		return
-	}
-	common.SetContextKey(c, appconstant.ContextKeyGPUStackAffinityPrefillDone, nil)
-	if done, ok := v.(func()); ok && done != nil {
-		done()
-	}
+	common.RunContextFuncOnce(c, appconstant.ContextKeyGPUStackAffinityPrefillDone)
 }
 
 // GPUStackAffinityDone 释放在飞计数。三条文本入口（TextHelper / ClaudeHelper /

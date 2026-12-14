@@ -42,6 +42,9 @@ func resetGPUPrefillMem() {
 	gpustackPrefillMem.mu.Lock()
 	defer gpustackPrefillMem.mu.Unlock()
 	gpustackPrefillMem.entries = map[string]map[string]time.Time{}
+	gpustackSeenMem.mu.Lock()
+	defer gpustackSeenMem.mu.Unlock()
+	gpustackSeenMem.entries = map[string]gpustackMemSeenEntry{}
 }
 
 func resetGPUStackAffinityTestState() {
@@ -554,6 +557,43 @@ func TestLongPrefillThreshold(t *testing.T) {
 	if gpustackAffinityShouldMarkPrefill(disabled, 1<<62) {
 		t.Fatal("负数阈值应完全关闭长首次计算标记")
 	}
+}
+
+func assertPrefillIncrementalSequence(t *testing.T, affKey string) {
+	t.Helper()
+	setting := dto.ChannelSettings{}
+	first := gpustackPrefillIncrementalBytes(affKey, 600*1024)
+	if !gpustackAffinityShouldMarkPrefill(setting, first) {
+		t.Fatalf("首轮 600KB 应标记，增量 %d", first)
+	}
+	smallFollowup := gpustackPrefillIncrementalBytes(affKey, 610*1024)
+	if gpustackAffinityShouldMarkPrefill(setting, smallFollowup) {
+		t.Fatalf("610KB 续轮只新增 10KB，不应标记，增量 %d", smallFollowup)
+	}
+	largeFollowup := gpustackPrefillIncrementalBytes(affKey, 900*1024)
+	if !gpustackAffinityShouldMarkPrefill(setting, largeFollowup) {
+		t.Fatalf("900KB 续轮新增 290KB，应标记，增量 %d", largeFollowup)
+	}
+	shrunkFollowup := gpustackPrefillIncrementalBytes(affKey, 400*1024)
+	if !gpustackAffinityShouldMarkPrefill(setting, shrunkFollowup) {
+		t.Fatalf("上下文收缩到 400KB 应按整轮计并标记，增量 %d", shrunkFollowup)
+	}
+}
+
+// 长首次计算的触发量是同会话本轮增量，而不是整轮请求体：线上 98% 前缀命中时，
+// 整轮 body 几乎永远超阈值，但真实要算的常常只有很小一段新增尾部。
+func TestPrefillIncrementalTriggerMemoryBackend(t *testing.T) {
+	resetGPUStackAffinityTestState()
+	prevRDB, prevEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = nil, false
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = prevRDB, prevEnabled })
+	assertPrefillIncrementalSequence(t, "增量会话-memory")
+}
+
+func TestPrefillIncrementalTriggerRedisBackend(t *testing.T) {
+	resetGPUStackAffinityTestState()
+	withRedis(t)
+	assertPrefillIncrementalSequence(t, "增量会话-redis")
 }
 
 // 所有实例都在长首次计算时仍要服务：退到在飞字节最少的实例。

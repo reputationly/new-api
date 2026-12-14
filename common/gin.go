@@ -162,6 +162,22 @@ func GetContextKey(c *gin.Context, key constant.ContextKey) (any, bool) {
 	return c.Get(string(key))
 }
 
+// RunContextFuncOnce reads a func() context value, clears the key, then runs it.
+// Clearing before running makes repeat calls cheap no-ops even if the function re-enters.
+func RunContextFuncOnce(c *gin.Context, key constant.ContextKey) {
+	if c == nil {
+		return
+	}
+	value, ok := GetContextKey(c, key)
+	if !ok {
+		return
+	}
+	SetContextKey(c, key, nil)
+	if done, ok := value.(func()); ok && done != nil {
+		done()
+	}
+}
+
 func GetContextKeyString(c *gin.Context, key constant.ContextKey) string {
 	return c.GetString(string(key))
 }
