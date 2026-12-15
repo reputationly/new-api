@@ -110,6 +110,72 @@ func TestChannelAffinityMessageContentMissingOrNonArrayMessages(t *testing.T) {
 	}
 }
 
+// 首轮只有一条 user 消息（没有 system）：第二轮重发历史多了 assistant，
+// 会话标识仍必须与首轮一致。
+func TestChannelAffinityMessageContentStableWithoutSystemFromFirstTurn(t *testing.T) {
+	turn1 := []map[string]interface{}{
+		channelAffinityMessageTextMessage("user", "任务A"),
+	}
+	turn2 := append(append([]map[string]interface{}{}, turn1...),
+		channelAffinityMessageTextMessage("assistant", "第一轮回答"),
+		channelAffinityMessageTextMessage("user", "继续"),
+	)
+	payload := func(messages []map[string]interface{}) []byte {
+		return channelAffinityMessageBody(t, map[string]interface{}{
+			"model":    "deepseek-v4-1-flash-1017",
+			"messages": messages,
+		})
+	}
+	v1 := extractMessageContentAffinityForTest(t, payload(turn1))
+	v2 := extractMessageContentAffinityForTest(t, payload(turn2))
+	require.NotEmpty(t, v1)
+	require.Equal(t, v1, v2)
+}
+
+// /v1/messages 的 system 在顶层、不在 messages 里：首轮只有一条 user 时，
+// 第二轮带 assistant 历史也不能让会话标识漂移。
+func TestChannelAffinityMessageContentStableForClaudeTopLevelSystem(t *testing.T) {
+	turn1 := []map[string]interface{}{
+		channelAffinityMessageTextMessage("user", "任务A"),
+	}
+	turn2 := append(append([]map[string]interface{}{}, turn1...),
+		channelAffinityMessageTextMessage("assistant", "第一轮回答"),
+		channelAffinityMessageTextMessage("user", "继续"),
+	)
+	bodyFor := func(messages []map[string]interface{}) []byte {
+		return channelAffinityMessageBody(t, map[string]interface{}{
+			"model":    "deepseek-v4-1-flash-1017",
+			"system":   []map[string]interface{}{{"type": "text", "text": "共享系统提示"}},
+			"messages": messages,
+		})
+	}
+	src := operation_setting.ChannelAffinityKeySource{Type: "message_content"}
+	c1 := channelAffinityMessageBodyContext(t, "/v1/messages", bodyFor(turn1))
+	c2 := channelAffinityMessageBodyContext(t, "/v1/messages", bodyFor(turn2))
+	v1 := extractChannelAffinityValue(c1, src)
+	v2 := extractChannelAffinityValue(c2, src)
+	require.NotEmpty(t, v1)
+	require.Equal(t, v1, v2)
+}
+
+// system 仍参与成键：同一首条 user、不同 system 必须是不同会话。
+func TestChannelAffinityMessageContentIncludesLeadingSystem(t *testing.T) {
+	bodyFor := func(system string) []byte {
+		return channelAffinityMessageBody(t, map[string]interface{}{
+			"model": "deepseek-v4-1-flash-1017",
+			"messages": []map[string]interface{}{
+				channelAffinityMessageTextMessage("system", system),
+				channelAffinityMessageTextMessage("user", "任务A"),
+			},
+		})
+	}
+	va := extractMessageContentAffinityForTest(t, bodyFor("系统提示 A"))
+	vb := extractMessageContentAffinityForTest(t, bodyFor("系统提示 B"))
+	require.NotEmpty(t, va)
+	require.NotEmpty(t, vb)
+	require.NotEqual(t, va, vb)
+}
+
 func TestChannelAffinityMessageContentEndToEnd(t *testing.T) {
 	setting := operation_setting.GetChannelAffinitySetting()
 	require.NotNil(t, setting)

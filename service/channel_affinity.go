@@ -338,21 +338,41 @@ func extractChannelAffinityValue(c *gin.Context, src operation_setting.ChannelAf
 		if !messagesJSON.IsArray() {
 			return ""
 		}
-		messages := make([]dto.Message, 0, gpustackAffinityKeyMessages)
+		// 只用会话里不会随轮次变化的前缀成键：首条有内容的 system/developer
+		// 消息 + 首条有内容的 user 消息。不能再取「前两条有内容的消息」：
+		// 首轮只有一条 user 时，第二轮重发的历史里多了 assistant，
+		// 前两条就变成 [user, assistant]，键会漂移、会话重新按权重选渠道。
+		sampled := make([]dto.Message, 0, gpustackAffinityKeyMessages)
+		var firstUser dto.Message
+		hasFirstUser := false
 		messagesJSON.ForEach(func(_, item gjson.Result) bool {
-			if len(messages) >= gpustackAffinityKeyMessages {
-				return false
+			role := item.Get("role").String()
+			if role != "system" && role != "developer" && role != "user" {
+				return true
 			}
 			var message dto.Message
 			if err := common.Unmarshal([]byte(item.Raw), &message); err != nil {
 				return true
 			}
-			if strings.TrimSpace(gpustackMessageText(message)) != "" {
-				messages = append(messages, message)
+			if strings.TrimSpace(gpustackMessageText(message)) == "" {
+				return true
 			}
-			return len(messages) < gpustackAffinityKeyMessages
+			if role == "user" {
+				if !hasFirstUser {
+					firstUser = message
+					hasFirstUser = true
+				}
+				return false
+			}
+			if len(sampled) == 0 {
+				sampled = append(sampled, message)
+			}
+			return true
 		})
-		contentKey := gpustackAffinityContentKey(messages)
+		if hasFirstUser {
+			sampled = append(sampled, firstUser)
+		}
+		contentKey := gpustackAffinityContentKey(sampled)
 		if contentKey == "" {
 			return ""
 		}
