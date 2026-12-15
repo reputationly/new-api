@@ -1,6 +1,7 @@
 package service
 
 import (
+	"encoding/hex"
 	"fmt"
 	"hash/fnv"
 	"regexp"
@@ -324,6 +325,38 @@ func extractChannelAffinityValue(c *gin.Context, src operation_setting.ChannelAf
 		default:
 			return strings.TrimSpace(res.Raw)
 		}
+	case "message_content":
+		storage, err := common.GetBodyStorage(c)
+		if err != nil {
+			return ""
+		}
+		body, err := storage.Bytes()
+		if err != nil || len(body) == 0 {
+			return ""
+		}
+		messagesJSON := gjson.GetBytes(body, "messages")
+		if !messagesJSON.IsArray() {
+			return ""
+		}
+		messages := make([]dto.Message, 0, gpustackAffinityKeyMessages)
+		messagesJSON.ForEach(func(_, item gjson.Result) bool {
+			if len(messages) >= gpustackAffinityKeyMessages {
+				return false
+			}
+			var message dto.Message
+			if err := common.Unmarshal([]byte(item.Raw), &message); err != nil {
+				return true
+			}
+			if strings.TrimSpace(gpustackMessageText(message)) != "" {
+				messages = append(messages, message)
+			}
+			return len(messages) < gpustackAffinityKeyMessages
+		})
+		contentKey := gpustackAffinityContentKey(messages)
+		if contentKey == "" {
+			return ""
+		}
+		return "mc:" + hex.EncodeToString(common.Sha256Raw([]byte(contentKey)))[:32]
 	default:
 		return ""
 	}

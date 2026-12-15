@@ -70,6 +70,7 @@ const KEY_SOURCE_TYPES = [
   { label: 'context_int', value: 'context_int' },
   { label: 'context_string', value: 'context_string' },
   { label: 'gjson', value: 'gjson' },
+  { label: 'message_content', value: 'message_content' },
 ];
 
 const CONTEXT_KEY_PRESETS = [
@@ -147,6 +148,10 @@ const normalizeKeySource = (src) => {
 
   if (type === 'gjson') {
     return { type, key: '', path };
+  }
+
+  if (type === 'message_content') {
+    return { type, key: '', path: '' };
   }
 
   return { type, key, path: '' };
@@ -475,7 +480,7 @@ export default function SettingsChannelAffinity(props) {
     }
   };
 
-  const appendCodexAndClaudeCodeTemplates = () => {
+  const appendBuiltinTemplates = () => {
     const doAppend = () => {
       const existingNames = new Set(
         (rules || [])
@@ -486,6 +491,7 @@ export default function SettingsChannelAffinity(props) {
       const templates = [
         CHANNEL_AFFINITY_RULE_TEMPLATES.codexCli,
         CHANNEL_AFFINITY_RULE_TEMPLATES.claudeCli,
+        CHANNEL_AFFINITY_RULE_TEMPLATES.deepseekSession,
       ].map((tpl) => {
         const baseTemplate = cloneChannelAffinityTemplate(tpl);
         const name = makeUniqueName(existingNames, tpl.name);
@@ -507,10 +513,10 @@ export default function SettingsChannelAffinity(props) {
     }
 
     Modal.confirm({
-      title: t('填充 Codex CLI / Claude CLI 模版'),
+      title: t('填充内置模版'),
       content: (
         <div style={{ lineHeight: '1.6' }}>
-          <Text type='tertiary'>{t('将追加 2 条规则到现有规则列表。')}</Text>
+          <Text type='tertiary'>{t('将追加内置规则到现有规则列表。')}</Text>
         </div>
       ),
       onOk: doAppend,
@@ -558,7 +564,8 @@ export default function SettingsChannelAffinity(props) {
           const detail = s.type === 'gjson' ? s.path : s.key;
           return (
             <Tag key={`${s.type}-${idx}`} style={{ marginRight: 4 }}>
-              {s.type}:{detail}
+              {s.type}
+              {detail ? `:${detail}` : ''}
             </Tag>
           );
         });
@@ -663,6 +670,8 @@ export default function SettingsChannelAffinity(props) {
         if (!x.key) return { ok: false, message: 'Key 不能为空' };
       } else if (x.type === 'gjson') {
         if (!x.path) return { ok: false, message: 'Path 不能为空' };
+      } else if (x.type === 'message_content') {
+        continue;
       } else {
         return { ok: false, message: 'Key 来源类型不合法' };
       }
@@ -1015,8 +1024,8 @@ export default function SettingsChannelAffinity(props) {
               >
                 {t('JSON 模式')}
               </Button>
-              <Button onClick={appendCodexAndClaudeCodeTemplates}>
-                {t('填充 Codex CLI / Claude CLI 模版')}
+              <Button onClick={appendBuiltinTemplates}>
+                {t('填充内置模版')}
               </Button>
               <Button icon={<IconPlus />} onClick={openAddModal}>
                 {t('新增规则')}
@@ -1316,7 +1325,7 @@ export default function SettingsChannelAffinity(props) {
           </Space>
           <Text type='tertiary' size='small'>
             {t(
-              'context_int/context_string 从请求上下文读取；gjson 从入口请求的 JSON body 按 gjson path 读取。',
+              'context_int/context_string 从请求上下文读取；gjson 从入口请求的 JSON body 按 gjson path 读取；message_content 按前两条非空消息内容采样识别会话，适合没有会话 ID 的长对话。',
             )}
           </Text>
           <div style={{ marginTop: 8, marginBottom: 8 }}>
@@ -1355,6 +1364,9 @@ export default function SettingsChannelAffinity(props) {
                     editingRule?.key_sources?.[idx],
                   );
                   const isGjson = src.type === 'gjson';
+                  if (src.type === 'message_content') {
+                    return <Text type='tertiary'>-</Text>;
+                  }
                   return (
                     <Input
                       placeholder={

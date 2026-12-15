@@ -84,6 +84,21 @@ export const CHANNEL_AFFINITY_RULE_TEMPLATES = {
     include_using_group: true,
     include_rule_name: true,
   },
+  deepseekSession: {
+    name: 'deepseek session',
+    model_regex: ['^deepseek-v4-1-flash.*$'],
+    path_regex: ['/v1/chat/completions', '/v1/messages'],
+    key_sources: [
+      { type: 'gjson', path: 'prompt_cache_key' },
+      { type: 'message_content' },
+    ],
+    value_regex: '',
+    ttl_seconds: 3600,
+    skip_retry_on_failure: false,
+    include_using_group: true,
+    include_model_name: true,
+    include_rule_name: true,
+  },
 };
 
 export const cloneChannelAffinityTemplate = (template) =>
