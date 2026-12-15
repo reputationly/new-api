@@ -1,6 +1,7 @@
 package service
 
 import (
+	"bytes"
 	"fmt"
 	"net/http/httptest"
 	"strings"
@@ -594,6 +595,120 @@ func TestPrefillIncrementalTriggerRedisBackend(t *testing.T) {
 	resetGPUStackAffinityTestState()
 	withRedis(t)
 	assertPrefillIncrementalSequence(t, "增量会话-redis")
+}
+
+func promptBytesContext(body []byte) *gin.Context {
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest("POST", "/v1/chat/completions", bytes.NewReader(body))
+	c.Request.Header.Set("Content-Type", "application/json")
+	return c
+}
+
+func promptBytesRequest(t *testing.T, body []byte) *dto.GeneralOpenAIRequest {
+	t.Helper()
+	var req dto.GeneralOpenAIRequest
+	if err := common.Unmarshal(body, &req); err != nil {
+		t.Fatalf("请求体反序列化失败: %v", err)
+	}
+	return &req
+}
+
+func promptBytesChatBody(t *testing.T, messages any) []byte {
+	t.Helper()
+	body, err := common.Marshal(map[string]any{"model": "m", "messages": messages})
+	if err != nil {
+		t.Fatalf("请求体序列化失败: %v", err)
+	}
+	return body
+}
+
+func promptBytesFromBody(t *testing.T, body []byte) int64 {
+	t.Helper()
+	return gpustackPromptBytes(promptBytesContext(body), promptBytesRequest(t, body))
+}
+
+// 内联图片的 base64 不是文本 prefill 体量：一张截图可达 MB 级，若按原始 body
+// 记账会把实例误判为长首次计算，也会让该会话错误顶到在飞字节上限。
+func TestPromptBytesExcludeInlineImage(t *testing.T) {
+	text := "一段很短的文本"
+	imageURL := "data:image/png;base64," + strings.Repeat("a", 1024*1024)
+	imageBody := promptBytesChatBody(t, []map[string]any{{
+		"role": "user",
+		"content": []map[string]any{
+			{"type": "text", "text": text},
+			{"type": "image_url", "image_url": map[string]any{"url": imageURL}},
+		},
+	}})
+	if got := promptBytesFromBody(t, imageBody); got >= 10*1024 {
+		t.Fatalf("带 1MB 图片时文本字节应低于 10KB，实际 %d（raw %d）", got, len(imageBody))
+	}
+
+	textBody := promptBytesChatBody(t, []map[string]any{{"role": "user", "content": text}})
+	if got := promptBytesFromBody(t, textBody); got != int64(len(textBody)) {
+		t.Fatalf("纯文本请求必须仍按原始 body 长度计，实际 %d，raw %d", got, len(textBody))
+	}
+}
+
+// Claude 转换可能给原始 base64 补 data URL 前缀，媒体长度因此可以大于原始 body；
+// 相减必须钳到 0，不能让负字节数污染在飞记账。
+func TestPromptBytesMediaClampAtZero(t *testing.T) {
+	m := dto.Message{Role: "user"}
+	m.SetMediaContent([]dto.MediaContent{{
+		Type:     dto.ContentTypeImageURL,
+		ImageUrl: &dto.MessageImageUrl{Url: "data:image/png;base64," + strings.Repeat("a", 1024)},
+	}})
+	body := []byte(`{"model":"m"}`)
+	got := gpustackPromptBytes(promptBytesContext(body), &dto.GeneralOpenAIRequest{Messages: []dto.Message{m}})
+	if got != 0 {
+		t.Fatalf("媒体大于 raw body 时应钳到 0，实际 %d", got)
+	}
+}
+
+// 续轮新增一张大图片不等于新增同等长度的 prefill：图片字节被排除后，增量只剩
+// 新文本和少量结构开销；真正新增 300KB 文本时仍必须触发长首次计算标记。
+func TestPrefillIncrementalIgnoresInlineImage(t *testing.T) {
+	resetGPUStackAffinityTestState()
+	prevRDB, prevEnabled := common.RDB, common.RedisEnabled
+	common.RDB, common.RedisEnabled = nil, false
+	t.Cleanup(func() { common.RDB, common.RedisEnabled = prevRDB, prevEnabled })
+
+	setting := dto.ChannelSettings{}
+	affKey := "媒体增量会话"
+	baseText := strings.Repeat("x", 600*1024)
+	imageURL := "data:image/png;base64," + strings.Repeat("a", 1024*1024)
+
+	turn1Body := promptBytesChatBody(t, []map[string]any{{"role": "user", "content": baseText}})
+	first := gpustackPrefillIncrementalBytes(affKey, promptBytesFromBody(t, turn1Body))
+	if !gpustackAffinityShouldMarkPrefill(setting, first) {
+		t.Fatalf("首轮 600KB 文本应标记，增量 %d", first)
+	}
+
+	turn2Body := promptBytesChatBody(t, []map[string]any{{
+		"role": "user",
+		"content": []map[string]any{
+			{"type": "text", "text": baseText},
+			{"type": "image_url", "image_url": map[string]any{"url": imageURL}},
+			{"type": "text", "text": "请看这张截图"},
+		},
+	}})
+	withImage := gpustackPrefillIncrementalBytes(affKey, promptBytesFromBody(t, turn2Body))
+	if gpustackAffinityShouldMarkPrefill(setting, withImage) {
+		t.Fatalf("新增 1MB 图片加短文本不应标记，增量 %d", withImage)
+	}
+
+	turn3Body := promptBytesChatBody(t, []map[string]any{{
+		"role": "user",
+		"content": []map[string]any{
+			{"type": "text", "text": baseText},
+			{"type": "image_url", "image_url": map[string]any{"url": imageURL}},
+			{"type": "text", "text": "请看这张截图"},
+			{"type": "text", "text": strings.Repeat("y", 300*1024)},
+		},
+	}})
+	withText := gpustackPrefillIncrementalBytes(affKey, promptBytesFromBody(t, turn3Body))
+	if !gpustackAffinityShouldMarkPrefill(setting, withText) {
+		t.Fatalf("新增 300KB 文本应标记，增量 %d", withText)
+	}
 }
 
 // 所有实例都在长首次计算时仍要服务：退到在飞字节最少的实例。

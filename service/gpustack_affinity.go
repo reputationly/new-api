@@ -341,13 +341,62 @@ func gpustackAffinityRequestID(c *gin.Context) string {
 	return "auto-" + common.GetRandomString(12)
 }
 
+// gpustackMediaPayloadBytes 统计内联媒体在请求体里的原始字节数。图片截图的
+// base64 会轻松达到 MB 级，但它对应的是输入媒体而不是要重复计算的文本上下文，
+// 不能计入 GPUStack 的在飞字节和长首次计算触发量。
+func gpustackMediaPayloadBytes(req *dto.GeneralOpenAIRequest) int64 {
+	if req == nil {
+		return 0
+	}
+	var n int64
+	for _, msg := range req.Messages {
+		if msg.IsStringContent() {
+			continue
+		}
+		for _, part := range msg.ParseContent() {
+			switch part.Type {
+			case dto.ContentTypeImageURL:
+				if media := part.GetImageMedia(); media != nil {
+					n += int64(len(media.Url))
+				} else if media, ok := part.ImageUrl.(dto.MessageImageUrl); ok {
+					n += int64(len(media.Url))
+				} else if url, ok := part.ImageUrl.(string); ok {
+					n += int64(len(url))
+				}
+			case dto.ContentTypeVideoUrl:
+				if media := part.GetVideoUrl(); media != nil {
+					n += int64(len(media.Url))
+				} else if media, ok := part.VideoUrl.(dto.MessageVideoUrl); ok {
+					n += int64(len(media.Url))
+				} else if url, ok := part.VideoUrl.(string); ok {
+					n += int64(len(url))
+				}
+			case dto.ContentTypeInputAudio:
+				if media := part.GetInputAudio(); media != nil {
+					n += int64(len(media.Data))
+				}
+			case dto.ContentTypeFile:
+				if media := part.GetFile(); media != nil {
+					n += int64(len(media.FileData))
+				}
+			}
+		}
+	}
+	return n
+}
+
 // gpustackPromptBytes 用原始请求体长度估计在飞上下文体量。比逐字段相加准
 // （messages/tools/system 全覆盖），且 BodyStorage 本来就有缓存，几乎免费。
+// 内联媒体要减掉；Claude 转换可能补 data URL 前缀，导致媒体比原始 body 还长，所以钳到 0。
 func gpustackPromptBytes(c *gin.Context, req *dto.GeneralOpenAIRequest) int64 {
 	if c != nil && c.Request != nil {
 		if storage, err := common.GetBodyStorage(c); err == nil {
 			if body, err := storage.Bytes(); err == nil && len(body) > 0 {
-				return int64(len(body))
+				n := int64(len(body)) - gpustackMediaPayloadBytes(req)
+				if n < 0 {
+					return 0
+				}
+				return n
 			}
 		}
 	}
