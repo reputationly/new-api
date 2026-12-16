@@ -33,6 +33,8 @@ const ContentModal = ({
   isImage,
   taskId,
   isAdmin,
+  prompt = '',
+  generationPrompt = '',
 }) => {
   const { t } = useTranslation();
   const [videoError, setVideoError] = useState(false);
@@ -40,6 +42,21 @@ const ContentModal = ({
   const [downloading, setDownloading] = useState(false);
   // 媒体预览（视频 / 图片）与纯文本预览共用这个弹窗，但尺寸与内容渲染都不同。
   const isMedia = isVideo || isImage;
+  // 提示词：普通任务只有一份；聚合模型增强过时，原始提示词与真正下发的提示词不同，
+  // 两份都展示。旧任务没有保存提示词，取不到就不显示这一块。
+  const promptText = typeof prompt === 'string' ? prompt : '';
+  const generationPromptText =
+    typeof generationPrompt === 'string' ? generationPrompt : '';
+  const promptSections = [];
+  if (promptText.trim()) {
+    promptSections.push({ label: t('提示词'), text: promptText });
+  }
+  if (generationPromptText.trim() && generationPromptText !== promptText) {
+    promptSections.push({
+      label: t('实际生成提示词'),
+      text: generationPromptText,
+    });
+  }
 
   // 下载：走后端 /download 端点拿「带友好文件名」的签名 URL（带 attachment）。
   // 无 taskId 时如实报错，不再回退成 window.open(原始 URL)——那等于在新标签页里
@@ -239,18 +256,72 @@ const ContentModal = ({
       onOk={() => setIsModalOpen(false)}
       onCancel={() => setIsModalOpen(false)}
       closable={null}
-      bodyStyle={{
-        height: isMedia ? '70vh' : '400px',
-        maxHeight: '80vh',
-        overflow: 'auto',
-        padding: isMedia && videoError ? '0' : '24px',
-      }}
+      bodyStyle={
+        isMedia
+          ? { padding: 0, overflow: 'hidden' }
+          : {
+              height: '400px',
+              maxHeight: '80vh',
+              overflow: 'auto',
+              padding: '24px',
+            }
+      }
       width={isMedia ? '90vw' : 800}
       style={isMedia ? { maxWidth: 960 } : undefined}
     >
-      {isVideo && renderVideoContent()}
-      {isImage && renderImageContent()}
-      {!isMedia && <p style={{ whiteSpace: 'pre-line' }}>{modalContent}</p>}
+      {isMedia ? (
+        <div
+          style={{
+            display: 'flex',
+            flexDirection: 'column',
+            height: '70vh',
+            maxHeight: '80vh',
+          }}
+        >
+          <div style={{ flex: 1, minHeight: 0, overflow: 'auto' }}>
+            {isVideo && renderVideoContent()}
+            {isImage && renderImageContent()}
+          </div>
+          {promptSections.length > 0 && (
+            <div
+              style={{
+                flexShrink: 0,
+                maxHeight: '28vh',
+                overflowY: 'auto',
+                borderTop: '1px solid var(--semi-color-border)',
+                padding: '12px 24px',
+              }}
+            >
+              {promptSections.map((section, index) => (
+                <div
+                  key={`${section.label}-${index}`}
+                  style={{ marginTop: index === 0 ? 0 : 12 }}
+                >
+                  <Text
+                    type='tertiary'
+                    size='small'
+                    strong
+                    style={{ display: 'block', marginBottom: 4 }}
+                  >
+                    {section.label}
+                  </Text>
+                  <Text
+                    style={{
+                      display: 'block',
+                      whiteSpace: 'pre-wrap',
+                      wordBreak: 'break-word',
+                    }}
+                  >
+                    {section.text}
+                  </Text>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+        <p style={{ whiteSpace: 'pre-line' }}>{modalContent}</p>
+      )}
     </Modal>
   );
 };

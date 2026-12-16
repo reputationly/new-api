@@ -100,6 +100,58 @@ func TestLogViewLeavesPlainTaskAlone(t *testing.T) {
 	require.Equal(t, "100%", d.Progress)
 }
 
+// 普通任务只有一份提示词：提交时存进 Properties.Prompt，任务日志把它原样带出去。
+func TestLogViewIncludesSubmittedPrompt(t *testing.T) {
+	task := &model.Task{TaskID: "task_prompt", Status: model.TaskStatusSuccess}
+	task.Properties.Prompt = "一只橘猫坐在窗台上"
+
+	d := taskToLogDto(task)
+
+	require.Equal(t, "一只橘猫坐在窗台上", d.Prompt)
+	require.Equal(t, "一只橘猫坐在窗台上", d.GenerationPrompt)
+}
+
+// 聚合模型增强过提示词时，日志同时给出用户原文和实际下发的提示词。
+func TestLogViewIncludesAggregateOriginalAndEnhancedPrompt(t *testing.T) {
+	task := &model.Task{TaskID: "task_agg_prompt", Status: model.TaskStatusSuccess}
+	task.Properties.Prompt = "增强后的提示词"
+	task.PrivateData.Aggregate = &model.TaskAggregateInfo{
+		OriginalPrompt: "一只猫",
+		EnhancedPrompt: "增强后的提示词",
+	}
+
+	d := taskToLogDto(task)
+
+	require.Equal(t, "一只猫", d.Prompt)
+	require.Equal(t, "增强后的提示词", d.GenerationPrompt)
+}
+
+// 老聚合任务没写过 Properties.Prompt，仍能从 Aggregate 里回显提示词。
+func TestLogViewIncludesAggregatePromptWithoutPropertiesPrompt(t *testing.T) {
+	task := &model.Task{TaskID: "task_agg_old", Status: model.TaskStatusSuccess}
+	task.PrivateData.Aggregate = &model.TaskAggregateInfo{
+		OriginalPrompt: "一只猫",
+		EnhancedPrompt: "一只橘猫，午后侧光",
+	}
+
+	d := taskToLogDto(task)
+
+	require.Equal(t, "一只猫", d.Prompt)
+	require.Equal(t, "一只橘猫，午后侧光", d.GenerationPrompt)
+}
+
+// 聚合流水线推进到超分段后，日志代表生成段；提示词仍然跟着这一行。
+func TestLogViewKeepsPromptForAdvancedParent(t *testing.T) {
+	task := advancedParent("https://cdn.example/stage1.mp4")
+	task.PrivateData.Aggregate.OriginalPrompt = "生成段的用户原文"
+	task.PrivateData.Aggregate.EnhancedPrompt = "生成段的实际提示词"
+
+	d := taskToLogDto(task)
+
+	require.Equal(t, "生成段的用户原文", d.Prompt)
+	require.Equal(t, "生成段的实际提示词", d.GenerationPrompt)
+}
+
 // 日志下载:推进过的父任务下载生成段成品。
 func TestLogDownloadUsesStage1ForAdvancedParent(t *testing.T) {
 	task := advancedParent("https://cdn.example/stage1.mp4")

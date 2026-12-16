@@ -765,6 +765,10 @@ func RelayTask(c *gin.Context) {
 		}
 
 		task := model.InitTask(result.Platform, relayInfo)
+		// 任务日志详情要能回查生成提示词。聚合模型在这一步之前已经把请求体里的 prompt
+		// 改写成增强后的版本，所以这里拿到的是实际下发给生成段的那份（用户原文仍在
+		// PrivateData.Aggregate.OriginalPrompt 里）。
+		task.Properties.Prompt = relaycommon.TaskPromptFromContext(c)
 		// H3 时长快照:请求秒数 → 交付秒数(17n+5 帧栅格)。响应回显与对账都靠它,
 		// 只在 H3 引擎族上写,非 H3 是 no-op。
 		relay.ApplyH3DurationSnapshot(c, relayInfo, task)

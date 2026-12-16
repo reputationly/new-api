@@ -169,7 +169,12 @@ func (t *Task) GetData(v any) error {
 }
 
 type Properties struct {
-	Input             string `json:"input"`
+	Input string `json:"input"`
+	// Prompt 是任务提交时解析出的提示词，日志详情用来回查「这张图 / 这段视频是用
+	// 什么提示词生成的」。聚合模型会先把请求里的 prompt 改写成增强后的版本，所以
+	// 这里存的是实际下发给生成段的那份；用户原文在 PrivateData.Aggregate 里。
+	// 旧任务没有这个字段，反序列化为空。
+	Prompt            string `json:"prompt,omitempty"`
 	UpstreamModelName string `json:"upstream_model_name,omitempty"`
 	OriginModelName   string `json:"origin_model_name,omitempty"`
 	// MiniMaxV2 是 MiniMax v2 官方协议兼容层的提交快照，仅经 /v2/video_generation 提交的

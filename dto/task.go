@@ -57,6 +57,12 @@ type TaskDto struct {
 	Properties    any             `json:"properties"`
 	Username      string          `json:"username,omitempty"`
 	Data          json.RawMessage `json:"data"`
+	// Prompt / GenerationPrompt 只由任务日志接口填充（controller.taskToLogDto），
+	// 其它协议回显不设置，避免改动对外接口。
+	// Prompt 是用户提交的原始提示词；GenerationPrompt 是实际用于生成的提示词，
+	// 只有聚合模型做过提示词增强时两者才会不同。
+	Prompt           string `json:"prompt,omitempty"`
+	GenerationPrompt string `json:"generation_prompt,omitempty"`
 }
 
 type FetchReq struct {
