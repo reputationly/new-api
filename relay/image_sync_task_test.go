@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -163,6 +164,19 @@ func TestBuildSyncImageTaskReadsSettledQuota(t *testing.T) {
 	task := buildSyncImageTask(c, syncImageInfo(relayconstant.RelayModeImagesGenerations))
 	if task.Quota != 1234 {
 		t.Errorf("Quota = %d, want 1234", task.Quota)
+	}
+}
+
+// 同步生图的提示词在已解析的 ImageRequest 里（没有异步任务的 task_request），
+// 必须抄进任务记录，否则任务日志详情看不到这张图是怎么生成的。
+func TestBuildSyncImageTaskCarriesPrompt(t *testing.T) {
+	info := syncImageInfo(relayconstant.RelayModeImagesGenerations)
+	info.Request = &dto.ImageRequest{Prompt: "一只橘猫坐在窗台上"}
+
+	task := buildSyncImageTask(syncImageCtx(constant.ChannelTypeGPUStackPlus), info)
+
+	if got, want := task.Properties.Prompt, "一只橘猫坐在窗台上"; got != want {
+		t.Errorf("Prompt = %q, want %q", got, want)
 	}
 }
 

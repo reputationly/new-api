@@ -533,7 +533,12 @@ export const getTaskLogsColumns = ({
               href='#'
               onClick={(e) => {
                 e.preventDefault();
-                openVideoModal(resultUrl, record.task_id);
+                openVideoModal(
+                  resultUrl,
+                  record.task_id,
+                  record.prompt,
+                  record.generation_prompt,
+                );
               }}
             >
               {t('点击预览视频')}
@@ -551,7 +556,12 @@ export const getTaskLogsColumns = ({
               href='#'
               onClick={(e) => {
                 e.preventDefault();
-                openImageModal(resultUrl, record.task_id);
+                openImageModal(
+                  resultUrl,
+                  record.task_id,
+                  record.prompt,
+                  record.generation_prompt,
+                );
               }}
             >
               {t('点击预览图片')}

@@ -73,12 +73,16 @@ export const useTaskLogsData = () => {
   const [isVideoModalOpen, setIsVideoModalOpen] = useState(false);
   const [videoUrl, setVideoUrl] = useState('');
   const [videoTaskId, setVideoTaskId] = useState('');
+  const [videoPrompt, setVideoPrompt] = useState('');
+  const [videoGenerationPrompt, setVideoGenerationPrompt] = useState('');
 
   // 图片预览弹窗状态。与视频分开而不是共用一套：两者的弹窗同时挂在页面上，
   // 共用 url 会让关掉图片弹窗的瞬间视频弹窗闪一下上一张图。
   const [isImageModalOpen, setIsImageModalOpen] = useState(false);
   const [imageUrl, setImageUrl] = useState('');
   const [imageTaskId, setImageTaskId] = useState('');
+  const [imagePrompt, setImagePrompt] = useState('');
+  const [imageGenerationPrompt, setImageGenerationPrompt] = useState('');
 
   // Audio preview modal state
   const [isAudioModalOpen, setIsAudioModalOpen] = useState(false);
@@ -284,16 +288,30 @@ export const useTaskLogsData = () => {
   };
 
   // 新增：打开视频预览弹窗（带 taskId 以支持「友好文件名下载」）
-  const openVideoModal = (url, taskId = '') => {
+  const openVideoModal = (
+    url,
+    taskId = '',
+    prompt = '',
+    generationPrompt = '',
+  ) => {
     setVideoUrl(url);
     setVideoTaskId(taskId);
+    setVideoPrompt(prompt);
+    setVideoGenerationPrompt(generationPrompt);
     setIsVideoModalOpen(true);
   };
 
   // 打开图片预览弹窗（同样带 taskId，下载走 /download 端点拿友好文件名）
-  const openImageModal = (url, taskId = '') => {
+  const openImageModal = (
+    url,
+    taskId = '',
+    prompt = '',
+    generationPrompt = '',
+  ) => {
     setImageUrl(url);
     setImageTaskId(taskId);
+    setImagePrompt(prompt);
+    setImageGenerationPrompt(generationPrompt);
     setIsImageModalOpen(true);
   };
 
@@ -344,12 +362,16 @@ export const useTaskLogsData = () => {
     setIsVideoModalOpen,
     videoUrl,
     videoTaskId,
+    videoPrompt,
+    videoGenerationPrompt,
 
     // 图片弹窗状态
     isImageModalOpen,
     setIsImageModalOpen,
     imageUrl,
     imageTaskId,
+    imagePrompt,
+    imageGenerationPrompt,
 
     // Audio preview modal
     isAudioModalOpen,

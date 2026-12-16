@@ -58,6 +58,8 @@ func buildSyncImageTask(c *gin.Context, info *relaycommon.RelayInfo) *model.Task
 	task := model.InitTask(GetTaskPlatform(c), info)
 	task.APIProtocol = model.TaskAPIProtocolImage
 	task.Properties.SyncMode = true
+	// 同步生图没有 task_request（不经异步任务校验），提示词在解析好的请求里。
+	task.Properties.Prompt = relaycommon.TaskPromptFromRequest(info.Request)
 	task.Action = action
 	task.Status = model.TaskStatusSuccess
 	task.Progress = "100%"

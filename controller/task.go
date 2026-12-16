@@ -115,6 +115,7 @@ func tasksToDto(tasks []*model.Task, fillUser bool) []*dto.TaskDto {
 // 的回显链路给出,这里不动它。超分子任务那一行照常显示自己的进度与成片。
 func taskToLogDto(task *model.Task) *dto.TaskDto {
 	d := relay.TaskModel2Dto(task)
+	applyTaskLogPrompt(d, task)
 	agg := task.PrivateData.Aggregate
 	if !agg.AdvancedPastStage1() {
 		return d
@@ -129,4 +130,26 @@ func taskToLogDto(task *model.Task) *dto.TaskDto {
 		d.ResultURL = service.ResolveResultURL(context.Background(), agg.Stage1ResultURL)
 	}
 	return d
+}
+
+// applyTaskLogPrompt 把提示词补到任务日志行上。
+//
+// 普通任务用提交时存进 Properties.Prompt 的实际提示词（同步图片在
+// relay.buildSyncImageTask 里补、异步任务在 controller.RelayTask 里补）。
+// 聚合模型会先把用户原文增强成实际下发的提示词：两者都在 PrivateData.Aggregate
+// 里，优先取它们——老聚合任务从没写过 Properties.Prompt 也能回显，用户原文也
+// 不会因为 Properties 里只存了增强后的版本而丢失。
+func applyTaskLogPrompt(d *dto.TaskDto, task *model.Task) {
+	prompt := task.Properties.Prompt
+	generationPrompt := prompt
+	if agg := task.PrivateData.Aggregate; agg != nil {
+		if agg.OriginalPrompt != "" {
+			prompt = agg.OriginalPrompt
+		}
+		if agg.EnhancedPrompt != "" {
+			generationPrompt = agg.EnhancedPrompt
+		}
+	}
+	d.Prompt = prompt
+	d.GenerationPrompt = generationPrompt
 }

@@ -47,6 +47,8 @@ const TaskLogsPage = () => {
         isVideo={true}
         taskId={taskLogsData.videoTaskId}
         isAdmin={taskLogsData.isAdminUser}
+        prompt={taskLogsData.videoPrompt}
+        generationPrompt={taskLogsData.videoGenerationPrompt}
       />
       {/* 图片预览弹窗（异步与同步的图片任务共用） */}
       <ContentModal
@@ -56,6 +58,8 @@ const TaskLogsPage = () => {
         isImage={true}
         taskId={taskLogsData.imageTaskId}
         isAdmin={taskLogsData.isAdminUser}
+        prompt={taskLogsData.imagePrompt}
+        generationPrompt={taskLogsData.imageGenerationPrompt}
       />
       <AudioPreviewModal
         isModalOpen={taskLogsData.isAudioModalOpen}
