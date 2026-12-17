@@ -64,6 +64,7 @@ const HeaderBar = ({ onMobileMenuToggle, drawerOpen }) => {
     docsLink,
     headerNavModules,
     assistantLink,
+    Boolean(userState.user),
   );
 
   return (

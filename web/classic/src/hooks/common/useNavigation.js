@@ -19,7 +19,13 @@ For commercial licensing, please contact support@quantumnous.com
 
 import { useMemo } from 'react';
 
-export const useNavigation = (t, docsLink, headerNavModules, assistantLink) => {
+export const useNavigation = (
+  t,
+  docsLink,
+  headerNavModules,
+  assistantLink,
+  hasUser = false,
+) => {
   const mainNavLinks = useMemo(() => {
     // 默认配置，如果没有传入配置则显示所有模块
     const defaultModules = {
@@ -28,6 +34,10 @@ export const useNavigation = (t, docsLink, headerNavModules, assistantLink) => {
       pricing: true,
       docs: true,
       assistant: true,
+      modelTest: {
+        enabled: false,
+        requireAuth: true,
+      },
       about: true,
     };
 
@@ -49,6 +59,12 @@ export const useNavigation = (t, docsLink, headerNavModules, assistantLink) => {
         text: t('模型广场'),
         itemKey: 'pricing',
         to: '/pricing',
+      },
+      {
+        text: t('模型服务测试'),
+        itemKey: 'modelTest',
+        isExternal: true,
+        externalLink: '/api/model-test/start',
       },
       ...(docsLink
         ? [
@@ -91,9 +107,19 @@ export const useNavigation = (t, docsLink, headerNavModules, assistantLink) => {
           ? modules.pricing.enabled
           : modules.pricing;
       }
+      if (link.itemKey === 'modelTest') {
+        // 入口默认关闭，由管理员在模型服务测试站准备好后显式开启。
+        // 无论配置如何都必须有登录态；requireAuth 不能解除这一限制。
+        const config = modules.modelTest;
+        const enabled =
+          config && typeof config === 'object'
+            ? config.enabled === true
+            : config === true;
+        return Boolean(hasUser) && enabled;
+      }
       return modules[link.itemKey] === true;
     });
-  }, [t, docsLink, headerNavModules, assistantLink]);
+  }, [t, docsLink, headerNavModules, assistantLink, hasUser]);
 
   return {
     mainNavLinks,

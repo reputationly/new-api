@@ -46,6 +46,10 @@ export default function SettingsHeaderNavModules(props) {
       enabled: true,
       requireAuth: false, // 默认不需要登录鉴权
     },
+    modelTest: {
+      enabled: false,
+      requireAuth: true,
+    },
     docs: true,
     assistant: true,
     about: true,
@@ -55,8 +59,8 @@ export default function SettingsHeaderNavModules(props) {
   function handleHeaderNavModuleChange(moduleKey) {
     return (checked) => {
       const newModules = { ...headerNavModules };
-      if (moduleKey === 'pricing') {
-        // 对于pricing模块，只更新enabled属性
+      if (moduleKey === 'pricing' || moduleKey === 'modelTest') {
+        // 对象格式的模块只更新 enabled，登录限制不在这里放开。
         newModules[moduleKey] = {
           ...newModules[moduleKey],
           enabled: checked,
@@ -86,6 +90,10 @@ export default function SettingsHeaderNavModules(props) {
       pricing: {
         enabled: true,
         requireAuth: false,
+      },
+      modelTest: {
+        enabled: false,
+        requireAuth: true,
       },
       docs: true,
       assistant: true,
@@ -144,6 +152,14 @@ export default function SettingsHeaderNavModules(props) {
           };
         }
 
+        if (modules.modelTest === undefined) {
+          modules.modelTest = { enabled: false, requireAuth: true };
+        } else if (typeof modules.modelTest === 'boolean') {
+          modules.modelTest = { enabled: modules.modelTest, requireAuth: true };
+        } else {
+          modules.modelTest = { ...modules.modelTest, requireAuth: true };
+        }
+
         // 画布已改为按角色（管理员及以上）可见，不再有顶栏开关，丢弃历史 canvas 键
         delete modules.canvas;
 
@@ -162,6 +178,10 @@ export default function SettingsHeaderNavModules(props) {
           pricing: {
             enabled: true,
             requireAuth: false,
+          },
+          modelTest: {
+            enabled: false,
+            requireAuth: true,
           },
           docs: true,
           assistant: true,
@@ -189,6 +209,11 @@ export default function SettingsHeaderNavModules(props) {
       title: t('模型广场'),
       description: t('模型定价，需要登录访问'),
       hasSubConfig: true, // 标识该模块有子配置
+    },
+    {
+      key: 'modelTest',
+      title: t('模型服务测试'),
+      description: t('通用模型 API 体检，仅登录用户可见'),
     },
     {
       key: 'docs',
@@ -262,7 +287,7 @@ export default function SettingsHeaderNavModules(props) {
                   <div style={{ marginLeft: '16px' }}>
                     <Switch
                       checked={
-                        module.key === 'pricing'
+                        module.key === 'pricing' || module.key === 'modelTest'
                           ? headerNavModules[module.key]?.enabled
                           : headerNavModules[module.key]
                       }
