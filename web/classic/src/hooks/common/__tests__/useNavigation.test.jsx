@@ -57,7 +57,7 @@ describe('useNavigation', () => {
     expect(findAssistant(result.current.mainNavLinks)).toBeDefined();
   });
 
-  it('登录用户且模型服务测试开启时显示入口', () => {
+  it('登录用户且模型测试开启时显示入口', () => {
     const { result } = renderHook(() =>
       useNavigation(
         t,
@@ -72,14 +72,14 @@ describe('useNavigation', () => {
     );
 
     expect(findModelTest(result.current.mainNavLinks)).toEqual({
-      text: '模型服务测试',
+      text: '模型测试',
       itemKey: 'modelTest',
       isExternal: true,
       externalLink: '/api/model-test/start',
     });
   });
 
-  it('未登录用户即使在配置中开启也看不到模型服务测试入口', () => {
+  it('未登录用户即使在配置中开启也看不到模型测试入口', () => {
     const { result } = renderHook(() =>
       useNavigation(
         t,
@@ -96,7 +96,7 @@ describe('useNavigation', () => {
     expect(findModelTest(result.current.mainNavLinks)).toBeUndefined();
   });
 
-  it('显式关闭或旧配置缺省时不显示模型服务测试入口', () => {
+  it('显式关闭或旧配置缺省时不显示模型测试入口', () => {
     const { result: disabled } = renderHook(() =>
       useNavigation(
         t,

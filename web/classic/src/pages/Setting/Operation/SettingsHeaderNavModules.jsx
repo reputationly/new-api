@@ -212,7 +212,7 @@ export default function SettingsHeaderNavModules(props) {
     },
     {
       key: 'modelTest',
-      title: t('模型服务测试'),
+      title: t('模型测试'),
       description: t('通用模型 API 体检，仅登录用户可见'),
     },
     {

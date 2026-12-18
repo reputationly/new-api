@@ -28,7 +28,7 @@ func StartModelTest(c *gin.Context) {
 	if siteURL == "" || len(secret) < modelTestSecretMinByteSize {
 		c.JSON(http.StatusServiceUnavailable, gin.H{
 			"success": false,
-			"message": "模型服务测试登录尚未配置MST_TEST_SITE_URL或MST_SSO_SECRET",
+			"message": "模型测试登录尚未配置MST_TEST_SITE_URL或MST_SSO_SECRET",
 		})
 		return
 	}
@@ -63,7 +63,7 @@ func StartModelTest(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"message": "无法生成模型服务测试登录票据",
+			"message": "无法生成模型测试登录票据",
 		})
 		return
 	}

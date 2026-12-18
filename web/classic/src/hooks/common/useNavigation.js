@@ -61,7 +61,7 @@ export const useNavigation = (
         to: '/pricing',
       },
       {
-        text: t('模型服务测试'),
+        text: t('模型测试'),
         itemKey: 'modelTest',
         isExternal: true,
         externalLink: '/api/model-test/start',
@@ -108,7 +108,7 @@ export const useNavigation = (
           : modules.pricing;
       }
       if (link.itemKey === 'modelTest') {
-        // 入口默认关闭，由管理员在模型服务测试站准备好后显式开启。
+        // 入口默认关闭，由管理员在模型测试站准备好后显式开启。
         // 无论配置如何都必须有登录态；requireAuth 不能解除这一限制。
         const config = modules.modelTest;
         const enabled =
