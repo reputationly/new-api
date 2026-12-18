@@ -83,6 +83,30 @@ func TestStartModelTestRedirectsWithScopedToken(t *testing.T) {
 	}
 }
 
+func TestStartModelTestPreservesEmbedFlag(t *testing.T) {
+	secret := "01234567890123456789012345678901"
+	t.Setenv("MST_TEST_SITE_URL", "https://test.example.com")
+	t.Setenv("MST_SSO_SECRET", secret)
+
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	c.Request = httptest.NewRequest(http.MethodGet, "/api/model-test/start?embed=1", nil)
+	c.Set("id", 42)
+	c.Set("role", 0)
+	StartModelTest(c)
+
+	if recorder.Code != http.StatusFound {
+		t.Fatalf("status = %d, want %d", recorder.Code, http.StatusFound)
+	}
+	location, err := url.Parse(recorder.Header().Get("Location"))
+	if err != nil {
+		t.Fatalf("parse location: %v", err)
+	}
+	if location.Query().Get("embed") != "1" {
+		t.Fatalf("embed flag missing from callback URL: %s", location.String())
+	}
+}
+
 func TestStartModelTestRequiresConfiguration(t *testing.T) {
 	t.Setenv("MST_TEST_SITE_URL", "")
 	t.Setenv("MST_SSO_SECRET", "")

@@ -74,8 +74,7 @@ describe('useNavigation', () => {
     expect(findModelTest(result.current.mainNavLinks)).toEqual({
       text: '模型测试',
       itemKey: 'modelTest',
-      isExternal: true,
-      externalLink: '/api/model-test/start',
+      to: '/model-test',
     });
   });
 

@@ -78,6 +78,7 @@ const Dashboard = lazy(() => import('./pages/Dashboard'));
 const ArkAssets = lazy(() => import('./pages/ArkAssets'));
 const ArkCredentials = lazy(() => import('./pages/ArkCredentials'));
 const ArkAssetsAdmin = lazy(() => import('./pages/ArkAssetsAdmin'));
+const ModelTestPage = lazy(() => import('./pages/ModelTest'));
 const About = lazy(() => import('./pages/About'));
 const Assistant = lazy(() => import('./pages/Assistant'));
 const UserAgreement = lazy(() => import('./pages/UserAgreement'));
@@ -537,6 +538,16 @@ function App() {
             <Suspense fallback={<Loading></Loading>} key={location.pathname}>
               <Assistant />
             </Suspense>
+          }
+        />
+        <Route
+          path='/model-test'
+          element={
+            <PrivateRoute>
+              <Suspense fallback={<Loading></Loading>} key={location.pathname}>
+                <ModelTestPage />
+              </Suspense>
+            </PrivateRoute>
           }
         />
         <Route

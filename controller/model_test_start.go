@@ -78,6 +78,9 @@ func StartModelTest(c *gin.Context) {
 	}
 	query := callback.Query()
 	query.Set("token", token)
+	if c.Query("embed") == "1" {
+		query.Set("embed", "1")
+	}
 	callback.RawQuery = query.Encode()
 	c.Header("Cache-Control", "no-store")
 	c.Redirect(http.StatusFound, callback.String())
