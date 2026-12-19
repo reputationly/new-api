@@ -246,35 +246,42 @@ func GetChannel(group string, model string, retry int) (*Channel, error) {
 // 过滤器存在时先过滤再分层：否则高优先级层被过滤干净后，retry 语义会落回
 // 未过滤的优先级表，低优先级层里唯一符合 scope 的托管渠道永远选不中。
 func GetChannelFiltered(group string, model string, retry int, filter func(*Channel) bool) (*Channel, error) {
+	channel, _, err := GetChannelFilteredWithPreference(group, model, retry, filter, 0)
+	return channel, err
+}
+
+// GetChannelFilteredWithPreference 在数据库选路路径实现与内存路径相同的偏好语义：
+// 只有候选位于选中的优先级层内才优先返回，返回 bool 表示是否因偏好选中。
+func GetChannelFilteredWithPreference(group string, model string, retry int, filter func(*Channel) bool, preferredChannelID int) (*Channel, bool, error) {
 	if filter != nil {
-		return getChannelFilteredLayered(group, model, retry, filter)
+		return getChannelFilteredLayered(group, model, retry, filter, preferredChannelID)
 	}
 	var abilities []Ability
 
 	var err error = nil
 	channelQuery, err := getChannelQuery(group, model, retry)
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	err = channelQuery.Order("weight DESC").Find(&abilities).Error
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
-	return pickChannelByWeight(abilities)
+	return pickChannelByWeight(abilities, preferredChannelID)
 }
 
 // getChannelFilteredLayered 过滤路径：取 group+model+enabled 全部 abilities →
 // 加载渠道 → 过滤 → 在剩余渠道里按优先级分层、按 retry 选层（超出取最后一层，
 // 与 getPriority 语义一致）→ 层内按权重随机。
-func getChannelFilteredLayered(group string, model string, retry int, filter func(*Channel) bool) (*Channel, error) {
+func getChannelFilteredLayered(group string, model string, retry int, filter func(*Channel) bool, preferredChannelID int) (*Channel, bool, error) {
 	var abilities []Ability
 	err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).
 		Order("weight DESC").Find(&abilities).Error
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	if len(abilities) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	ids := make([]int, 0, len(abilities))
 	for _, ability_ := range abilities {
@@ -282,7 +289,7 @@ func getChannelFilteredLayered(group string, model string, retry int, filter fun
 	}
 	var candidates []Channel
 	if err := DB.Where("id IN ?", ids).Find(&candidates).Error; err != nil {
-		return nil, err
+		return nil, false, err
 	}
 	allowed := make(map[int]bool, len(candidates))
 	for i := range candidates {
@@ -297,7 +304,7 @@ func getChannelFilteredLayered(group string, model string, retry int, filter fun
 		}
 	}
 	if len(kept) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 	// 按优先级降序分层（去重保序）。
 	prioritySeen := make(map[int64]bool)
@@ -322,14 +329,23 @@ func getChannelFilteredLayered(group string, model string, retry int, filter fun
 	if idx < 0 {
 		idx = 0
 	}
-	return pickChannelByWeight(byPriority[priorities[idx]])
+	return pickChannelByWeight(byPriority[priorities[idx]], preferredChannelID)
 }
 
 // pickChannelByWeight 层内加权随机并加载渠道行。
-func pickChannelByWeight(abilities []Ability) (*Channel, error) {
+func pickChannelByWeight(abilities []Ability, preferredChannelID int) (*Channel, bool, error) {
 	channel := Channel{}
 	if len(abilities) == 0 {
-		return nil, nil
+		return nil, false, nil
+	}
+	if preferredChannelID > 0 {
+		for _, ability := range abilities {
+			if ability.ChannelId != preferredChannelID {
+				continue
+			}
+			err := DB.First(&channel, "id = ?", ability.ChannelId).Error
+			return &channel, err == nil, err
+		}
 	}
 	// Randomly choose one
 	weightSum := uint(0)
@@ -350,7 +366,7 @@ func pickChannelByWeight(abilities []Ability) (*Channel, error) {
 		channel.Id = abilities[len(abilities)-1].ChannelId
 	}
 	err := DB.First(&channel, "id = ?", channel.Id).Error
-	return &channel, err
+	return &channel, false, err
 }
 
 func (channel *Channel) AddAbilities(tx *gorm.DB) error {

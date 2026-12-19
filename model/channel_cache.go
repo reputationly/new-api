@@ -111,9 +111,17 @@ func GetRandomSatisfiedChannel(group string, model string, retry int) (*Channel,
 // 仿佛它不在该分组里——这是素材库 scope 隔离要求的语义（asset:// 只能在同一
 // 素材库账号的渠道上使用）。
 func GetRandomSatisfiedChannelFiltered(group string, model string, retry int, filter func(*Channel) bool) (*Channel, error) {
+	channel, _, err := GetRandomSatisfiedChannelFilteredWithPreference(group, model, retry, filter, 0)
+	return channel, err
+}
+
+// GetRandomSatisfiedChannelFilteredWithPreference 在最高优先级层内优先返回
+// preferredChannelID。亲和只能在这一层内生效：preferredChannelID 不属于最高层、
+// 被过滤掉或不存在时，照常按权重随机。返回的 bool 表示本次是否确实因偏好而选中。
+func GetRandomSatisfiedChannelFilteredWithPreference(group string, model string, retry int, filter func(*Channel) bool, preferredChannelID int) (*Channel, bool, error) {
 	// if memory cache is disabled, get channel directly from database
 	if !common.MemoryCacheEnabled {
-		return GetChannelFiltered(group, model, retry, filter)
+		return GetChannelFilteredWithPreference(group, model, retry, filter, preferredChannelID)
 	}
 
 	channelSyncLock.RLock()
@@ -133,7 +141,7 @@ func GetRandomSatisfiedChannelFiltered(group string, model string, retry int, fi
 	}
 
 	if len(channels) == 0 {
-		return nil, nil
+		return nil, false, nil
 	}
 
 	if filter != nil {
@@ -145,15 +153,15 @@ func GetRandomSatisfiedChannelFiltered(group string, model string, retry int, fi
 		}
 		channels = filtered
 		if len(channels) == 0 {
-			return nil, nil
+			return nil, false, nil
 		}
 	}
 
 	if len(channels) == 1 {
 		if channel, ok := channelsIDM[channels[0]]; ok {
-			return channel, nil
+			return channel, preferredChannelID > 0 && channel.Id == preferredChannelID, nil
 		}
-		return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channels[0])
+		return nil, false, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channels[0])
 	}
 
 	uniquePriorities := make(map[int]bool)
@@ -161,7 +169,7 @@ func GetRandomSatisfiedChannelFiltered(group string, model string, retry int, fi
 		if channel, ok := channelsIDM[channelId]; ok {
 			uniquePriorities[int(channel.GetPriority())] = true
 		} else {
-			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
+			return nil, false, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
 		}
 	}
 	var sortedUniquePriorities []int
@@ -183,12 +191,22 @@ func GetRandomSatisfiedChannelFiltered(group string, model string, retry int, fi
 				targetChannels = append(targetChannels, channel)
 			}
 		} else {
-			return nil, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
+			return nil, false, fmt.Errorf("数据库一致性错误，渠道# %d 不存在，请联系管理员修复", channelId)
 		}
 	}
 
 	if len(targetChannels) == 0 {
-		return nil, errors.New(fmt.Sprintf("no channel found, group: %s, model: %s, priority: %d", group, model, targetPriority))
+		return nil, false, errors.New(fmt.Sprintf("no channel found, group: %s, model: %s, priority: %d", group, model, targetPriority))
+	}
+
+	// 亲和只覆盖同一优先级层内的随机结果，不能把请求带到更低优先级。
+	// 成本筛选仍在普通随机之前执行；亲和命中的是最高层里的历史成功渠道。
+	if preferredChannelID > 0 {
+		for _, channel := range targetChannels {
+			if channel.Id == preferredChannelID {
+				return channel, true, nil
+			}
+		}
 	}
 
 	// 同一优先级层内按成本收敛：Priority 表达「用哪一梯队」（人工运维语义，不动），
@@ -227,11 +245,67 @@ func GetRandomSatisfiedChannelFiltered(group string, model string, retry int, fi
 	for _, channel := range targetChannels {
 		randomWeight -= channel.GetWeight()*smoothingFactor + smoothingAdjustment
 		if randomWeight < 0 {
-			return channel, nil
+			return channel, false, nil
 		}
 	}
 	// return null if no channel is not found
-	return nil, errors.New("channel not found")
+	return nil, false, errors.New("channel not found")
+}
+
+// GetChannelRoutingFingerprint 返回该分组、模型下当前候选渠道的优先级与权重摘要。
+// 亲和缓存把它记在分配结果里：摘要变化说明选路配置变了，旧记录只能保留到原 TTL，
+// 不能再续期；摘要不变时正常续期。摘要不包含资产过滤器等随请求变化的条件。
+func GetChannelRoutingFingerprint(group string, model string) (string, error) {
+	if group == "" || model == "" {
+		return "", nil
+	}
+
+	var b strings.Builder
+	if common.MemoryCacheEnabled {
+		channelSyncLock.RLock()
+		defer channelSyncLock.RUnlock()
+
+		channels := group2model2channels[group][model]
+		if len(channels) == 0 {
+			normalized := ratio_setting.FormatMatchingModelName(model)
+			if normalized != "" && normalized != model {
+				channels = group2model2channels[group][normalized]
+			}
+		}
+		if len(channels) == 0 {
+			return "", nil
+		}
+		ids := append([]int(nil), channels...)
+		sort.Ints(ids)
+		for _, id := range ids {
+			channel, ok := channelsIDM[id]
+			if !ok {
+				continue
+			}
+			fmt.Fprintf(&b, "%d:%d:%d;", channel.Id, channel.GetPriority(), channel.GetWeight())
+		}
+	} else {
+		var abilities []Ability
+		err := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).
+			Order("channel_id ASC").Find(&abilities).Error
+		if err != nil {
+			return "", err
+		}
+		if len(abilities) == 0 {
+			return "", nil
+		}
+		for _, ability := range abilities {
+			priority := int64(0)
+			if ability.Priority != nil {
+				priority = *ability.Priority
+			}
+			fmt.Fprintf(&b, "%d:%d:%d;", ability.ChannelId, priority, ability.Weight)
+		}
+	}
+	if b.Len() == 0 {
+		return "", nil
+	}
+	return common.Sha1([]byte(b.String())), nil
 }
 
 func CacheGetChannel(id int) (*Channel, error) {

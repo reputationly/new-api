@@ -906,7 +906,7 @@ export default function SettingsChannelAffinity(props) {
       fullMode={false}
       type='info'
       description={t(
-        '渠道亲和性会基于从请求上下文或 JSON Body 提取的 Key，优先复用上一次成功的渠道。',
+        '渠道亲和性会在最高优先级层内优先复用上一次成功的渠道，不能跨过优先级；优先级、权重或候选渠道变化后，旧记录不再续期，最多保留到原 TTL 到期。',
       )}
     />
   );
@@ -934,7 +934,9 @@ export default function SettingsChannelAffinity(props) {
                   }
                 />
                 <Text type='tertiary' size='small'>
-                  {t('启用后将优先复用上一次成功的渠道（粘滞选路）。')}
+                  {t(
+                    '启用后在最高优先级层内优先复用上一次成功的渠道（粘滞选路），不会越级；新会话按权重分配。',
+                  )}
                 </Text>
               </Col>
               <Col xs={24} sm={12} md={8} lg={8} xl={8}>
