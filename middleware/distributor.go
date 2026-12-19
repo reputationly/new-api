@@ -210,8 +210,9 @@ func Distribute() func(c *gin.Context) {
 					}
 				}
 
-				if preferredChannelID, found := service.GetPreferredChannelByAffinity(c, modelRequest.Model, usingGroup); found {
-					preferred, err := model.CacheGetChannel(preferredChannelID)
+				preferredChannelID := 0
+				if affinityChannelID, found := service.GetPreferredChannelByAffinity(c, modelRequest.Model, usingGroup); found {
+					preferred, err := model.CacheGetChannel(affinityChannelID)
 					// 素材库过滤器存在时，亲和偏好渠道不在素材 scope 内就必须忽略——
 					// 偏好是性能优化，不能因此把 asset:// 发到解析不了它的账号上。
 					if filterVal, ok := common.GetContextKey(c, constant.ContextKeyArkAssetChannelFilter); ok && preferred != nil {
@@ -221,37 +222,30 @@ func Distribute() func(c *gin.Context) {
 					}
 					if err == nil && preferred != nil {
 						if preferred.Status != common.ChannelStatusEnabled {
-							if service.ShouldSkipRetryAfterChannelAffinityFailure(c) {
+							// 这里还没有进入选路，不能看“本次是否实际用了亲和”的
+							// 上下文标记，只能看命中的规则本身是否禁止重试。
+							if service.ShouldSkipRetryForAffinityRule(c) {
 								abortWithOpenAiMessage(c, http.StatusForbidden, i18n.T(c, i18n.MsgDistributorAffinityChannelDisabled))
 								return
 							}
-						} else if usingGroup == "auto" {
-							userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-							autoGroups := service.GetUserAutoGroup(userGroup)
-							for _, g := range autoGroups {
-								if model.IsChannelEnabledForGroupModel(g, modelRequest.Model, preferred.Id) {
-									selectGroup = g
-									common.SetContextKey(c, constant.ContextKeyAutoGroup, g)
-									channel = preferred
-									service.MarkChannelAffinityUsed(c, g, preferred.Id)
-									break
-								}
-							}
-						} else if model.IsChannelEnabledForGroupModel(usingGroup, modelRequest.Model, preferred.Id) {
-							channel = preferred
-							selectGroup = usingGroup
-							service.MarkChannelAffinityUsed(c, usingGroup, preferred.Id)
+						} else {
+							// 只把渠道作为同优先级层内的候选偏好交给正常选路；
+							// 是否采用由选路器在最高优先级层内判断，亲和不能再
+							// 跨过优先级、auto 分组顺序或素材库 scope。
+							preferredChannelID = preferred.Id
 						}
 					}
 				}
 
 				if channel == nil {
-					channel, selectGroup, err = service.CacheGetRandomSatisfiedChannel(&service.RetryParam{
-						Ctx:        c,
-						ModelName:  modelRequest.Model,
-						TokenGroup: usingGroup,
-						Retry:      common.GetPointer(0),
-					})
+					selectionParam := &service.RetryParam{
+						Ctx:                c,
+						ModelName:          modelRequest.Model,
+						TokenGroup:         usingGroup,
+						Retry:              common.GetPointer(0),
+						PreferredChannelID: preferredChannelID,
+					}
+					channel, selectGroup, err = service.CacheGetRandomSatisfiedChannel(selectionParam)
 					if err != nil {
 						showGroup := usingGroup
 						if usingGroup == "auto" {
@@ -265,6 +259,9 @@ func Distribute() func(c *gin.Context) {
 						}
 						abortWithOpenAiMessage(c, http.StatusServiceUnavailable, i18n.T(c, msgKey, params), types.ErrorCodeModelNotFound)
 						return
+					}
+					if preferredChannelID > 0 && channel != nil && selectionParam.PreferredChannelUsed {
+						service.MarkChannelAffinityUsed(c, selectGroup, channel.Id)
 					}
 					if channel == nil {
 						if _, filtered := common.GetContextKey(c, constant.ContextKeyArkAssetChannelFilter); filtered {

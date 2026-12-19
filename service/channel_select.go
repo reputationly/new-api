@@ -12,11 +12,13 @@ import (
 )
 
 type RetryParam struct {
-	Ctx          *gin.Context
-	TokenGroup   string
-	ModelName    string
-	Retry        *int
-	resetNextTry bool
+	Ctx                  *gin.Context
+	TokenGroup           string
+	ModelName            string
+	Retry                *int
+	PreferredChannelID   int
+	PreferredChannelUsed bool
+	resetNextTry         bool
 }
 
 func (p *RetryParam) GetRetry() int {
@@ -80,6 +82,7 @@ func (p *RetryParam) ResetRetryNextTry() {
 //
 //	Retry=3: GroupB, priority1 (startRetryIndex=2, priorityRetry=1)
 //	         分组B, 优先级1
+//
 // arkAssetChannelFilter 从 gin context 读素材库渠道过滤器（存在与否、类型不对都视为无）。
 // service 包不 import arkassetlib（依赖方向约束），过滤器由 arkassetlib 以
 // func(*model.Channel) bool 形态写入 context。
@@ -101,6 +104,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	var channel *model.Channel
 	var err error
 	selectGroup := param.TokenGroup
+	param.PreferredChannelUsed = false
 	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 	channelFilter := arkAssetChannelFilter(param.Ctx)
 
@@ -133,8 +137,10 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			channel, _ = model.GetRandomSatisfiedChannelFiltered(autoGroup, param.ModelName, priorityRetry, channelFilter)
+			channel, preferredUsed, _ := model.GetRandomSatisfiedChannelFilteredWithPreference(
+				autoGroup, param.ModelName, priorityRetry, channelFilter, param.PreferredChannelID)
 			if channel == nil {
+				param.PreferredChannelUsed = false
 				// Current group has no available channel for this model, try next group
 				// 当前分组没有该模型的可用渠道，尝试下一个分组
 				logger.LogDebug(param.Ctx, "No available channel in group %s for model %s at priorityRetry %d, trying next group", autoGroup, param.ModelName, priorityRetry)
@@ -146,6 +152,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 				param.SetRetry(0)
 				continue
 			}
+			param.PreferredChannelUsed = preferredUsed
 			common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroup, autoGroup)
 			selectGroup = autoGroup
 			logger.LogDebug(param.Ctx, "Auto selected group: %s", autoGroup)
@@ -171,10 +178,13 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			break
 		}
 	} else {
-		channel, err = model.GetRandomSatisfiedChannelFiltered(param.TokenGroup, param.ModelName, param.GetRetry(), channelFilter)
+		var preferredUsed bool
+		channel, preferredUsed, err = model.GetRandomSatisfiedChannelFilteredWithPreference(
+			param.TokenGroup, param.ModelName, param.GetRetry(), channelFilter, param.PreferredChannelID)
 		if err != nil {
 			return nil, param.TokenGroup, err
 		}
+		param.PreferredChannelUsed = preferredUsed
 	}
 	return channel, selectGroup, nil
 }

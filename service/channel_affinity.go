@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/cachex"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -26,6 +28,8 @@ const (
 	ginKeyChannelAffinityMeta       = "channel_affinity_meta"
 	ginKeyChannelAffinityLogInfo    = "channel_affinity_log_info"
 	ginKeyChannelAffinitySkipRetry  = "channel_affinity_skip_retry_on_failure"
+	ginKeyChannelAffinityHitEntry   = "channel_affinity_hit_entry"
+	ginKeyChannelAffinityUsed       = "channel_affinity_used"
 
 	channelAffinityCacheNamespace           = "new-api:channel_affinity:v1"
 	channelAffinityUsageCacheStatsNamespace = "new-api:channel_affinity_usage_cache_stats:v1"
@@ -33,13 +37,51 @@ const (
 
 var (
 	channelAffinityCacheOnce sync.Once
-	channelAffinityCache     *cachex.HybridCache[int]
+	channelAffinityCache     *cachex.HybridCache[channelAffinityCacheEntry]
 
 	channelAffinityUsageCacheStatsOnce  sync.Once
 	channelAffinityUsageCacheStatsCache *cachex.HybridCache[ChannelAffinityUsageCacheCounters]
 
 	channelAffinityRegexCache sync.Map // map[string]*regexp.Regexp
 )
+
+// channelAffinityCacheEntry 增加选路配置摘要。权重变化后摘要不一致，旧记录
+// 不再续期，最多保留到上一次写入时的 TTL；下一次未命中再按新权重新分配。
+// RoutingFingerprint 为空表示升级前写入、当时还没有摘要，同样只读不续期。
+type channelAffinityCacheEntry struct {
+	ChannelID          int    `json:"channel_id"`
+	RoutingFingerprint string `json:"routing_fingerprint,omitempty"`
+}
+
+// channelAffinityEntryCodec 兼容升级前 Redis 里仍是十进制整数渠道 ID 的值。
+type channelAffinityEntryCodec struct{}
+
+func (channelAffinityEntryCodec) Encode(entry channelAffinityCacheEntry) (string, error) {
+	raw, err := common.Marshal(entry)
+	if err != nil {
+		return "", err
+	}
+	return string(raw), nil
+}
+
+func (channelAffinityEntryCodec) Decode(raw string) (channelAffinityCacheEntry, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return channelAffinityCacheEntry{}, fmt.Errorf("empty channel affinity value")
+	}
+	if strings.HasPrefix(raw, "{") {
+		var entry channelAffinityCacheEntry
+		if err := common.UnmarshalJsonStr(raw, &entry); err != nil {
+			return channelAffinityCacheEntry{}, err
+		}
+		return entry, nil
+	}
+	channelID, err := strconv.Atoi(raw)
+	if err != nil {
+		return channelAffinityCacheEntry{}, err
+	}
+	return channelAffinityCacheEntry{ChannelID: channelID}, nil
+}
 
 type channelAffinityMeta struct {
 	CacheKey       string
@@ -79,7 +121,7 @@ type ChannelAffinityCacheStats struct {
 	CacheAlgo     string         `json:"cache_algo"`
 }
 
-func getChannelAffinityCache() *cachex.HybridCache[int] {
+func getChannelAffinityCache() *cachex.HybridCache[channelAffinityCacheEntry] {
 	channelAffinityCacheOnce.Do(func() {
 		setting := operation_setting.GetChannelAffinitySetting()
 		capacity := setting.MaxEntries
@@ -91,15 +133,15 @@ func getChannelAffinityCache() *cachex.HybridCache[int] {
 			defaultTTLSeconds = 3600
 		}
 
-		channelAffinityCache = cachex.NewHybridCache[int](cachex.HybridCacheConfig[int]{
+		channelAffinityCache = cachex.NewHybridCache[channelAffinityCacheEntry](cachex.HybridCacheConfig[channelAffinityCacheEntry]{
 			Namespace: cachex.Namespace(channelAffinityCacheNamespace),
 			Redis:     common.RDB,
 			RedisEnabled: func() bool {
 				return common.RedisEnabled && common.RDB != nil
 			},
-			RedisCodec: cachex.IntCodec{},
-			Memory: func() *hot.HotCache[string, int] {
-				return hot.NewHotCache[string, int](hot.LRU, capacity).
+			RedisCodec: channelAffinityEntryCodec{},
+			Memory: func() *hot.HotCache[string, channelAffinityCacheEntry] {
+				return hot.NewHotCache[string, channelAffinityCacheEntry](hot.LRU, capacity).
 					WithTTL(time.Duration(defaultTTLSeconds) * time.Second).
 					WithJanitor().
 					Build()
@@ -658,13 +700,14 @@ func GetPreferredChannelByAffinity(c *gin.Context, modelName string, usingGroup 
 		})
 
 		cache := getChannelAffinityCache()
-		channelID, found, err := cache.Get(cacheKeySuffix)
+		entry, found, err := cache.Get(cacheKeySuffix)
 		if err != nil {
 			common.SysError(fmt.Sprintf("channel affinity cache get failed: key=%s, err=%v", cacheKeyFull, err))
 			return 0, false
 		}
-		if found {
-			return channelID, true
+		if found && entry.ChannelID > 0 {
+			c.Set(ginKeyChannelAffinityHitEntry, entry)
+			return entry.ChannelID, true
 		}
 		return 0, false
 	}
@@ -682,6 +725,14 @@ func ShouldSkipRetryAfterChannelAffinityFailure(c *gin.Context) bool {
 			return b
 		}
 	}
+	return false
+}
+
+// ShouldSkipRetryForAffinityRule 读取命中的规则本身的 SkipRetry 配置。
+// 用于“亲和记录指向已禁用渠道、还没进入选路”的早退判断；正常请求失败后
+// 是否不重试应由 ShouldSkipRetryAfterChannelAffinityFailure 判断，只有亲和渠道
+// 确实被选中时才会为 true。否则亲和因优先级不够被忽略后，会误伤正常重试。
+func ShouldSkipRetryForAffinityRule(c *gin.Context) bool {
 	meta, ok := getChannelAffinityMeta(c)
 	if !ok {
 		return false
@@ -698,6 +749,7 @@ func MarkChannelAffinityUsed(c *gin.Context, selectedGroup string, channelID int
 		return
 	}
 	c.Set(ginKeyChannelAffinitySkipRetry, meta.SkipRetry)
+	c.Set(ginKeyChannelAffinityUsed, true)
 	info := map[string]interface{}{
 		"reason":         meta.RuleName,
 		"rule_name":      meta.RuleName,
@@ -713,6 +765,26 @@ func MarkChannelAffinityUsed(c *gin.Context, selectedGroup string, channelID int
 		"key_fp":         meta.KeyFingerprint,
 	}
 	c.Set(ginKeyChannelAffinityLogInfo, info)
+}
+
+func channelAffinityGroupForRequest(c *gin.Context, meta channelAffinityMeta) string {
+	group := strings.TrimSpace(meta.UsingGroup)
+	if group == "auto" && c != nil {
+		group = strings.TrimSpace(common.GetContextKeyString(c, constant.ContextKeyAutoGroup))
+	}
+	return group
+}
+
+func channelAffinityRoutingFingerprint(group string, modelName string) (string, bool) {
+	fingerprint, err := model.GetChannelRoutingFingerprint(group, modelName)
+	if err != nil {
+		common.SysError(fmt.Sprintf("channel affinity routing fingerprint failed: group=%s model=%s err=%v", group, modelName, err))
+		return "", false
+	}
+	if fingerprint == "" {
+		return "", false
+	}
+	return fingerprint, true
 }
 
 func AppendChannelAffinityAdminInfo(c *gin.Context, adminInfo map[string]interface{}) {
@@ -749,8 +821,32 @@ func RecordChannelAffinity(c *gin.Context, channelID int) {
 	if ttlSeconds <= 0 {
 		ttlSeconds = 3600
 	}
+	meta, _ := getChannelAffinityMeta(c)
+	fingerprint, fingerprintOK := channelAffinityRoutingFingerprint(
+		channelAffinityGroupForRequest(c, meta), meta.ModelName)
+	// 只有“本次确实按亲和命中且最终仍走原渠道”时，才判断是否允许续期。
+	// 如果重试后成功的是另一个渠道，应该立刻写入新渠道，不受旧摘要约束。
+	if used, _ := c.Get(ginKeyChannelAffinityUsed); used == true {
+		if v, ok := c.Get(ginKeyChannelAffinityHitEntry); ok {
+			if hitEntry, ok := v.(channelAffinityCacheEntry); ok && hitEntry.ChannelID == channelID {
+				if !fingerprintOK || hitEntry.RoutingFingerprint == "" || hitEntry.RoutingFingerprint != fingerprint {
+					// 选路配置已变化：旧记录不续期，等它原来的 TTL 到期。
+					return
+				}
+			}
+		}
+	}
+	if !fingerprintOK {
+		// 摘要暂时取不到（例如单测没有独立数据库）时仍允许写入本次成功渠道，
+		// 但不写摘要：这条记录只保留一个 TTL，不能据此无限续期。
+		fingerprint = ""
+	}
 	cache := getChannelAffinityCache()
-	if err := cache.SetWithTTL(cacheKey, channelID, time.Duration(ttlSeconds)*time.Second); err != nil {
+	entry := channelAffinityCacheEntry{
+		ChannelID:          channelID,
+		RoutingFingerprint: fingerprint,
+	}
+	if err := cache.SetWithTTL(cacheKey, entry, time.Duration(ttlSeconds)*time.Second); err != nil {
 		common.SysError(fmt.Sprintf("channel affinity cache set failed: key=%s, err=%v", cacheKey, err))
 	}
 }
