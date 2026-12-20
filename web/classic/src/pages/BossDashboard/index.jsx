@@ -25,9 +25,9 @@ import formatCompactNumber from './numberUtils';
 import {
   BEIJING_TIME_ZONE,
   DATE_FORMAT,
-  daysAgoString,
   shiftDateString,
   todayString,
+  yesterdayString,
 } from './dateUtils';
 import VolcanoAccountsModal from './components/VolcanoAccountsModal';
 
@@ -76,8 +76,9 @@ function BossDashboard() {
   const { t } = useTranslation();
   const requestSeq = useRef(0);
 
-  const [startDate, setStartDate] = useState(() => daysAgoString(30));
-  const [endDate, setEndDate] = useState(todayString);
+  const [startDate, setStartDate] = useState(yesterdayString);
+  const [endDate, setEndDate] = useState(yesterdayString);
+  const [activeRange, setActiveRange] = useState(1);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -114,7 +115,8 @@ function BossDashboard() {
   }, []);
 
   useEffect(() => {
-    loadOverview(daysAgoString(30), todayString());
+    const yesterday = yesterdayString();
+    loadOverview(yesterday, yesterday);
   }, [loadOverview]);
 
   const applyPreset = (days) => {
@@ -122,6 +124,7 @@ function BossDashboard() {
     const start = shiftDateString(end, -(days - 1));
     setStartDate(start);
     setEndDate(end);
+    setActiveRange(days);
     loadOverview(start, end);
   };
 
@@ -129,6 +132,7 @@ function BossDashboard() {
     const day = shiftDateString(todayString(), -daysAgo);
     setStartDate(day);
     setEndDate(day);
+    setActiveRange(daysAgo);
     loadOverview(day, day);
   };
 
@@ -503,19 +507,51 @@ function BossDashboard() {
             </Text>
           </div>
           <div className='flex flex-wrap items-center gap-2'>
-            <Button onClick={() => applySingleDay(0)}>{t('今天')}</Button>
-            <Button onClick={() => applySingleDay(1)}>{t('昨天')}</Button>
-            <Button onClick={() => applyPreset(7)}>{t('近 7 天')}</Button>
-            <Button onClick={() => applyPreset(30)}>{t('近 30 天')}</Button>
-            <Button onClick={() => applyPreset(92)}>{t('近 92 天')}</Button>
+            <Button
+              type={activeRange === 0 ? 'primary' : 'tertiary'}
+              aria-pressed={activeRange === 0}
+              onClick={() => applySingleDay(0)}
+            >
+              {t('今天')}
+            </Button>
+            <Button
+              type={activeRange === 1 ? 'primary' : 'tertiary'}
+              aria-pressed={activeRange === 1}
+              onClick={() => applySingleDay(1)}
+            >
+              {t('昨天')}
+            </Button>
+            <Button
+              type={activeRange === 7 ? 'primary' : 'tertiary'}
+              aria-pressed={activeRange === 7}
+              onClick={() => applyPreset(7)}
+            >
+              {t('近 7 天')}
+            </Button>
+            <Button
+              type={activeRange === 30 ? 'primary' : 'tertiary'}
+              aria-pressed={activeRange === 30}
+              onClick={() => applyPreset(30)}
+            >
+              {t('近 30 天')}
+            </Button>
+            <Button
+              type={activeRange === 92 ? 'primary' : 'tertiary'}
+              aria-pressed={activeRange === 92}
+              onClick={() => applyPreset(92)}
+            >
+              {t('近 92 天')}
+            </Button>
             <DatePicker
               type='date'
               value={startDate}
               format={DATE_PICKER_FORMAT}
               style={{ width: 150 }}
-              onChange={(value) =>
-                value && setStartDate(dayjs(value).format(DATE_FORMAT))
-              }
+              onChange={(value) => {
+                if (!value) return;
+                setStartDate(dayjs(value).format(DATE_FORMAT));
+                setActiveRange(null);
+              }}
             />
             <Text type='tertiary'>{t('至')}</Text>
             <DatePicker
@@ -523,9 +559,11 @@ function BossDashboard() {
               value={endDate}
               format={DATE_PICKER_FORMAT}
               style={{ width: 150 }}
-              onChange={(value) =>
-                value && setEndDate(dayjs(value).format(DATE_FORMAT))
-              }
+              onChange={(value) => {
+                if (!value) return;
+                setEndDate(dayjs(value).format(DATE_FORMAT));
+                setActiveRange(null);
+              }}
             />
             <Button
               type='primary'

@@ -17,5 +17,7 @@ export const shiftDateString = (dateString, days) => {
 export const todayString = () =>
   dayjs().tz(BEIJING_TIME_ZONE).format(DATE_FORMAT);
 
+export const yesterdayString = () => shiftDateString(todayString(), -1);
+
 export const daysAgoString = (days) =>
   shiftDateString(todayString(), -(days - 1));
