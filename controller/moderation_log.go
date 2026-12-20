@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service/moderation"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 )
 
 // 审核记录的管理端接口。见 docs/content-moderation-design.md §10.1。
@@ -19,12 +20,26 @@ import (
 // 都拿不到密文。要看原文只能走 GetModerationLogContent，那条路带鉴权和留痕。
 func GetModerationLogs(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
+	q := moderationLogQueryFromRequest(c)
+	q.StartIdx = pageInfo.GetStartIdx()
+	q.PageSize = pageInfo.GetPageSize()
+	logs, total, err := model.GetModerationLogs(q)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	pageInfo.SetTotal(int(total))
+	pageInfo.SetItems(logs)
+	common.ApiSuccess(c, pageInfo)
+}
+
+func moderationLogQueryFromRequest(c *gin.Context) model.ModerationLogQuery {
 	userId, _ := strconv.Atoi(c.Query("user_id"))
 	channelId, _ := strconv.Atoi(c.Query("channel_id"))
 	startTimestamp, _ := strconv.ParseInt(c.Query("start_timestamp"), 10, 64)
 	endTimestamp, _ := strconv.ParseInt(c.Query("end_timestamp"), 10, 64)
 
-	logs, total, err := model.GetModerationLogs(model.ModerationLogQuery{
+	q := model.ModerationLogQuery{
 		StartTimestamp: startTimestamp,
 		EndTimestamp:   endTimestamp,
 		UserId:         userId,
@@ -37,16 +52,28 @@ func GetModerationLogs(c *gin.Context) {
 		Category:       c.Query("category"),
 		Word:           c.Query("word"),
 		RequestId:      c.Query("request_id"),
-		StartIdx:       pageInfo.GetStartIdx(),
-		PageSize:       pageInfo.GetPageSize(),
-	})
+		Stage:          c.Query("stage"),
+		Provider:       c.Query("provider"),
+	}
+	switch c.Query("enforced") {
+	case "true", "1":
+		v := true
+		q.Enforced = &v
+	case "false", "0":
+		v := false
+		q.Enforced = &v
+	}
+	return q
+}
+
+// GetModerationLogSummary 当前筛选范围下的摘要计数（管理员），与列表共用筛选。
+func GetModerationLogSummary(c *gin.Context) {
+	summary, err := model.GetModerationLogSummary(moderationLogQueryFromRequest(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	pageInfo.SetTotal(int(total))
-	pageInfo.SetItems(logs)
-	common.ApiSuccess(c, pageInfo)
+	common.ApiSuccess(c, summary)
 }
 
 // GetModerationStatus 审核运行态（§8.4）。
@@ -81,6 +108,9 @@ func GetModerationStatus(c *gin.Context) {
 		// 音频本期不审（§2.3），但它跟视频共用同一条任务门面，不写出来就会被
 		// 当成「产物审核已覆盖」——这类记录以前还会以「审核异常」的形态出现。
 		"audio_skipped_count": moderation.AudioProductSkippedCount(),
+		// 记录页需要说明 pass 的抽样口径；/api/option/ 是 RootAuth，
+		// 普通管理员看记录时也要知道这个数字。
+		"log_pass_sample_rate": system_setting.GetModerationSettings().LogPassSampleRate,
 	})
 }
 

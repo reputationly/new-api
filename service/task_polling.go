@@ -17,7 +17,9 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service/mediastore"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	"github.com/QuantumNous/new-api/types"
 
 	"github.com/samber/lo"
 )
@@ -582,30 +584,44 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 		if score := ReadScoreSidecar(taskResult.NFSPath); score != "" {
 			task.PrivateData.ScoreABC = score
 		}
-		if ref, ok := PersistTaskResultToOBS(ctx, task, taskResult.NFSPath, taskResult.Url); ok {
+		if ref, ok := persistTaskResult(ctx, task, taskResult.NFSPath, taskResult.Url); ok {
 			// 落盘成功：DB 只存内部占位符 obs://<key>，签名 URL 在序列化时实时生成（§5.2/§5.4）
 			task.PrivateData.ResultURL = ref
 			shouldSettle = true
 		} else if taskResult.NFSPath != "" {
-			// 自建成品只在 SFS 上（nfs_path），落 OBS 失败又无上游 URL → 对外没有可用 URL。
-			// 成品已渲染完、还在 SFS 上，瞬时 OBS 抖动/存储未开启不应立刻丢弃：先不落终态，
-			// 留在 InProgress 等下一轮轮询（上游状态仍是 completed，自然重试落盘）。
-			// 超过重试上限（约 maxPersistRetries × 15s 轮询间隔）才判失败并退款。
-			task.PrivateData.PersistRetryCount++
-			if task.PrivateData.PersistRetryCount <= maxPersistRetries {
-				task.Status = model.TaskStatusInProgress
-				task.Progress = taskcommon.ProgressInProgress
-				task.FinishTime = 0
-				deferredPersist = true
-				logger.LogWarn(ctx, fmt.Sprintf("Task %s: result persist to OBS failed, will retry next poll (%d/%d)",
-					task.TaskID, task.PrivateData.PersistRetryCount, maxPersistRetries))
-			} else {
+			if !taskOutputOBSAdmissionActive(task, taskResult.NFSPath, taskResult.Url) {
+				// 不是 OBS 落盘故障，而是策略上根本不允许这枚 OBS 产物交付。
+				// 不存在非 OBS 路径（没有上游 URL / data），不能当“存储临时失败”
+				// 重试 20 轮；立即失败并把真实原因告诉用户/运营。
 				task.Status = model.TaskStatusFailure
-				task.FailReason = "成品落盘 OBS 持续失败，无法对外提供访问 URL（请检查媒体存储配置/连通性）"
-				logger.LogError(ctx, fmt.Sprintf("Task %s: nfs-only result persist to OBS failed after %d retries, marking failure",
-					task.TaskID, maxPersistRetries))
+				task.Progress = taskcommon.ProgressComplete
+				task.FailReason = outputOBSNotAdmittedReason
+				logger.LogWarn(ctx, fmt.Sprintf(
+					"Task %s: OBS 产物审核未准入，nfs-only 产物无法交付", task.TaskID))
 				if quota != 0 {
 					shouldRefund = true
+				}
+			} else {
+				// 自建成品只在 SFS 上（nfs_path），落 OBS 失败又无上游 URL → 对外没有可用 URL。
+				// 成品已渲染完、还在 SFS 上，瞬时 OBS 抖动/存储未开启不应立刻丢弃：先不落终态，
+				// 留在 InProgress 等下一轮轮询（上游状态仍是 completed，自然重试落盘）。
+				// 超过重试上限（约 maxPersistRetries × 15s 轮询间隔）才判失败并退款。
+				task.PrivateData.PersistRetryCount++
+				if task.PrivateData.PersistRetryCount <= maxPersistRetries {
+					task.Status = model.TaskStatusInProgress
+					task.Progress = taskcommon.ProgressInProgress
+					task.FinishTime = 0
+					deferredPersist = true
+					logger.LogWarn(ctx, fmt.Sprintf("Task %s: result persist to OBS failed, will retry next poll (%d/%d)",
+						task.TaskID, task.PrivateData.PersistRetryCount, maxPersistRetries))
+				} else {
+					task.Status = model.TaskStatusFailure
+					task.FailReason = "成品落盘 OBS 持续失败，无法对外提供访问 URL（请检查媒体存储配置/连通性）"
+					logger.LogError(ctx, fmt.Sprintf("Task %s: nfs-only result persist to OBS failed after %d retries, marking failure",
+						task.TaskID, maxPersistRetries))
+					if quota != 0 {
+						shouldRefund = true
+					}
 				}
 			}
 		} else if strings.HasPrefix(taskResult.Url, "data:") {
@@ -621,15 +637,36 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 			task.PrivateData.ResultURL = taskcommon.BuildProxyURL(task.TaskID)
 			shouldSettle = true
 		}
-		// 产物审核（挂载点 D-1，§12.4）。放在成功分支之后统一做：
-		// 三种可送审形态（obs:// / 上游直链 / data:）都要审，分头挂会漏。
-		//
-		// 第二个地址传的是**上游原始 URL**，不能只传 ResultURL：上面 data: 那一支
-		// 会把 ResultURL 改写成 BuildProxyURL（代理 URL 要本站鉴权，判定节点拉不到），
-		// 只看 ResultURL 的话 Vertex 这类 base64 产物会 100% 被当成「拿不到地址」跳过。
-		if task.Status == model.TaskStatusSuccess && ModerateTaskOutputFunc != nil && outputModerationAllowed() {
+		// 产物审核（挂载点 D-1，§12.4）只对写入我方 OBS 的产物生效：
+		// obs:// 会被 ModerateTaskOutput 识别并送审；上游直链 / data: 不经过
+		// 我方 OBS，不进审核，直接按非 OBS 路径交付（这正是 OBS 准入的边界）。
+		// 音频产物（TTS/音乐/配音）虽然 action 是 generate，但本期不审。
+		// 不能把它们当作视频去占用审核预算或触发“未准入不能落 OBS”。
+		audioOutput := common.IsAudioProduct(task.Properties.OriginModelName, taskResult.NFSPath) ||
+			common.IsAudioProduct(task.Properties.OriginModelName, taskResult.Url)
+		needsOBSModeration := task.Status == model.TaskStatusSuccess && !audioOutput &&
+			ModerateTaskOutputFunc != nil && mediastore.IsOBSRef(task.PrivateData.ResultURL)
+		if needsOBSModeration && !outputModerationAllowed() {
+			// 预算耗尽不能把已写入 OBS 的产物未经审核就交付。任务仍在成功分支，
+			// 这里先清掉并删除 OBS 引用，再拉回 InProgress；不结算、不签发 URL，
+			// 下一轮 resetOutputModerationBudget 后自然取回审核。
+			deferredRef := task.PrivateData.ResultURL
+			// TaskModel2Dto 与下载接口都不看状态，只 ResolveResultURL(ResultURL)；
+			// 不先清掉，延期审核期间用户就能取走未审 OBS 对象。
+			task.PrivateData.ResultURL = ""
+			task.Data = nil
+			task.Status = model.TaskStatusInProgress
+			task.Progress = taskcommon.ProgressInProgress
+			task.FinishTime = 0
+			shouldSettle = false
+			deferredPersist = true
+			deleteOBSResultRefs(ctx, deferredRef)
+			logger.LogWarn(ctx, fmt.Sprintf(
+				"moderation: 本轮产物审核预算已用尽，任务 %s 的 OBS 产物延到下一轮审核，不结算不交付；已清除结果引用",
+				task.TaskID))
+		} else if needsOBSModeration {
 			started := time.Now()
-			blocked, reason := ModerateTaskOutputFunc(ctx, task, task.PrivateData.ResultURL, taskResult.Url)
+			modResult := ModerateTaskOutputFunc(ctx, task, task.PrivateData.ResultURL, taskResult.Url)
 			outputModerationSpent += time.Since(started)
 			if outputModerationSpent >= outputModerationCycleBudget {
 				// 本轮预算刚被这次调用耗尽 → 本轮后续任务会跳过审核。必须出声：
@@ -638,9 +675,29 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 					"moderation: 本轮产物审核已用满 %s 预算，本轮后续完成的任务将跳过审核（下一轮恢复）",
 					outputModerationCycleBudget))
 			}
-			if blocked {
+			if modResult.Unavailable {
+				// 我方无法完成审核（签名失败 / 审核节点异常）：不是内容违规，
+				// 不能按拦截扣费。OBS 对象已被 ModerateTaskOutput 删除；
+				// 存在不经过 OBS 的交付形态（上游直链 / data:）时降级原样交付，
+				// 结算照做不退款；完全没有非 OBS 路径才失败退款，让用户重试。
+				if url := nonOBSDeliveryURL(task, taskResult.Url); url != "" {
+					task.PrivateData.ResultURL = url
+					logger.LogWarn(ctx, fmt.Sprintf(
+						"Task %s: output moderation unavailable (%s), falling back to non-OBS delivery", task.TaskID, modResult.Reason))
+				} else {
+					task.Status = model.TaskStatusFailure
+					task.FailReason = modResult.Reason
+					task.PrivateData.ResultURL = ""
+					task.Data = nil
+					shouldSettle = false
+					if quota != 0 {
+						shouldRefund = true
+					}
+					logger.LogWarn(ctx, fmt.Sprintf("Task %s: output moderation unavailable: %s", task.TaskID, modResult.Reason))
+				}
+			} else if modResult.Blocked {
 				task.Status = model.TaskStatusFailure
-				task.FailReason = reason
+				task.FailReason = modResult.Reason
 				// **结算照做**，不能因为拦截就跳过。
 				//
 				// 「上游返回用量计费」的任务（IsDeferredUsageBilling）在提交时刻意不写
@@ -910,6 +967,17 @@ func warnVideoMatrixSkipped(ctx context.Context, task *model.Task, reason string
 		bc.VideoBilling.UnitPrice, reason, task.Quota))
 }
 
+// nonOBSDeliveryURL 上游给了可直接交付的产物（直链 / data:）时，返回不经过 OBS 的结果地址；没有则返回空。
+func nonOBSDeliveryURL(task *model.Task, upstreamURL string) string {
+	switch {
+	case strings.HasPrefix(upstreamURL, "data:"):
+		return taskcommon.BuildProxyURL(task.TaskID)
+	case upstreamURL != "":
+		return upstreamURL
+	}
+	return ""
+}
+
 // ModerateTaskOutputFunc 产物审核钩子。由 main.go 注入 moderation.ModerateTaskOutput。
 //
 // 用函数变量而不是直接调用：service/moderation 已经依赖 service
@@ -917,4 +985,4 @@ func warnVideoMatrixSkipped(ctx context.Context, task *model.Task, reason string
 // 反向 import 会成环。这与 GetTaskAdaptorFunc 打破 service → relay 环是同一个手法。
 //
 // 未注入时为 nil，调用点会跳过——产物审核是可选能力，没接上不该影响任务交付。
-var ModerateTaskOutputFunc func(ctx context.Context, task *model.Task, resultURL, upstreamURL string) (blocked bool, reason string)
+var ModerateTaskOutputFunc func(ctx context.Context, task *model.Task, resultURL, upstreamURL string) types.OutputModerationResult

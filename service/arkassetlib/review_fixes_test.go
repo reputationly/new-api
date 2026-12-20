@@ -219,7 +219,7 @@ func TestCreateModeration(t *testing.T) {
 
 	// 1) inactive：审核函数不应被调用。
 	called := 0
-	assetMediaActiveFn = func(group, modelName string) bool { return false }
+	assetMediaActiveFn = func(group, modelName string, _ ...int) bool { return false }
 	assetModerateMediaFn = func(ctx context.Context, req *moderation.Request, items []moderation.MediaItem) *moderation.MediaResult {
 		called++
 		return &moderation.MediaResult{}
@@ -232,7 +232,7 @@ func TestCreateModeration(t *testing.T) {
 	}
 
 	// 2) 拦截：不调上游、返回 ContentModerationBlocked。
-	assetMediaActiveFn = func(group, modelName string) bool { return true }
+	assetMediaActiveFn = func(group, modelName string, _ ...int) bool { return true }
 	assetModerateMediaFn = func(ctx context.Context, req *moderation.Request, items []moderation.MediaItem) *moderation.MediaResult {
 		called++
 		return &moderation.MediaResult{

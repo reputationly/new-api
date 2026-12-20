@@ -27,6 +27,19 @@ func enableMediaStorage(t *testing.T) {
 	t.Cleanup(func() { s.Enabled = prev })
 }
 
+func enableOBSOutputAudit(t *testing.T) {
+	t.Helper()
+	s := systemsetting.GetModerationSettings()
+	oldOut, oldEndpoints := s.OutputMode, s.Endpoints
+	t.Cleanup(func() {
+		s.OutputMode, s.Endpoints = oldOut, oldEndpoints
+	})
+	s.OutputMode = systemsetting.ModerationModeBlocking
+	s.Endpoints = []systemsetting.ModerationEndpoint{{
+		Name: "test-image", BaseURL: "http://127.0.0.1:1", Model: "m", Modality: "image", Enabled: true,
+	}}
+}
+
 // 同步图片链路（/v1/images/edits 的 multipart 形态）必须走**分层**链路。
 //
 // 这条路径和任务链路用的是不同的转换函数（ConvertImageRequest vs TaskSubmitReq），
@@ -96,6 +109,7 @@ func TestConvertImageRequestRoutesMultipartLayersToChat(t *testing.T) {
 // layers 未提供时不能凭空塞值：引擎会把 0 当非法层数拒绝。
 func TestConvertImageRequestOmitsLayersWhenAbsent(t *testing.T) {
 	enableMediaStorage(t)
+	enableOBSOutputAudit(t)
 	gin.SetMode(gin.TestMode)
 	c, _ := gin.CreateTestContext(httptest.NewRecorder())
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
@@ -116,6 +130,30 @@ func TestConvertImageRequestOmitsLayersWhenAbsent(t *testing.T) {
 	body, _ := converted.(map[string]any)
 	if v, exists := body["layers"]; exists {
 		t.Fatalf("未指定层数却下发了 layers=%v，引擎会以「layers must be between 2 and 10」拒绝", v)
+	}
+}
+
+// 非分层的自建单图没有非 OBS 回退：审核未准入必须在发请求前拒绝，而不是等 GPU
+// 生完图、DoResponse 才返回 503。
+func TestConvertImageRequestRejectsSingleImageBeforeUpstreamWhenOBSAuditOff(t *testing.T) {
+	enableMediaStorage(t)
+	s := systemsetting.GetModerationSettings()
+	oldOut := s.OutputMode
+	s.OutputMode = systemsetting.ModerationModeOff
+	t.Cleanup(func() { s.OutputMode = oldOut })
+
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/images/generations", nil)
+	req := dto.ImageRequest{Model: "z-image", Prompt: "a cat"}
+	info := &relaycommon.RelayInfo{
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "z-image"},
+		RelayMode:   relayconstant.RelayModeImagesGenerations,
+	}
+	info.OriginModelName = "z-image"
+
+	_, err := (&Adaptor{}).ConvertImageRequest(c, info, req)
+	if err == nil || !strings.Contains(err.Error(), "OBS 产物审核") {
+		t.Fatalf("未准入的同步单图应在请求前返回明确错误，得到 %v", err)
 	}
 }
 

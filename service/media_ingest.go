@@ -45,6 +45,12 @@ func PersistTaskResultToOBS(ctx context.Context, task *model.Task, nfsPath, rawU
 	if !mediastore.Enabled() || task == nil {
 		return "", false
 	}
+	// 图片/视频产物只有在该分组/渠道启用了 OBS 产物审核时才允许进入我方 OBS。
+	// 没审就落盘等于把违规内容挂在我们自己的存储上；上游 URL / data 仍可原样
+	// 交付，不需要经过 OBS。音频产物不在本期审核范围内，保留既有行为。
+	if !taskOutputOBSAdmissionActive(task, nfsPath, rawURL) {
+		return "", false
+	}
 	s := system_setting.GetMediaStorageSettings()
 	root := s.NFSRoot()
 
@@ -76,6 +82,54 @@ func PersistTaskResultToOBS(ctx context.Context, task *model.Task, nfsPath, rawU
 		}
 	}
 	return "", false
+}
+
+// outputOBSNotAdmittedReason nfs-only 产物因审核未准入且无非 OBS 交付路径时的失败原因。
+const outputOBSNotAdmittedReason = "未启用 OBS 产物审核（或模型范围 / 图片审核节点不可用），且没有非 OBS 交付路径"
+
+// taskOutputOBSAdmissionActive 判断任务产物是否允许写入 OBS。音频/非图片视频
+// 不走本期 OBS 审核，保持旧口径（返回 true），不因审核配置被误伤。
+func taskOutputOBSAdmissionActive(task *model.Task, sources ...string) bool {
+	if task == nil {
+		return false
+	}
+	// 音频（TTS/音乐/配音）本期不审，也不受 OBS 产物审核准入约束。
+	// action 不可靠——gpustackplus 把它们都写成 generate，必须看模型种类/产物。
+	for _, source := range sources {
+		if common.IsAudioProduct(task.Properties.OriginModelName, source) {
+			return true
+		}
+	}
+	if !constant.IsImageTaskAction(task.Action) && !constant.IsVideoTaskAction(task.Action) {
+		return true
+	}
+	return system_setting.GetModerationSettings().OutputMediaActive(
+		task.Group, task.Properties.OriginModelName, task.ChannelId)
+}
+
+// deleteOBSResultRefs 删除主媒体 OBS 中不再交付的任务产物（含水印留档原图）。
+// 与 moderation 包的删除口径一致；aggregate pipeline 在预算耗尽时丢弃未审产物。
+func deleteOBSResultRefs(ctx context.Context, refs ...string) {
+	keys := make([]string, 0, len(refs)*2)
+	seen := make(map[string]bool, len(refs)*2)
+	for _, ref := range refs {
+		key := mediastore.KeyFromRef(strings.TrimSpace(ref))
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		keys = append(keys, key)
+		if orig := mediastore.OriginalKey(key); !seen[orig] {
+			seen[orig] = true
+			keys = append(keys, orig)
+		}
+	}
+	if len(keys) == 0 {
+		return
+	}
+	if err := mediastore.DeleteObjects(ctx, keys); err != nil {
+		common.SysError("mediastore: 删除未交付的审核失败产物失败: " + err.Error())
+	}
 }
 
 // channelPassThroughResultURL 该渠道是否配置了「成品 URL 直接透传，不搬 OBS」。

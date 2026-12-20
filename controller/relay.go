@@ -104,6 +104,19 @@ func writeRelayError(c *gin.Context, relayFormat types.RelayFormat, ws *websocke
 	}
 }
 
+// moderationChannelIDForRequest 在 InitChannelMeta 之前安全地拿到首次选中的渠道。
+// relayInfo.ChannelId 来自内嵌的 *ChannelMeta，此时可能为 nil；Distribute 已经把
+// 当前渠道写进 gin context。审核在重试循环之前，所以这里冻结的就是首次渠道。
+func moderationChannelIDForRequest(c *gin.Context, info *relaycommon.RelayInfo) int {
+	if info != nil && info.ChannelMeta != nil && info.ChannelId != 0 {
+		return info.ChannelId
+	}
+	if c == nil {
+		return 0
+	}
+	return c.GetInt("channel_id")
+}
+
 func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	requestId := c.GetString(common.RequestIdKey)
@@ -173,13 +186,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	// 之前这里用的是 legacy 的 setting.ShouldCheckPromptSensitive()，结果运营把
 	// 审核模式调成 blocking 之后，同步链路依然一条记录都不产生（legacy 开关关着），
 	// 而任务链路照跑——两条路对同一份配置给出不同结果，且没有任何提示。
-	needModeration := moderation.Active(relayInfo.UsingGroup, relayInfo.OriginModelName)
+	// auto 令牌在选路时会把实际分组写进 ContextKeyAutoGroup；HandleGroupRatio 要到
+	// 预扣费附近才回写 relayInfo.UsingGroup。审核发生在那之前，先取实际分组，
+	// 否则所有 auto 令牌都会拿字面量 "auto" 去查分组策略。
+	moderationGroup := relayInfo.UsingGroup
+	if autoGroup := common.GetContextKeyString(c, constant.ContextKeyAutoGroup); autoGroup != "" {
+		moderationGroup = autoGroup
+	}
+	moderationChannelID := moderationChannelIDForRequest(c, relayInfo)
+	needModeration := moderation.Active(moderationGroup, relayInfo.OriginModelName, moderationChannelID)
 	// 媒体审核单独问一次，不靠「文本要审所以顺带有 Files」这个推论。
 	//
 	// 那个推论目前成立（MediaActive 的条件是 Active 的子集），但它是隐式的：
 	// fastTokenCountMetaForPricing 不填 Files，一旦哪天 Active 的定义变了，
 	// 这里会静默退回快路径、meta.Files 恒为空、图片一张都不审——而且不会报任何错。
-	needMediaModeration := moderation.MediaActive(relayInfo.UsingGroup, relayInfo.OriginModelName)
+	needMediaModeration := moderation.MediaActive(moderationGroup, relayInfo.OriginModelName, moderationChannelID)
 	needCountToken := constant.CountToken
 	// Avoid building huge CombineText (strings.Join) when token counting and moderation are both disabled.
 	var meta *types.TokenCountMeta
@@ -199,7 +220,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			UserId:       relayInfo.UserId,
 			TokenId:      relayInfo.TokenId,
 			Username:     common.GetContextKeyString(c, constant.ContextKeyUserName),
-			Group:        relayInfo.UsingGroup,
+			ChannelId:    moderationChannelID,
+			Group:        moderationGroup,
 			ModelName:    relayInfo.OriginModelName,
 			RequestId:    relayInfo.RequestId,
 			Stage:        moderation.StagePrompt,
@@ -254,7 +276,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				UserId:    relayInfo.UserId,
 				TokenId:   relayInfo.TokenId,
 				Username:  common.GetContextKeyString(c, constant.ContextKeyUserName),
-				Group:     relayInfo.UsingGroup,
+				ChannelId: moderationChannelID,
+				Group:     moderationGroup,
 				ModelName: relayInfo.OriginModelName,
 				RequestId: relayInfo.RequestId,
 				Stage:     moderation.StageInputMedia,

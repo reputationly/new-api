@@ -280,6 +280,15 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, req *http.Header, info *rel
 // ConvertImageRequest 构造门面生图提交体:generations → t2i;edits → i2i。
 // i2i 的底图(base64 / data-uri / multipart 文件 / URL)统一物化落 NFS,发 input_refs
 // 相对路径(不再发 base64/URL 给门面)。物化顺序:先写全部输入 → 再返回 body 供提交。
+func obsAuditDisabledError() *types.NewAPIError {
+	return types.NewErrorWithStatusCode(
+		errors.New("该渠道未启用 OBS 产物审核（或模型范围 / 图片审核节点不可用），无法交付自建模型产物"),
+		"output_obs_audit_disabled",
+		http.StatusServiceUnavailable,
+		types.ErrOptionWithSkipRetry(),
+	)
+}
+
 func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInfo, request dto.ImageRequest) (any, error) {
 	// 成品只落 SFS,必须经 OBS 才能对外提供 URL——存储关闭时提前拒绝,不占用 GPU。
 	if !mediastore.Enabled() {
@@ -385,6 +394,12 @@ func (a *Adaptor) ConvertImageRequest(c *gin.Context, info *relaycommon.RelayInf
 		}
 		info.LayeredImage = true
 		return layeredBody, nil
+	}
+
+	// 非分层单图只能经 OBS 给 URL，没有非 OBS 回退。必须在发请求前确认准入，
+	// 不能等 GPU 已出图、用户已等完才在 DoResponse 里返回 503。
+	if !moderation.OutputMediaActive(info.UsingGroup, info.OriginModelName, info.GetChannelId()) {
+		return nil, obsAuditDisabledError()
 	}
 
 	switch info.RelayMode {
@@ -714,6 +729,11 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	if st.NFSPath == "" {
 		return nil, types.NewError(errors.New("生图完成但门面未返回 nfs_path"), types.ErrorCodeBadResponse)
 	}
+	// 自建渠道的同步成品只有 NFS 路径，只能落 OBS 才能给 URL。没有启用 OBS
+	// 产物审核就不允许把它挂到我方 OBS 上；这条链路也没有上游 URL 可直接交付。
+	if !moderation.OutputMediaActive(info.UsingGroup, info.OriginModelName, info.GetChannelId()) {
+		return nil, obsAuditDisabledError()
+	}
 
 	// 4) 落 OBS,拿签名 URL。obsKey 留给同步任务记录当结果引用(签名 URL 有有效期、不能存库)。
 	signed, obsKey, sErr := service.PersistImageNFSToOBS(c.Request.Context(), info.UserId, info.UsingGroup, st.NFSPath)
@@ -727,7 +747,7 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 	//
 	//      放在落 OBS 之后是有意的:这里手上的 signed 是我方短时效签名 URL,
 	//      判定节点拉得到;而落盘前只有一个 NFS 路径,判定节点访问不了。
-	if mr := moderation.ModerateImageOutput(c.Request.Context(), &moderation.Request{
+	mr := moderation.ModerateOBSImageOutput(c.Request.Context(), &moderation.Request{
 		UserId:    info.UserId,
 		ChannelId: info.ChannelId,
 		// 用户名与令牌跟文本侧同源(controller/relay.go)。少了它记录里「用户」列
@@ -737,23 +757,31 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		Group:     info.UsingGroup,
 		ModelName: info.OriginModelName,
 		RequestId: info.RequestId,
-	}, signed); mr.Blocked {
-		// 照常计费,不退款(与异步任务同口径)。标记留给 ImageHelper——计费发生在
-		// 那一层,而这里只能返回错误;不打标记的话标准错误路径会把预扣退掉。
-		relaycommon.MarkOutputModerationBlocked(c)
+	}, obsKey)
+	if mr.Blocked || mr.Unavailable {
+		errorCode := types.ErrorCode("output_content_filtered")
+		statusCode := http.StatusBadRequest
+		if mr.Unavailable {
+			errorCode = types.ErrorCodeModerationUnavailable
+			statusCode = http.StatusServiceUnavailable
+		} else {
+			// 照常计费,不退款: 内容拦截不是基础设施故障,标记留给 ImageHelper,
+			// 不打标记标准错误路径会把预扣退掉。
+			relaycommon.MarkOutputModerationBlocked(c)
+		}
 		// 照常计费:产物被拦,但算力已经花掉。用量仍以引擎实测为准,缺省才退回占位值。
 		if usage, ok := engineUsageToDTO(st.Usage); ok {
 			return usage, types.NewErrorWithStatusCode(
 				errors.New(mr.Reason),
-				"output_content_filtered",
-				http.StatusBadRequest,
+				errorCode,
+				statusCode,
 				types.ErrOptionWithSkipRetry(),
 			)
 		}
 		return &dto.Usage{PromptTokens: 1, TotalTokens: 1}, types.NewErrorWithStatusCode(
 			errors.New(mr.Reason),
-			"output_content_filtered",
-			http.StatusBadRequest,
+			errorCode,
+			statusCode,
 			types.ErrOptionWithSkipRetry(),
 		)
 	}
@@ -1264,14 +1292,18 @@ func (a *Adaptor) doLayeredImageResponse(c *gin.Context, resp *http.Response, in
 		return nil, types.NewOpenAIError(mErr, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
+	// 分层生成时手上有完整的 base64 数据；没启用 OBS 产物审核时直接返回 base64，
+	// 不写入 OBS（客户端照样拿到所有图层，避免把正常生图一起挡掉）。
+	if !moderation.OutputMediaActive(info.UsingGroup, info.OriginModelName, info.ChannelId) {
+		service.IOCopyBytesGracefully(c, resp, jsonBytes)
+		return layeredPlaceholderUsage(), nil
+	}
+
 	// 逐项搬 OBS 并换成签名 URL。
 	// 这一步同时给了我们"多产物"能力：RewriteImageResponseToOBS 是按 data[] 逐项处理的。
 	rewritten, keys := service.RewriteImageResponseToOBS(
 		c.Request.Context(), info.UserId, info.ChannelId, info.UsingGroup,
 		firstNonEmpty(info.UpstreamModelName, info.OriginModelName), "", jsonBytes)
-	if len(keys) > 0 {
-		relaycommon.AppendSyncImageOBSKeys(c, keys...)
-	}
 
 	// 产物审核（挂载点 D-2，§12.4.3）**必须在写响应之前**：IOCopyBytesGracefully
 	// 一旦执行，字节就在线上了，再判违规也收不回来。
@@ -1297,7 +1329,16 @@ func (a *Adaptor) doLayeredImageResponse(c *gin.Context, resp *http.Response, in
 			RequestId: info.RequestId,
 		}
 		for _, u := range urls {
-			if mr := moderation.ModerateImageOutput(c.Request.Context(), modReq, u); mr.Blocked {
+			mr := moderation.ModerateImageOutput(c.Request.Context(), modReq, u)
+			if mr.Unavailable {
+				// 审核能力不可用：删掉 OBS 产物、降级回原始 base64 交付
+				// （与未启用审核的分支同形态），不拒单也不按拦截计费。
+				moderation.DeleteOBSOutputKeys(c.Request.Context(), keys)
+				service.IOCopyBytesGracefully(c, resp, jsonBytes)
+				return layeredPlaceholderUsage(), nil
+			}
+			if mr.Blocked {
+				moderation.DeleteOBSOutputKeys(c.Request.Context(), keys)
 				relaycommon.MarkOutputModerationBlocked(c)
 				return layeredPlaceholderUsage(), types.NewErrorWithStatusCode(
 					errors.New(mr.Reason),
@@ -1309,6 +1350,11 @@ func (a *Adaptor) doLayeredImageResponse(c *gin.Context, resp *http.Response, in
 		}
 	}
 
+	// 审核全部通过（或未送审）才把 OBS key 登记为同步任务结果引用——
+	// 被拦/降级交付的产物不该出现在任务记录里。
+	if len(keys) > 0 {
+		relaycommon.AppendSyncImageOBSKeys(c, keys...)
+	}
 	service.IOCopyBytesGracefully(c, resp, rewritten)
 	// 引擎多图任务不报 usage，沿用与单图路径一致的占位值，避免计费按 0 相乘。
 	return layeredPlaceholderUsage(), nil

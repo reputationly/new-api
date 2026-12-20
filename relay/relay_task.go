@@ -592,7 +592,7 @@ func tryRealtimeFetch(task *model.Task, isOpenAIVideoAPI bool) []byte {
 	// 那是要单独决策的取舍（§12.2），不该顺手做掉。但静默漏审比慢更糟——
 	// 「审过了都没问题」和「一张都没审」在管理端长得一模一样。
 	if task.Status == model.TaskStatusSuccess && snap.Status != model.TaskStatusSuccess &&
-		moderation.OutputMediaActive(task.Group, task.Properties.OriginModelName) {
+		moderation.OutputMediaActive(task.Group, task.Properties.OriginModelName, task.ChannelId) {
 		common.SysLog("moderation: 任务 " + task.TaskID +
 			" 经 Gemini/Vertex 实时拉取完成，未经过产物审核（同步路径尚未挂载，见 §12.4）")
 	}

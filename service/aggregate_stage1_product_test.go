@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/types"
 )
 
 // withModerationStub 替换审核钩子,结束时还原并恢复本轮预算。
@@ -21,8 +22,8 @@ func withModerationStub(t *testing.T, blocked bool) {
 		outputModerationSpent = origSpent
 	})
 	resetOutputModerationBudget()
-	ModerateTaskOutputFunc = func(context.Context, *model.Task, string, string) (bool, string) {
-		return blocked, "test"
+	ModerateTaskOutputFunc = func(context.Context, *model.Task, string, string) types.OutputModerationResult {
+		return types.OutputModerationResult{Blocked: blocked, Reason: "test"}
 	}
 }
 

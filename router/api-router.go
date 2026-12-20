@@ -528,6 +528,7 @@ func SetApiRouter(router *gin.Engine) {
 		moderationRoute.Use(middleware.AdminAuth())
 		{
 			moderationRoute.GET("/logs", controller.GetModerationLogs)
+			moderationRoute.GET("/logs/summary", controller.GetModerationLogSummary)
 			moderationRoute.GET("/logs/:id/content", controller.GetModerationLogContent)
 			moderationRoute.GET("/logs/:id/media", controller.GetModerationLogMedia)
 			moderationRoute.GET("/category-stats", controller.GetModerationCategoryStats)

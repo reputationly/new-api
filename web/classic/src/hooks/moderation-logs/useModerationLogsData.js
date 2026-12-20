@@ -16,11 +16,14 @@ export const useModerationLogsData = () => {
 
   const [logs, setLogs] = useState([]);
   const [loading, setLoading] = useState(false);
+  const [summary, setSummary] = useState(null);
+  const [status, setStatus] = useState(null);
   const [activePage, setActivePage] = useState(1);
   const [logCount, setLogCount] = useState(0);
   const [pageSize, setPageSize] = useState(ITEMS_PER_PAGE);
   const [formApi, setFormApi] = useState(null);
   const [compactMode, setCompactMode] = useTableCompactMode('moderationLogs');
+  const [detailLog, setDetailLog] = useState(null);
 
   // 原文弹窗。内容不进 logs 行对象：每次取原文后端都会写一条管理操作审计，
   // 缓存下来重开不请求，就等于「看了但没留痕」，而留痕是这个入口唯一的约束。
@@ -48,6 +51,9 @@ export const useModerationLogsData = () => {
     word: '',
     action: '',
     source: '',
+    stage: '',
+    provider: '',
+    enforced: '',
     category: '',
     model_name: '',
     group: '',
@@ -82,6 +88,9 @@ export const useModerationLogsData = () => {
       'word',
       'action',
       'source',
+      'stage',
+      'provider',
+      'enforced',
       'category',
       'model_name',
       'group',
@@ -103,6 +112,22 @@ export const useModerationLogsData = () => {
         setPageSize(data.page_size || size);
       } else {
         showError(message);
+      }
+      const summaryParams = new URLSearchParams(params);
+      summaryParams.delete('p');
+      summaryParams.delete('page_size');
+      try {
+        const summaryRes = await API.get(
+          `/api/moderation/logs/summary?${summaryParams.toString()}`,
+        );
+        if (summaryRes.data?.success) {
+          setSummary(summaryRes.data.data || null);
+        } else {
+          setSummary(null);
+        }
+      } catch (e) {
+        // 摘要只是辅助信息，失败不挡记录列表；保留上一份数字可能过期，清空更诚实。
+        setSummary(null);
       }
     } finally {
       setLoading(false);
@@ -188,11 +213,21 @@ export const useModerationLogsData = () => {
       ITEMS_PER_PAGE;
     setPageSize(localPageSize);
     loadLogs(1, localPageSize).then();
+    API.get('/api/moderation/status')
+      .then((res) => {
+        if (res.data?.success) setStatus(res.data.data || null);
+      })
+      .catch(() => {});
   }, []);
 
   return {
     logs,
     loading,
+    summary,
+    status,
+    detailLog,
+    openLogDetail: (log) => setDetailLog(log),
+    closeLogDetail: () => setDetailLog(null),
     activePage,
     logCount,
     pageSize,

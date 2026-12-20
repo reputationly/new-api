@@ -606,6 +606,11 @@ func UpdateOption(c *gin.Context) {
 			common.ApiError(c, err)
 			return
 		}
+	case "moderation.channel_policies":
+		if err := system_setting.ValidateChannelPoliciesJSON(option.Value.(string)); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	case "moderation.default_policy":
 		if err := system_setting.ValidateDefaultPolicyName(option.Value.(string)); err != nil {
 			common.ApiError(c, err)

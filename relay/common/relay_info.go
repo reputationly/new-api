@@ -300,6 +300,15 @@ func (info *RelayInfo) InitChannelMeta(c *gin.Context) {
 	}
 }
 
+// GetChannelId 安全读取当前渠道 id。RelayInfo.ChannelId 来自可能为 nil 的嵌入
+// ChannelMeta；单测与内部重放路径不带渠道元信息时，直接访问会 panic。
+func (info *RelayInfo) GetChannelId() int {
+	if info == nil || info.ChannelMeta == nil {
+		return 0
+	}
+	return info.ChannelId
+}
+
 func (info *RelayInfo) ToString() string {
 	if info == nil {
 		return "RelayInfo<nil>"

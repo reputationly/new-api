@@ -97,6 +97,10 @@ type Request struct {
 
 	Stage    string // 零值按 prompt
 	Modality string // 零值按 text
+	// SyncEvidence 产物审核命中后会立即删除主 OBS 对象；取证上传必须先完成，
+	// 否则 uploadEvidence 去下载原图时对象已经不在。只对少量拦截请求同步这条路，
+	// 不能影响正常请求的延迟。
+	SyncEvidence bool
 }
 
 // Result 审核的最终结果。
@@ -128,12 +132,14 @@ func keywordActive(s *system_setting.ModerationSettings) bool {
 // 必须由本包回答：调用方自己拼条件必然漏——上一版就是拿 legacy 的
 // ShouldCheckPromptSensitive 当总闸，结果运营把 mode 调成 blocking 之后，
 // 同步链路依然一条记录都不产生，而任务链路照跑，两条路悄悄给出不同结果。
-func Active(group, modelName string) bool {
+func Active(group, modelName string, channelID ...int) bool {
 	s := system_setting.GetModerationSettings()
-	if s.ModelFilter.Match(modelName) && s.ResolveMode(group) != system_setting.ModerationModeOff {
+	if s.ModelFilter.Match(modelName) &&
+		s.ResolveInputTextMode(group, channelID...) != system_setting.ModerationModeOff {
 		return true
 	}
-	return keywordActive(s)
+	return keywordActive(s) &&
+		s.ResolveKeywordMode(group, channelID...) != system_setting.ModerationModeOff
 }
 
 // Moderate 审核入口。返回值永不为 nil。
@@ -146,15 +152,20 @@ func Moderate(ctx context.Context, req *Request) *Result {
 	}
 
 	s := system_setting.GetModerationSettings()
-	mode := s.ResolveMode(req.Group)
+	textMode := s.ResolveInputTextMode(req.Group, req.ChannelId)
 
-	// 被 ModelFilter 排除的模型退回「只有 L0」的既有行为，而不是完全不审：
-	// 排除 text-embedding-* 是为了省掉分类器调用，不是为了让它绕开关键词表（§8.6）。
-	if !s.ModelFilter.Match(req.ModelName) {
-		mode = system_setting.ModerationModeOff
+	// 被 ModelFilter 排除的模型只跳过 L1 模型层，不能把整个 mode 改成 off：
+	// 那样 observe 分组遇到范围外模型时，L0 会从「只记录」变成「拦截」。
+	// 模型范围过滤与 L0 的关键词模式各自判断。
+	modelMode := system_setting.ModerationModeOff
+	if s.ModelFilter.Match(req.ModelName) && textMode != system_setting.ModerationModeOff {
+		modelMode = textMode
 	}
-	l0 := keywordActive(s)
-	if mode == system_setting.ModerationModeOff && !l0 {
+	keywordMode := system_setting.ModerationModeOff
+	if keywordActive(s) {
+		keywordMode = s.ResolveKeywordMode(req.Group, req.ChannelId)
+	}
+	if modelMode == system_setting.ModerationModeOff && keywordMode == system_setting.ModerationModeOff {
 		return pass
 	}
 
@@ -164,11 +175,12 @@ func Moderate(ctx context.Context, req *Request) *Result {
 		return pass
 	}
 
-	policy := s.ResolvePolicy(req.Group)
+	policy := s.ResolveInputTextPolicy(req.Group, req.ChannelId)
 
 	// 优先段单独归一化：它是全文的一部分，但要作为独立的一段先判，
 	// 所以不能靠从 normalized 里切子串（归一化会改变长度与内容，位置对不上）。
-	verdict := runChain(ctx, normalized, mode, s, l0, policy, Normalize(req.PriorityText))
+	outcome := runChain(ctx, normalized, modelMode, keywordMode, s, policy, Normalize(req.PriorityText))
+	verdict := outcome.verdict
 	if verdict == nil {
 		return pass
 	}
@@ -178,14 +190,14 @@ func Moderate(ctx context.Context, req *Request) *Result {
 		Categories: verdict.Categories,
 		Provider:   verdict.Provider,
 	}
-	// observe 是决策产出后、返回错误前的唯一收口：决策照算、日志照写，就是不拒（§8.2）。
-	// 注意这对 L0 同样生效——切到 observe 会让关键词也只记不拦。这是 observe 的定义
-	// 决定的：不这样就量不出关键词表自身的误杀率，而那正是灰度期要回答的问题。
-	enforcing := mode != system_setting.ModerationModeObserve
+	// 每层都可以是独立的 observe：只有产出这条 verdict 的那一层是 blocking，
+	// 才算真拦。channel / 分组可以给 L0、L1、L2 配不同的模式。
+	enforcing := outcome.mode == system_setting.ModerationModeBlocking
 	result.Blocked = verdict.Action == ActionBlock && enforcing
 	if result.Blocked {
 		result.Reason = ReasonText(verdict.Categories)
 	}
+	detailMode := outcome.mode
 
 	// 审核没能完成时的处置（§6.4、§15.8）。
 	//
@@ -201,12 +213,17 @@ func Moderate(ctx context.Context, req *Request) *Result {
 	// 图片那条路没有任何兜底，见 media.go 里同一处的说明。
 	//
 	// 只在 blocking 下才谈得上拒绝：observe 期本来就不拒任何请求。
-	if verdict.Action == ActionError && mode == system_setting.ModerationModeBlocking {
+	if outcome.blockingError != nil {
 		if s.FailOpen {
 			RecordFailOpen()
 		} else {
+			verdict = outcome.blockingError
+			detailMode = system_setting.ModerationModeBlocking
 			result.Blocked = true
 			result.Reason = "内容审核服务暂时不可用，请稍后重试"
+			result.Action = verdict.Action
+			result.Provider = verdict.Provider
+			result.Categories = verdict.Categories
 			// 计数供运行态展示：管理端要能分清「审核挂了在拒绝」和「用户都在违规」，
 			// 这两件事在日志和记录页上长得一样（§6.5 四）。
 			RecordFailClose()
@@ -217,7 +234,9 @@ func Moderate(ctx context.Context, req *Request) *Result {
 	// Normalize 会转小写、折叠空白、把同形字映射成拉丁字母，喂给检测器正合适，
 	// 但存进 ContentEnc 就成了「取证材料是被我们改写过的版本」。
 	// 页面上那一列写的是「原文」，就得真是原文。
-	recordLog(req, verdict, joined, normalized, mode, policy, result.Blocked)
+	// pass 抽样仍以「输入文本模型层是否开启」为准，保持旧的 mode=off 不样样
+	// 落 pass 记录的口径；具体层模式写进 detail 供排查。
+	recordLog(req, verdict, joined, normalized, modelMode, policy, result.Blocked, detailMode)
 	return result
 }
 
@@ -228,70 +247,95 @@ func Moderate(ctx context.Context, req *Request) *Result {
 //     的名单，再花一次 GPU 调用复核既无意义又是纯粹的时延浪费。
 //   - observe 下不短路，整条链跑完。否则关键词命中的那批内容永远拿不到 L1 判定，
 //     而「关键词表误杀了多少」正是灰度期最该回答的问题，observe 就白做了。
+type chainOutcome struct {
+	verdict *Verdict
+	// mode 是产出 verdict 的那一层的模式。
+	mode system_setting.ModerationMode
+	// blockingError 某层以 blocking 模式运行但审核异常。FailOpen=false 时它要把
+	// 请求拒掉，即使更早的 observe 层已经产出了一条 block。
+	blockingError *Verdict
+}
+
+type moderatorPlan struct {
+	moderator Moderator
+	mode      system_setting.ModerationMode
+}
+
 func runChain(
 	ctx context.Context,
 	normalized string,
-	mode system_setting.ModerationMode,
+	textMode system_setting.ModerationMode,
+	keywordMode system_setting.ModerationMode,
 	s *system_setting.ModerationSettings,
-	l0 bool,
 	policy *system_setting.ModerationPolicy,
 	priority string,
-) *Verdict {
+) chainOutcome {
 	var worst *Verdict
+	var worstMode system_setting.ModerationMode
+	var blockingError *Verdict
 
-	for _, m := range activeModerators(mode, s, l0, policy, priority) {
-		v, err := m.ModerateText(ctx, normalized)
+	for _, p := range activeModerators(textMode, keywordMode, s, policy, priority) {
+		v, err := p.moderator.ModerateText(ctx, normalized)
 		if err != nil {
 			// 审核未能完成不是「通过」。判成 ActionError，由 Moderate 里的 fail-close
 			// 收口（§6.4）——这里不直接拒绝，是因为 observe 期不该因审核故障拒请求。
 			v = &Verdict{
 				Action:   ActionError,
-				Provider: m.Name(),
-				Dialect:  m.Dialect(),
+				Provider: p.moderator.Name(),
+				Dialect:  p.moderator.Dialect(),
 				Detail:   err.Error(),
 			}
 		}
 		if v == nil {
 			continue
 		}
-		if worst == nil || severity(v.Action) > severity(worst.Action) {
-			worst = v
+		if p.mode == system_setting.ModerationModeBlocking &&
+			v.Action == ActionError && blockingError == nil {
+			blockingError = v
 		}
-		if mode == system_setting.ModerationModeBlocking && v.Action == ActionBlock {
-			return v
+		if worst == nil || severity(v.Action) > severity(worst.Action) ||
+			(severity(v.Action) == severity(worst.Action) &&
+				p.mode == system_setting.ModerationModeBlocking &&
+				worstMode != system_setting.ModerationModeBlocking) {
+			worst = v
+			worstMode = p.mode
+		}
+		if p.mode == system_setting.ModerationModeBlocking && v.Action == ActionBlock {
+			// 真的拦下来后不需要 fail-close 收尾，前面层的一次 error 不能让结果变弱。
+			return chainOutcome{verdict: v, mode: p.mode}
 		}
 	}
-	return worst
+	return chainOutcome{verdict: worst, mode: worstMode, blockingError: blockingError}
 }
 
 // activeModerators 按配置装配生效的层。
 //
-// L1 按 mode != off 装配——GPU 调用有成本，关了就是关了；而 L0 是进程内的，
-// 它的开关独立于 mode（关键词拦截是现网既有行为，不该被「审核默认关闭」带走）。
+// L1 与 L0 各自用自己的模式（同一个分组/渠道上可以一个 observe 一个 blocking）。
+// 审 L1 的模型范围过滤在 Moderate / ModerateMedia 外面做，本函数只认已经算好的模式。
 func activeModerators(
-	mode system_setting.ModerationMode,
+	textMode system_setting.ModerationMode,
+	keywordMode system_setting.ModerationMode,
 	s *system_setting.ModerationSettings,
-	l0 bool,
 	policy *system_setting.ModerationPolicy,
 	priority string,
-) []Moderator {
-	var chain []Moderator
-	if l0 {
-		chain = append(chain, keywordModerator{})
+) []moderatorPlan {
+	var chain []moderatorPlan
+	if keywordMode != system_setting.ModerationModeOff {
+		chain = append(chain, moderatorPlan{moderator: keywordModerator{}, mode: keywordMode})
 	}
-	if mode != system_setting.ModerationModeOff && len(s.TextEndpoints()) > 0 {
+	if textMode != system_setting.ModerationModeOff && len(s.TextEndpoints()) > 0 {
 		strictness := system_setting.StrictnessStandard
 		if policy != nil && policy.Strictness != "" {
 			strictness = policy.Strictness
 		}
-		chain = append(chain, textModerator{
+		chain = append(chain, moderatorPlan{moderator: textModerator{
 			strictness: strictness,
 			policy:     policy,
 			priority:   priority,
 			// dialect 由启用的文本节点决定（同模态下保证唯一，见
 			// validateModerationEndpoints）。这是「换审核模型不用改代码」的落点。
 			dialect: resolveTextDialect(s.TextDialect()),
-		})
+		}, mode: textMode})
 	}
 	return chain
 }
@@ -357,6 +401,7 @@ func recordLog(
 	mode system_setting.ModerationMode,
 	policy *system_setting.ModerationPolicy,
 	enforced bool,
+	detailModes ...system_setting.ModerationMode,
 ) {
 	if v.Action == ActionPass {
 		// mode=off 时 L0 仍然跑（关键词拦截是现网既有行为，不该被「审核默认关闭」带走），
@@ -370,7 +415,11 @@ func recordLog(
 		}
 	}
 
-	model.RecordModerationLog(buildLogEntry(req, v, raw, normalized, mode, policy, enforced))
+	detailMode := mode
+	if len(detailModes) > 0 {
+		detailMode = detailModes[0]
+	}
+	model.RecordModerationLog(buildLogEntry(req, v, raw, normalized, mode, policy, enforced, detailMode))
 }
 
 // buildLogEntry 组装一条待落库的审核记录。
@@ -387,7 +436,12 @@ func buildLogEntry(
 	mode system_setting.ModerationMode,
 	policy *system_setting.ModerationPolicy,
 	enforced bool,
+	detailModes ...system_setting.ModerationMode,
 ) *model.ModerationLog {
+	detailMode := mode
+	if len(detailModes) > 0 {
+		detailMode = detailModes[0]
+	}
 	stage := req.Stage
 	if stage == "" {
 		stage = StagePrompt
@@ -420,7 +474,7 @@ func buildLogEntry(
 		Words:      truncateWords(v.Words),
 		Score:      v.Score,
 		Provider:   v.Provider,
-		Detail:     buildDetail(v, mode),
+		Detail:     buildDetail(v, detailMode),
 		// 模型实际读到的那段。只在 L1 出判定、且它判的不是全文时才有值——
 		// L1 只审最新一轮用户输入，而 Preview 是全量拼接文本的开头，两者可以
 		// 完全不重叠。不存这一份，复核时看到的文字里可能一个字都不是模型判的。

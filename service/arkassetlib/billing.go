@@ -45,6 +45,9 @@ type Principal struct {
 	TokenUnlimited bool
 	ViaToken       bool
 	Group          string // 属主用户分组（计费倍率）
+	// UsingGroup 审核等能力使用的生效分组：令牌指定了分组就用令牌分组，
+	// 否则回退到属主用户分组（与 relay 的 UsingGroup 口径一致）。
+	UsingGroup string
 }
 
 // PrecheckBalance 余额预检：钱包可用额（含授信）与令牌剩余额度都要够。

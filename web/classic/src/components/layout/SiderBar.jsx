@@ -60,7 +60,7 @@ export const routerMap = {
   audio: '/console/audio',
   music: '/console/music',
   personal: '/console/personal',
-  moderationLogs: '/console/moderation-logs',
+  moderationLogs: '/console/moderation',
   kyc: '/console/kyc',
   enterprise: '/console/enterprise',
   bankTransfer: '/console/bank-transfer',
@@ -349,9 +349,9 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         className: isAdmin() ? '' : 'tableHiddle',
       },
       {
-        text: t('拦截记录'),
+        text: t('审核管理'),
         itemKey: 'moderationLogs',
-        to: '/console/moderation-logs',
+        to: '/console/moderation',
         className: isAdmin() ? '' : 'tableHiddle',
       },
       {

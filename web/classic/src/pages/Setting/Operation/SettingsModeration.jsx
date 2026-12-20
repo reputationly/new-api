@@ -31,12 +31,8 @@ import { useTranslation } from 'react-i18next';
 
 // 内容审核设置。见 docs/content-moderation-design.md §8。
 //
-// 紧挨着「屏蔽词过滤设置」放：关键词层（L0）同时受两边开关约束
-// （service/moderation/moderation.go:90），分开放会让人以为它们互不相干，
-// 于是出现「审核已开但一条记录都没有」这种查不出原因的状态。
-//
-// 未纳入本卡片：policies / group_policies。它们目前只有一条内置的「标准」策略，
-// 且没有分组灰度的消费方；等要按分组放量时再补。
+// 与屏蔽词、审核策略、分组/渠道覆盖同处「审核管理 → 审核配置」。关键词层（L0）
+// 同时受这里的开关与旧敏感词总闸约束，分开放会让人以为它们互不相干。
 
 /** 新增节点的默认值。取值依据见各字段的 extraText。 */
 const newEndpoint = () => ({
@@ -146,12 +142,15 @@ export default function SettingsModeration(props) {
   const [loading, setLoading] = useState(false);
   const [inputs, setInputs] = useState({
     'moderation.mode': 'off',
+    // 上传图片/视频的第二层默认值；空 = 跟随输入文本模式。只设它不会影响文字。
+    'moderation.input_media_mode': '',
     // 产物侧（我们生成的图片/视频）。与 mode 分开：产物违规是模型的问题，
     // 用户的 prompt 可能完全无辜，两侧的处置口径不同（§12.4.5）。
     'moderation.output_mode': 'off',
     // 与 setting/system_setting/moderation.go 的 moderationSettings 保持一致，
     // 理由见 OperationSetting.jsx 同名键上的注释。
     'moderation.keyword_enabled': true,
+    'moderation.keyword_mode': '',
     'moderation.fail_open': true,
     'moderation.model_filter': '',
     // 声明它只是为了让 props.options 里的值能落进 currentInputs；实际编辑走独立的
@@ -409,7 +408,7 @@ export default function SettingsModeration(props) {
             <Banner
               type='info'
               description={t(
-                '对用户输入的提示词做审核。命中即在预扣费之前拒绝，不产生扣费；每次判定都会落一条记录，可在「拦截记录」页查询。',
+                '对用户输入的提示词做审核。命中即在预扣费之前拒绝，不产生扣费；每次判定都会落一条记录，可在「审核管理 → 审核记录」查询。',
               )}
               style={{ marginBottom: 16 }}
             />
@@ -523,9 +522,9 @@ export default function SettingsModeration(props) {
               <Col xs={24} sm={12} md={8} lg={8} xl={8}>
                 <Form.Select
                   field={'moderation.mode'}
-                  label={t('运行模式')}
+                  label={t('输入文本运行模式')}
                   extraText={t(
-                    '关闭：仅保留既有的屏蔽词拦截行为。仅观察：照常判定并记录，但不拒绝请求。拦截：判定为违规即拒绝。',
+                    '审用户输入的文字（L1）。关闭：不调用文本模型；仅观察：照常判定、记录，但不拒绝；拦截：判定违规即拒绝。关键词层单独由下方开关控制。',
                   )}
                   style={{ width: '100%' }}
                   onChange={handleFieldChange('moderation.mode')}
@@ -543,10 +542,34 @@ export default function SettingsModeration(props) {
               </Col>
               <Col xs={24} sm={12} md={8} lg={8} xl={8}>
                 <Form.Select
-                  field={'moderation.output_mode'}
-                  label={t('产物运行模式')}
+                  field={'moderation.input_media_mode'}
+                  label={t('输入图片/视频运行模式')}
                   extraText={t(
-                    '审我们生成的图片与视频（文本输出不审）。异步任务在完成后、用户取件前审，零额外延迟；判定违规则任务转失败，暂不退款（按实际消耗计费，用户可凭失败原因申诉）。',
+                    '只影响用户上传的图片/视频（L2）。留空 = 跟随左侧输入文本模式；可选关闭 / 仅观察 / 拦截。',
+                  )}
+                  style={{ width: '100%' }}
+                  onChange={handleFieldChange('moderation.input_media_mode')}
+                >
+                  <Form.Select.Option value=''>
+                    {t('跟随输入文本模式')}
+                  </Form.Select.Option>
+                  <Form.Select.Option value='off'>
+                    {t('关闭')}
+                  </Form.Select.Option>
+                  <Form.Select.Option value='observe'>
+                    {t('仅观察')}
+                  </Form.Select.Option>
+                  <Form.Select.Option value='blocking'>
+                    {t('拦截')}
+                  </Form.Select.Option>
+                </Form.Select>
+              </Col>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.Select
+                  field={'moderation.output_mode'}
+                  label={t('产物运行模式（仅 OBS 产物）')}
+                  extraText={t(
+                    '只审写入我方 OBS 的生成图片/视频；上游 URL、base64 直接交付不审。未启用 OBS 审核的渠道不会把产物写入 OBS；命中后删除 OBS 对象。',
                   )}
                   style={{ width: '100%' }}
                   onChange={handleFieldChange('moderation.output_mode')}
@@ -576,11 +599,35 @@ export default function SettingsModeration(props) {
                 />
               </Col>
               <Col xs={24} sm={12} md={8} lg={8} xl={8}>
+                <Form.Select
+                  field={'moderation.keyword_mode'}
+                  label={t('关键词层全局模式')}
+                  extraText={t(
+                    '留空 = 兼容旧规则（输入文本为仅观察时关键词只记录，否则拦截）；显式设置后可独立控制 L0。仍需上方 L0 开关与旧敏感词总闸同时开启。',
+                  )}
+                  style={{ width: '100%' }}
+                  onChange={handleFieldChange('moderation.keyword_mode')}
+                >
+                  <Form.Select.Option value=''>
+                    {t('兼容旧规则')}
+                  </Form.Select.Option>
+                  <Form.Select.Option value='off'>
+                    {t('关闭关键词层')}
+                  </Form.Select.Option>
+                  <Form.Select.Option value='observe'>
+                    {t('仅观察')}
+                  </Form.Select.Option>
+                  <Form.Select.Option value='blocking'>
+                    {t('拦截')}
+                  </Form.Select.Option>
+                </Form.Select>
+              </Col>
+              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
                 <Form.Switch
                   field={'moderation.fail_open'}
                   label={t('审核服务不可用时放行')}
                   extraText={t(
-                    '开启：审核节点挂掉或升级时请求照常放行（记录里仍标记为未审核）。关闭：拦截模式下会全站拒绝。',
+                    '开启：审核节点挂掉或升级时请求照常放行（记录里仍标记为未审核）。关闭：拦截模式下会全站拒绝。不适用于 OBS 产物：产物审核异常时删除 OBS 对象，有上游 URL / base64 时改走原样交付，否则失败退款。',
                   )}
                   size='default'
                   checkedText='｜'
@@ -602,11 +649,8 @@ export default function SettingsModeration(props) {
                   style={{ marginBottom: 16 }}
                 />
               )}
-            {/* 覆盖范围。开关写着「拦截」会让人合理地以为所有产物都过了审——
-                实际上同步生图只覆盖自建渠道。这个认知错位比任何一条配置错误都危险，
-                所以只要产物审核开着就常驻显示。
-                改动挂载点时必须同步改这里，有 Go 测试盯着（见
-                TestOutputModerationMountsMatchDocumentedCoverage）。 */}
+            {/* 产物审核现在按「对象是否进入我方 OBS」判定，不再按渠道和交付 URL
+                两种维度宣称覆盖。这里必须说明边界：非 OBS 的 URL/base64 直接交付。 */}
             {['observe', 'blocking'].includes(
               inputs['moderation.output_mode'],
             ) && (
@@ -615,27 +659,30 @@ export default function SettingsModeration(props) {
                 description={
                   <div style={{ lineHeight: 1.8 }}>
                     <div style={{ fontWeight: 600, marginBottom: 4 }}>
-                      {t('产物审核的覆盖范围')}
+                      {t('OBS 产物审核的边界')}
                     </div>
                     <div>
-                      {t('已覆盖')}：
-                      {t('异步任务（视频、异步生图）——全部渠道，含第三方')}
-                      {'；'}
-                      {t('同步生图——仅自建渠道')}
-                    </div>
-                    <div>
-                      {t('未覆盖')}：
+                      {t('会审')}：
                       {t(
-                        '第三方渠道的同步生图（各家自带内容策略，本期不接管）',
+                        '任何写入我方 OBS 的生成图片 / 视频（异步任务、同步生图、Gemini 内联图的任务日志副本，只要对象进了 OBS）',
                       )}
-                      {'；'}
-                      {t('Gemini / Vertex 走实时拉取完成的任务')}
+                    </div>
+                    <div>
+                      {t('不审')}：
+                      {t(
+                        '透传的上游 URL、base64 / data: 直出，以及 OBS 落盘失败后的降级交付——这些内容不经过我方 OBS，直接交付',
+                      )}
                       {'；'}
                       {t('文本输出（流式已发出的内容收不回）')}
                     </div>
                     <div style={{ marginTop: 6 }}>
                       {t(
-                        '另外：图片判定只覆盖「色情 / 违法有害 / 暴力」三类。涉政类图片检测不了——这是视觉模型的能力边界，不是配置问题，调高严格度也不会覆盖到。',
+                        '关闭产物审核时不会再把图片/视频写进 OBS（只能走上游 URL/base64 或失败）；仅观察会保留 OBS 对象，因此不能当作 OBS 隔离。',
+                      )}
+                    </div>
+                    <div style={{ marginTop: 6 }}>
+                      {t(
+                        '图片判定只覆盖「色情 / 违法有害 / 暴力」三类；涉政类图片检测不了——这是视觉模型的能力边界，不是配置问题。',
                       )}
                     </div>
                   </div>
@@ -716,7 +763,7 @@ export default function SettingsModeration(props) {
                   field={'moderation.log_pass_sample_rate'}
                   label={t('放行记录抽样率')}
                   extraText={t(
-                    '0~1。拦截记录恒全量落库；关闭模式下不写放行记录。',
+                    '0~1。拦截、异常、待复核记录恒全量落库；关闭模式下不写放行记录。',
                   )}
                   min={0}
                   max={1}
@@ -745,7 +792,7 @@ export default function SettingsModeration(props) {
               <Col xs={24} sm={12} md={8} lg={8} xl={8}>
                 <Form.InputNumber
                   field={'moderation.retention_block_days'}
-                  label={t('拦截记录保留天数')}
+                  label={t('拦截判定保留天数')}
                   extraText={t(
                     '清理是物理删除，没有第二份可恢复，只宜调大不宜调小。',
                   )}

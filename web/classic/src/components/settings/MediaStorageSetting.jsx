@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { Card, Spin } from '@douyinfe/semi-ui';
 import SettingsObs from '../../pages/Setting/Storage/SettingsObs';
 import SettingsUserAssetObs from '../../pages/Setting/Storage/SettingsUserAssetObs';
-import SettingsModerationObs from '../../pages/Setting/Storage/SettingsModerationObs';
 import MediaStorageStats from '../../pages/Setting/Storage/MediaStorageStats';
 import { API, showError, toBoolean } from '../../helpers';
 
@@ -88,9 +87,6 @@ const MediaStorageSetting = () => {
       </Card>
       <Card style={{ marginTop: '10px' }}>
         <SettingsUserAssetObs options={inputs} refresh={onRefresh} />
-      </Card>
-      <Card style={{ marginTop: '10px' }}>
-        <SettingsModerationObs options={inputs} refresh={onRefresh} />
       </Card>
       <MediaStorageStats />
     </Spin>

@@ -6,7 +6,9 @@ import { DATE_RANGE_PRESETS } from '../../../constants/console.constants';
 import {
   MODERATION_ACTIONS,
   MODERATION_CATEGORIES,
+  MODERATION_PROVIDERS,
   MODERATION_SOURCES,
+  MODERATION_STAGES,
 } from '../../../constants/moderation.constants';
 
 const ModerationLogsFilters = ({
@@ -60,6 +62,48 @@ const ModerationLogsFilters = ({
                 {t(a.label)}
               </Form.Select.Option>
             ))}
+          </Form.Select>
+
+          <Form.Select
+            field='stage'
+            placeholder={t('全部阶段')}
+            className='w-full'
+            showClear
+            pure
+            size='small'
+          >
+            {MODERATION_STAGES.map((s) => (
+              <Form.Select.Option key={s.value} value={s.value}>
+                {t(s.label)}
+              </Form.Select.Option>
+            ))}
+          </Form.Select>
+
+          <Form.Select
+            field='provider'
+            placeholder={t('全部判定层')}
+            className='w-full'
+            showClear
+            pure
+            size='small'
+          >
+            {MODERATION_PROVIDERS.map((p) => (
+              <Form.Select.Option key={p.value} value={p.value}>
+                {t(p.label)}
+              </Form.Select.Option>
+            ))}
+          </Form.Select>
+
+          <Form.Select
+            field='enforced'
+            placeholder={t('执行情况')}
+            className='w-full'
+            showClear
+            pure
+            size='small'
+          >
+            <Form.Select.Option value='true'>{t('已执行')}</Form.Select.Option>
+            <Form.Select.Option value='false'>{t('未执行')}</Form.Select.Option>
           </Form.Select>
 
           <Form.Select

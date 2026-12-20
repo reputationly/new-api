@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -356,10 +357,71 @@ func ValidateGroupPoliciesJSON(raw string) error {
 		return fmt.Errorf("分组策略不是合法的 JSON：%w", err)
 	}
 	for group, gp := range groups {
-		switch gp.Mode {
-		case ModerationModeInherit, ModerationModeOff, ModerationModeObserve, ModerationModeBlocking:
-		default:
-			return fmt.Errorf("分组「%s」的运行模式取值非法：%s（只能是空 / off / observe / blocking）", group, gp.Mode)
+		if err := validateScopePolicyModes(gp, "分组「"+group+"」"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ValidateChannelPoliciesJSON 校验单独提交的渠道覆盖（只校验取值合法性）。
+func ValidateChannelPoliciesJSON(raw string) error {
+	if strings.TrimSpace(raw) == "" {
+		return nil // 空 = 所有渠道继承分组 / 全局
+	}
+	var channels map[string]GroupPolicy
+	if err := common.UnmarshalJsonStr(raw, &channels); err != nil {
+		return fmt.Errorf("渠道策略不是合法的 JSON：%w", err)
+	}
+	for id, cp := range channels {
+		if err := validateScopePolicyModes(cp, "渠道「"+id+"」"); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateOneModerationMode(label string, m ModerationMode) error {
+	switch m {
+	case ModerationModeInherit, ModerationModeOff, ModerationModeObserve, ModerationModeBlocking:
+		return nil
+	default:
+		return fmt.Errorf("%s的取值非法：%s（只能是空 / off / observe / blocking）", label, m)
+	}
+}
+
+func validateScopePolicyModes(gp GroupPolicy, scope string) error {
+	checks := []struct {
+		label string
+		value ModerationMode
+	}{
+		{"运行模式", gp.Mode},
+		{"输入文本模式", gp.InputTextMode},
+		{"输入媒体模式", gp.InputMediaMode},
+		{"产物模式", gp.OutputMode},
+		{"关键词模式", gp.KeywordMode},
+	}
+	for _, ch := range checks {
+		if err := validateOneModerationMode(scope+ch.label, ch.value); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateScopePolicyNames(gp GroupPolicy, scope string, names map[string]bool) error {
+	checks := []struct {
+		label string
+		value string
+	}{
+		{"绑定的策略", gp.Policy},
+		{"输入文本绑定的策略", gp.InputTextPolicy},
+		{"输入媒体绑定的策略", gp.InputMediaPolicy},
+		{"产物绑定的策略", gp.OutputPolicy},
+	}
+	for _, ch := range checks {
+		if ch.value != "" && !names[ch.value] {
+			return fmt.Errorf("%s绑定了不存在的策略「%s」；绑定不存在的策略会让它静默回退到默认策略", scope, ch.value)
 		}
 	}
 	return nil
@@ -374,7 +436,7 @@ func ValidateGroupPoliciesJSON(raw string) error {
 //
 // 之所以不能拆成三次校验：改名、「先解绑再删策略」这类最自然的组合操作，
 // 在任何一种拆分顺序下都会被中间态卡住。
-func ValidateModerationPolicyConfig(policies []ModerationPolicy, defaultPolicy string, groups map[string]GroupPolicy) error {
+func ValidateModerationPolicyConfig(policies []ModerationPolicy, defaultPolicy string, groups map[string]GroupPolicy, channelPolicies ...map[string]GroupPolicy) error {
 	if err := ValidateModerationPolicies(policies); err != nil {
 		return err
 	}
@@ -393,14 +455,21 @@ func ValidateModerationPolicyConfig(policies []ModerationPolicy, defaultPolicy s
 	}
 
 	for group, gp := range groups {
-		switch gp.Mode {
-		case ModerationModeInherit, ModerationModeOff, ModerationModeObserve, ModerationModeBlocking:
-		default:
-			return fmt.Errorf("分组「%s」的运行模式取值非法：%s（只能是空 / off / observe / blocking）", group, gp.Mode)
+		if err := validateScopePolicyModes(gp, "分组「"+group+"」"); err != nil {
+			return err
 		}
-		if gp.Policy != "" && !names[gp.Policy] {
-			return fmt.Errorf("分组「%s」绑定了不存在的策略「%s」；"+
-				"绑定不存在的策略会让它静默回退到默认策略", group, gp.Policy)
+		if err := validateScopePolicyNames(gp, "分组「"+group+"」", names); err != nil {
+			return err
+		}
+	}
+	for _, channels := range channelPolicies {
+		for id, cp := range channels {
+			if err := validateScopePolicyModes(cp, "渠道「"+id+"」"); err != nil {
+				return err
+			}
+			if err := validateScopePolicyNames(cp, "渠道「"+id+"」", names); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
@@ -674,10 +743,23 @@ type ModerationPolicy struct {
 	Categories map[string]string `json:"categories"` // 类别 → block|log|ignore
 }
 
-// GroupPolicy 分组级配置。
+// GroupPolicy 分组 / 渠道级配置。
+//
+// Mode / Policy 是旧字段，保持可读：新的场景字段为空时回退到它们。
+// 输入文本和输入图片/视频是两套独立的模型层，配置上必须能分开；
+// 产物（只对 OBS 对象）也有自己的模式与策略。
 type GroupPolicy struct {
+	// 旧字段：输入文本与输入媒体共用。新字段为空时回退到它。
 	Mode   ModerationMode `json:"mode"`   // "" = 跟随全局
 	Policy string         `json:"policy"` // 引用 ModerationPolicy.Name，空 = 用 DefaultPolicy
+
+	InputTextMode    ModerationMode `json:"input_text_mode,omitempty"`    // 空 = 回退 Mode
+	InputTextPolicy  string         `json:"input_text_policy,omitempty"`  // 空 = 回退 Policy
+	InputMediaMode   ModerationMode `json:"input_media_mode,omitempty"`   // 空 = 回退 Mode
+	InputMediaPolicy string         `json:"input_media_policy,omitempty"` // 空 = 回退 Policy
+	OutputMode       ModerationMode `json:"output_mode,omitempty"`        // 空 = 回退全局 OutputMode
+	OutputPolicy     string         `json:"output_policy,omitempty"`      // 空 = 回退 Policy
+	KeywordMode      ModerationMode `json:"keyword_mode,omitempty"`       // 空 = 兼容旧推导，见 ResolveKeywordMode
 }
 
 // ModelFilter 模型维度的生效范围（§8.6）。全局一份，不做每分组一份。
@@ -722,6 +804,9 @@ type ModerationSettings struct {
 	// Mode 全局模式。不参与继承，零值按 off 处理（默认不审，与 §8.5 灰度流程一致）。
 	Mode ModerationMode `json:"mode"`
 
+	// InputMediaMode 给上传图片/视频一个独立的全局默认值；空值回退旧的 Mode。
+	InputMediaMode ModerationMode `json:"input_media_mode"`
+
 	// OutputMode 产物侧的运行模式（第三期，§12.4）。零值 = off，升级后默认不开。
 	//
 	// 与 Mode 分开而不是共用一个：产物违规是**我们的模型生成的**，用户的 prompt
@@ -734,12 +819,19 @@ type ModerationSettings struct {
 	Endpoints     []ModerationEndpoint   `json:"endpoints"`
 	Policies      []ModerationPolicy     `json:"policies"`
 	GroupPolicies map[string]GroupPolicy `json:"group_policies"`
-	DefaultPolicy string                 `json:"default_policy"`
-	ModelFilter   ModelFilter            `json:"model_filter"`
+	// ChannelPolicies 按 channel id 的覆盖，字段与 GroupPolicy 同义。
+	// 解析优先级：渠道 → 分组 → 全局；空字段逐层回退。
+	ChannelPolicies map[string]GroupPolicy `json:"channel_policies"`
+	DefaultPolicy   string                 `json:"default_policy"`
+	ModelFilter     ModelFilter            `json:"model_filter"`
 
 	// KeywordEnabled L0 关键词层开关。独立于 Mode：关键词拦截是现网既有行为，
 	// 不能因为「内容审核默认 off」就被一起关掉（§14 P0 要求 L0 行为不变）。
 	KeywordEnabled bool `json:"keyword_enabled"`
+	// KeywordMode 关键词层的全局模式（off / observe / blocking）。空 = 兼容旧推导：
+	// 输入文本为 observe 时只记录，否则在全局关键词总闸开启时命中拦截。分组/渠道显式设置
+	// KeywordMode 会覆盖它（channel > group > global）。
+	KeywordMode ModerationMode `json:"keyword_mode"`
 
 	// FailOpen 审核服务不可用时是否放行（§15.8 的业务侧结论）。
 	//
@@ -822,10 +914,49 @@ func GetModerationSettings() *ModerationSettings {
 	return &moderationSettings
 }
 
-// ResolveMode 解析分组的生效模式：分组零值跟随全局，全局零值按 off。
-func (s *ModerationSettings) ResolveMode(group string) ModerationMode {
-	if gp, ok := s.GroupPolicies[group]; ok && gp.Mode != ModerationModeInherit {
-		return gp.Mode
+func firstChannelID(ids []int) int {
+	if len(ids) == 0 {
+		return 0
+	}
+	return ids[0]
+}
+
+func (s *ModerationSettings) channelPolicy(channelID int) (GroupPolicy, bool) {
+	if channelID <= 0 || len(s.ChannelPolicies) == 0 {
+		return GroupPolicy{}, false
+	}
+	p, ok := s.ChannelPolicies[strconv.Itoa(channelID)]
+	return p, ok
+}
+
+func effectiveMode(base, override ModerationMode) ModerationMode {
+	if override != ModerationModeInherit {
+		return override
+	}
+	if base == ModerationModeInherit {
+		return ModerationModeOff
+	}
+	return base
+}
+
+// ResolveInputTextMode 解析输入文本（L1）的生效模式。旧调用方使用的 ResolveMode
+// 仍保留为别名。优先级：渠道 → 分组 → 全局；旧 Mode 是每个作用域内新字段的回退。
+func (s *ModerationSettings) ResolveInputTextMode(group string, channelID ...int) ModerationMode {
+	if cp, ok := s.channelPolicy(firstChannelID(channelID)); ok {
+		if m := cp.InputTextMode; m != ModerationModeInherit {
+			return m
+		}
+		if m := cp.Mode; m != ModerationModeInherit {
+			return m
+		}
+	}
+	if gp, ok := s.GroupPolicies[group]; ok {
+		if m := gp.InputTextMode; m != ModerationModeInherit {
+			return m
+		}
+		if m := gp.Mode; m != ModerationModeInherit {
+			return m
+		}
 	}
 	if s.Mode == ModerationModeInherit {
 		return ModerationModeOff
@@ -833,25 +964,89 @@ func (s *ModerationSettings) ResolveMode(group string) ModerationMode {
 	return s.Mode
 }
 
-// ResolveOutputMode 解析分组的产物审核模式。
-//
-// 分组绑定里只有一个 Mode 字段，它管的是输入侧；产物侧目前只有全局开关。
-// 不给分组加第二个 Mode 是有意的：产物审核刚上线、准召未验，先让它全局一致，
-// 等真需要按分组区分再加——那时 GroupPolicy 加个字段即可，存量配置不受影响。
-func (s *ModerationSettings) ResolveOutputMode(group string) ModerationMode {
-	if s.OutputMode == ModerationModeInherit {
-		return ModerationModeOff
+// ResolveInputMediaMode 解析上传图片/视频（L2 输入）的生效模式。
+func (s *ModerationSettings) ResolveInputMediaMode(group string, channelID ...int) ModerationMode {
+	if cp, ok := s.channelPolicy(firstChannelID(channelID)); ok {
+		if m := cp.InputMediaMode; m != ModerationModeInherit {
+			return m
+		}
+		if m := cp.Mode; m != ModerationModeInherit {
+			return m
+		}
 	}
-	return s.OutputMode
+	if gp, ok := s.GroupPolicies[group]; ok {
+		if m := gp.InputMediaMode; m != ModerationModeInherit {
+			return m
+		}
+		if m := gp.Mode; m != ModerationModeInherit {
+			return m
+		}
+	}
+	return effectiveMode(s.Mode, s.InputMediaMode)
 }
 
-// ResolvePolicy 解析分组生效的策略。找不到时回退 DefaultPolicy，再找不到回退第一条；
-// 一条都没有则返回 nil —— 调用方按「无策略 = 只跑 L0」处理，不能因此放行。
-func (s *ModerationSettings) ResolvePolicy(group string) *ModerationPolicy {
-	name := s.DefaultPolicy
-	if gp, ok := s.GroupPolicies[group]; ok && gp.Policy != "" {
-		name = gp.Policy
+// ResolveMode 是输入文本模式的兼容别名。
+func (s *ModerationSettings) ResolveMode(group string, channelID ...int) ModerationMode {
+	return s.ResolveInputTextMode(group, channelID...)
+}
+
+// ResolveOutputMode 解析产物（只对 OBS 对象）的生效模式。
+// 分组/渠道的 OutputMode 为零值时回退全局 OutputMode。
+func (s *ModerationSettings) ResolveOutputMode(group string, channelID ...int) ModerationMode {
+	if cp, ok := s.channelPolicy(firstChannelID(channelID)); ok {
+		if cp.OutputMode != ModerationModeInherit {
+			return cp.OutputMode
+		}
 	}
+	if gp, ok := s.GroupPolicies[group]; ok {
+		if gp.OutputMode != ModerationModeInherit {
+			return gp.OutputMode
+		}
+	}
+	return effectiveMode(s.OutputMode, ModerationModeInherit)
+}
+
+// OutputMediaActive 报告该分组/渠道的图片视频产物是否需要经过 OBS 准入审核。
+// 只有审核模式非 off、模型在范围内、并且确实配置了图片节点时才允许把产物写进
+// 我方 OBS —— 不允许「写进去但不审」。
+func (s *ModerationSettings) OutputMediaActive(group, modelName string, channelID int) bool {
+	if !s.ModelFilter.Match(modelName) {
+		return false
+	}
+	if s.ResolveOutputMode(group, channelID) == ModerationModeOff {
+		return false
+	}
+	return len(s.ImageEndpoints()) > 0
+}
+
+// ResolveKeywordMode 解析关键词层（L0）的生效模式。
+//
+// 显式 KeywordMode 取值 off / observe / blocking，按 channel > group > global
+// 解析；都为空时保持旧推导：输入文本模式为 observe 时 L0 也只记录，否则命中即
+// block。全局总闸（KeywordEnabled + 旧敏感词开关）由调用方另行判断。
+func (s *ModerationSettings) ResolveKeywordMode(group string, channelID ...int) ModerationMode {
+	if cp, ok := s.channelPolicy(firstChannelID(channelID)); ok {
+		if cp.KeywordMode != ModerationModeInherit {
+			return cp.KeywordMode
+		}
+	}
+	if gp, ok := s.GroupPolicies[group]; ok {
+		if gp.KeywordMode != ModerationModeInherit {
+			return gp.KeywordMode
+		}
+	}
+	if s.KeywordMode != ModerationModeInherit {
+		return s.KeywordMode
+	}
+	if s.ResolveInputTextMode(group, channelID...) == ModerationModeObserve {
+		return ModerationModeObserve
+	}
+	return ModerationModeBlocking
+}
+
+// policyByName 找不到时回退 DefaultPolicy，再找不到回退第一条；
+// 一条都没有则返回 nil —— 调用方按「无策略 = 只跑 L0」处理，不能因此放行。
+func (s *ModerationSettings) policyByName(name string) *ModerationPolicy {
 	for i := range s.Policies {
 		if s.Policies[i].Name == name {
 			return &s.Policies[i]
@@ -868,6 +1063,77 @@ func (s *ModerationSettings) ResolvePolicy(group string) *ModerationPolicy {
 		return &s.Policies[0]
 	}
 	return nil
+}
+
+func (s *ModerationSettings) ResolveInputTextPolicy(group string, channelID ...int) *ModerationPolicy {
+	name := ""
+	if cp, ok := s.channelPolicy(firstChannelID(channelID)); ok {
+		name = cp.InputTextPolicy
+		if name == "" {
+			name = cp.Policy
+		}
+	}
+	if name == "" {
+		if gp, ok := s.GroupPolicies[group]; ok {
+			name = gp.InputTextPolicy
+			if name == "" {
+				name = gp.Policy
+			}
+		}
+	}
+	if name == "" {
+		name = s.DefaultPolicy
+	}
+	return s.policyByName(name)
+}
+
+func (s *ModerationSettings) ResolveInputMediaPolicy(group string, channelID ...int) *ModerationPolicy {
+	name := ""
+	if cp, ok := s.channelPolicy(firstChannelID(channelID)); ok {
+		name = cp.InputMediaPolicy
+		if name == "" {
+			name = cp.Policy
+		}
+	}
+	if name == "" {
+		if gp, ok := s.GroupPolicies[group]; ok {
+			name = gp.InputMediaPolicy
+			if name == "" {
+				name = gp.Policy
+			}
+		}
+	}
+	if name == "" {
+		name = s.DefaultPolicy
+	}
+	return s.policyByName(name)
+}
+
+func (s *ModerationSettings) ResolveOutputPolicy(group string, channelID ...int) *ModerationPolicy {
+	name := ""
+	if cp, ok := s.channelPolicy(firstChannelID(channelID)); ok {
+		name = cp.OutputPolicy
+		if name == "" {
+			name = cp.Policy
+		}
+	}
+	if name == "" {
+		if gp, ok := s.GroupPolicies[group]; ok {
+			name = gp.OutputPolicy
+			if name == "" {
+				name = gp.Policy
+			}
+		}
+	}
+	if name == "" {
+		name = s.DefaultPolicy
+	}
+	return s.policyByName(name)
+}
+
+// ResolvePolicy 是旧的输入策略解析入口（等价于输入文本场景）。
+func (s *ModerationSettings) ResolvePolicy(group string, channelID ...int) *ModerationPolicy {
+	return s.ResolveInputTextPolicy(group, channelID...)
 }
 
 // CategoryAction 查类别处置。

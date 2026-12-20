@@ -31,6 +31,39 @@ import (
 // 文本链路的审核挂在循环外，没有这个问题；任务链路只能在这里自己拦。
 const taskModerationDoneKey = "moderation_task_checked"
 
+// moderationUsingGroup 取本次审核应当使用的分组。auto 令牌在选路时把实际分组
+// 写进 ContextKeyAutoGroup，而 HandleGroupRatio 要到后面才回写 UsingGroup；
+// 审核在这之前发生，不能拿字面量 "auto" 去查分组策略。
+func moderationUsingGroup(c *gin.Context, info *relaycommon.RelayInfo) string {
+	if group := common.GetContextKeyString(c, constant.ContextKeyAutoGroup); group != "" {
+		return group
+	}
+	return info.UsingGroup
+}
+
+// moderationChannelID 取本次审核对应的渠道。ChannelMeta 在真正选路前可能为 nil，
+// 直接读 info.ChannelId 会 panic；Distribute/选路会把当前 channel_id 写进 context。
+func moderationChannelID(c *gin.Context, info *relaycommon.RelayInfo) int {
+	const frozenChannelKey = "moderation_task_channel_id"
+	if c != nil {
+		if v, ok := c.Get(frozenChannelKey); ok {
+			if id, ok := v.(int); ok {
+				return id
+			}
+		}
+		if id := c.GetInt("channel_id"); id != 0 {
+			// 重试可能换渠道；与 group 一样，一次请求的审核口径以首次选中的渠道为准。
+			// 但这个冻结只影响审核配置，不改变真正的路由。
+			c.Set(frozenChannelKey, id)
+			return id
+		}
+	}
+	if info == nil || info.ChannelMeta == nil {
+		return 0
+	}
+	return info.ChannelId
+}
+
 // moderateTaskRequest 审核任务请求里的文本字段。同一请求内只实际执行一次。
 func moderateTaskRequest(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskError {
 	// 首次审核若判拦，会以 skip-retry 的形式直接终止，走不到重试；
@@ -46,13 +79,15 @@ func moderateTaskRequest(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskE
 		return nil
 	}
 
+	group := moderationUsingGroup(c, info)
+	channelID := moderationChannelID(c, info)
 	result := moderation.Moderate(c, &moderation.Request{
 		Texts:     texts,
 		UserId:    info.UserId,
 		TokenId:   info.TokenId,
-		ChannelId: info.ChannelId,
+		ChannelId: channelID,
 		Username:  common.GetContextKeyString(c, constant.ContextKeyUserName),
-		Group:     info.UsingGroup,
+		Group:     group,
 		ModelName: info.OriginModelName,
 		TaskId:    info.PublicTaskID,
 		RequestId: info.RequestId,
@@ -99,7 +134,9 @@ func moderateTaskMedia(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	if _, done := c.Get(taskMediaModerationDoneKey); done {
 		return nil
 	}
-	if !moderation.MediaActive(info.UsingGroup, info.OriginModelName) {
+	group := moderationUsingGroup(c, info)
+	channelID := moderationChannelID(c, info)
+	if !moderation.MediaActive(group, info.OriginModelName, channelID) {
 		// 不设 done 标记：这次没审是因为配置没开，不是审过了。运营在重试窗口内
 		// 打开开关时，下一次尝试应当照常审。
 		return nil
@@ -114,9 +151,9 @@ func moderateTaskMedia(c *gin.Context, info *relaycommon.RelayInfo) *dto.TaskErr
 	result := moderation.ModerateMedia(c, &moderation.Request{
 		UserId:    info.UserId,
 		TokenId:   info.TokenId,
-		ChannelId: info.ChannelId,
+		ChannelId: channelID,
 		Username:  common.GetContextKeyString(c, constant.ContextKeyUserName),
-		Group:     info.UsingGroup,
+		Group:     group,
 		ModelName: info.OriginModelName,
 		TaskId:    info.PublicTaskID,
 		RequestId: info.RequestId,

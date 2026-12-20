@@ -57,35 +57,6 @@ func TestOutputMediaURL(t *testing.T) {
 	}
 }
 
-func TestOutputCandidateURLFallsBackToUpstream(t *testing.T) {
-	ctx := context.Background()
-	task := &model.Task{TaskID: "abc123"}
-
-	// 这是 data: 产物唯一能被审到的路径。
-	//
-	// 轮询在 data: 分支里把 ResultURL 改写成了 BuildProxyURL（挂在 TokenOrUserAuth
-	// 后面，判定节点必然拉失败），真正的内容只在上游那个 data: 里。
-	// 认不出这是自家端点的话，Vertex 这类 base64 产物 **100% 漏审**，
-	// 而管理端看到的仍然是「产物审核已开启」。
-	data := "data:video/mp4;base64,AAAA"
-	got := outputCandidateURL(ctx, task, taskcommon.BuildProxyURL(task.TaskID), data)
-	if got != data {
-		t.Fatalf("ResultURL 送不进模型时应回落到上游地址，得到 %q", got)
-	}
-
-	// 反向：ResultURL 本身可用时不能被上游地址顶掉——
-	// obs:// 签出来的短时效链接是我们能控的那一份，优先级更高。
-	up := "https://cdn.example.com/out/a.mp4"
-	if got := outputCandidateURL(ctx, task, up, "https://other.example.com/b.mp4"); got != up {
-		t.Fatalf("ResultURL 可用时应优先使用它，得到 %q", got)
-	}
-
-	// 两个都拿不到 → 空，由调用方按「跳过并出声」处理
-	if got := outputCandidateURL(ctx, task, taskcommon.BuildProxyURL(task.TaskID), ""); got != "" {
-		t.Fatalf("两个地址都不可用时应返回空，得到 %q", got)
-	}
-}
-
 func TestOutputMediaType(t *testing.T) {
 	// **fixture 必须用仓库里真实存在的 action 值。**
 	//
@@ -118,6 +89,30 @@ func TestOutputMediaType(t *testing.T) {
 		if ok != c.wantOK || got != c.want {
 			t.Errorf("action=%q → (%q, %v), want (%q, %v)", c.action, got, ok, c.want, c.wantOK)
 		}
+	}
+}
+
+func TestOBSOutputDeletionKeysCoverWatermarkOriginals(t *testing.T) {
+	keys := obsOutputDeletionKeys([]string{"ingest/a.png", "ingest/b.mp4", "ingest/a.png"})
+	for _, want := range []string{
+		"ingest/a.png",
+		"ingest/a.orig.png",
+		"ingest/b.mp4",
+		"ingest/b.orig.mp4",
+	} {
+		found := false
+		for _, key := range keys {
+			if key == want {
+				found = true
+				break
+			}
+		}
+		if !found {
+			t.Fatalf("被拒产物删除集合缺少 %q: %v", want, keys)
+		}
+	}
+	if len(keys) != 4 {
+		t.Fatalf("删除集合应去重，得到 %v", keys)
 	}
 }
 
@@ -253,10 +248,10 @@ func TestIsAudioProduct(t *testing.T) {
 }
 
 func TestModerateTaskOutputSkipsAudioProduct(t *testing.T) {
-	// 落库口径的回归：音频产物**不能**走到 ModerateMedia。
-	//
-	// 走到那里的后果不是「审不出来」，而是先抽帧、三帧全失败、再写一条
-	// action=error 的记录——记录页上看起来像判定服务故障，运营会去查节点。
+	// 非 OBS 产物直接交付，不进产物审核——旧实现会透过 upstreamURL 回落到
+	// 上游直链 / data:，把本不在我方存储里的内容也送去审，甚至按「产物被拦」
+	// 判失败。现在音频直链在 OBS 判断处就会提前返回，不消耗审核预算、也不计
+	// 「音频跳过」（那个计数只统计确实在 OBS 审核入口被摘掉的音频）。
 	stubOptionMap(t, map[string]string{
 		"AudioModelConfig": `{"models":{"indextts-2.5":{}}}`,
 	})
@@ -279,7 +274,8 @@ func TestModerateTaskOutputSkipsAudioProduct(t *testing.T) {
 	if res.Blocked {
 		t.Fatal("音频产物不该被拦截")
 	}
-	if got := AudioProductSkippedCount(); got != before+1 {
-		t.Fatalf("应记一次音频跳过，计数 %d → %d", before, got)
+	if got := AudioProductSkippedCount(); got != before {
+		t.Fatalf("非 OBS 产物不该进入音频跳过计数，计数 %d → %d", before, got)
 	}
+	// 音频不进视觉模型的约束仍由 isAudioProduct 的用例覆盖。
 }

@@ -15,6 +15,21 @@ export const MODERATION_SOURCES = [
   { value: 'upstream', label: '上游拒绝' },
 ];
 
+/** 审核阶段。value 与 service/moderation 的 Stage* 一致。 */
+export const MODERATION_STAGES = [
+  { value: 'prompt', label: '输入文本' },
+  { value: 'input_media', label: '输入媒体' },
+  { value: 'output', label: '产物' },
+];
+
+/** 判定层。provider 是后端记录的字段，upstream 是供应商拒绝而非本站判定。 */
+export const MODERATION_PROVIDERS = [
+  { value: 'L0', label: 'L0 关键词' },
+  { value: 'L1', label: 'L1 文本' },
+  { value: 'L2', label: 'L2 视觉' },
+  { value: 'upstream', label: '上游拒绝' },
+];
+
 /**
  * 风险类别。必须与 service/moderation/reason.go 的 categoryLabels 逐条对应：
  * 这里改了那边没改，页面和用户收到的拒绝文案会对同一条记录给出两种说法。
@@ -250,6 +265,9 @@ function findLabel(list, value) {
 
 export const moderationActionLabel = (v) => findLabel(MODERATION_ACTIONS, v);
 export const moderationSourceLabel = (v) => findLabel(MODERATION_SOURCES, v);
+export const moderationStageLabel = (v) => findLabel(MODERATION_STAGES, v);
+export const moderationProviderLabel = (v) =>
+  findLabel(MODERATION_PROVIDERS, v);
 export const moderationCategoryLabel = (v) =>
   findLabel(MODERATION_CATEGORIES, v);
 

@@ -450,3 +450,35 @@ func TestImageScoreCacheKeyIsVersioned(t *testing.T) {
 		t.Fatal("图片与视频的缓存 key 不能相同——它们的值结构不一样")
 	}
 }
+
+func TestOutputEvidenceForcesCopyBeforeOBSDelete(t *testing.T) {
+	ms := system_setting.GetMediaStorageSettings()
+	origMS := *ms
+	t.Cleanup(func() { *ms = origMS })
+	ms.Enabled = true
+	ms.Endpoint = "https://obs.example.com"
+	ms.Bucket = "test-bucket"
+
+	es := system_setting.GetModerationStorageSettings()
+	origES := es.Enabled
+	t.Cleanup(func() { es.Enabled = origES })
+	es.Enabled = false
+
+	own := MediaItem{
+		URL:  "https://test-bucket.obs.example.com/ingest/2026/09/10/1/x.png?AccessKeyId=AK",
+		Type: types.FileTypeImage,
+	}
+	// 非产物仍可直接引用主桶对象。
+	_, noCopy := prepareEvidence(&own, "def456", 7)
+	if noCopy != nil {
+		t.Fatal("普通审核记录不应复制已在主桶的对象")
+	}
+	// 产物命中后主桶对象会被删除，必须先复制一份取证对象（即使走主桶回落）。
+	k, upload := prepareEvidence(&own, "def456", 7, true)
+	if upload == nil {
+		t.Fatal("产物 OBS 对象命中后会被删除，必须复制取证对象")
+	}
+	if !strings.Contains(k, "def456") {
+		t.Fatalf("取证 key 应包含内容 hash，得到 %q", k)
+	}
+}

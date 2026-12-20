@@ -26,6 +26,7 @@ func arkSelfPrincipal(c *gin.Context) arkassetlib.Principal {
 	p := arkassetlib.Principal{UserId: userId, OwnerId: ownerId, ReadOnly: readOnly}
 	if uc, err := model.GetUserCache(ownerId); err == nil {
 		p.Group = uc.Group
+		p.UsingGroup = uc.Group
 	}
 	return p
 }

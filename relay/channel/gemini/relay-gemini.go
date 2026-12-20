@@ -1796,10 +1796,29 @@ func GeminiImageChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	// 顺带支撑 response_format：OpenAI 语义下缺省是 url，只有显式 b64_json 才回 base64。
 	//
 	// 上游 Gemini 只给 inlineData（base64），没有 URL 可透传——这里的 url 一律是我方
-	// OBS 的签名链接（有效期 SignedURLTTLHours，默认 7 天）。OBS 未启用或某张落盘失败
-	// 时逐张降级回 b64，不让整单失败。
-	imageURLs := persistGeminiInlineImages(c, info, geminiResponse.Candidates)
+	// OBS 的签名链接（有效期 SignedURLTTLHours，默认 7 天）。只有明确要 URL 才写 OBS；
+	// OBS 审核未启用 / 单张落盘失败时退回 b64，但审核命中必须整单失败。
 	wantURL := wantsImageURL(imageResponseFormat(info))
+	var imageURLs []string
+	if wantURL {
+		urls, modResult := persistGeminiInlineImages(c, info, geminiResponse.Candidates)
+		if modResult != nil && modResult.Blocked {
+			// OBS 准入失败是“拒绝交付”，不是“落盘失败”：不能 fallback 成 b64 让
+			// 用户仍拿到图，却在记录里写 enforced=true。与 OpenAI 同步图片路径一致。
+			relaycommon.MarkOutputModerationBlocked(c)
+			reason := modResult.Reason
+			if reason == "" {
+				reason = "生成结果未通过内容安全检查，请调整描述后重试"
+			}
+			return &usage, types.NewErrorWithStatusCode(
+				errors.New(reason),
+				"output_content_filtered",
+				http.StatusBadRequest,
+				types.ErrOptionWithSkipRetry(),
+			)
+		}
+		imageURLs = urls
+	}
 
 	openAIResponse := dto.ImageResponse{
 		Created: common.GetTimestamp(),

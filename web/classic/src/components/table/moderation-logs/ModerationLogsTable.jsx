@@ -17,12 +17,19 @@ const ModerationLogsTable = ({
   handlePageSizeChange,
   openContentModal,
   openMediaModal,
+  openLogDetail,
   compactMode,
   t,
 }) => {
   const columns = useMemo(
-    () => getModerationLogsColumns({ t, openContentModal, openMediaModal }),
-    [t, openContentModal, openMediaModal],
+    () =>
+      getModerationLogsColumns({
+        t,
+        openContentModal,
+        openMediaModal,
+        openLogDetail,
+      }),
+    [t, openContentModal, openMediaModal, openLogDetail],
   );
 
   return (
@@ -30,6 +37,10 @@ const ModerationLogsTable = ({
       columns={columns}
       dataSource={logs}
       rowKey='key'
+      onRow={(record) => ({
+        onClick: () => openLogDetail(record),
+        style: { cursor: 'pointer' },
+      })}
       loading={loading}
       scroll={compactMode ? undefined : { x: 'max-content' }}
       className='rounded-xl overflow-hidden'
@@ -40,7 +51,7 @@ const ModerationLogsTable = ({
           darkModeImage={
             <IllustrationNoResultDark style={{ width: 150, height: 150 }} />
           }
-          description={t('该时间范围内没有拦截记录')}
+          description={t('当前筛选条件下没有审核记录')}
           style={{ padding: 30 }}
         />
       }

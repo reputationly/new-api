@@ -21,9 +21,6 @@ import React, { useEffect, useState } from 'react';
 import { Card, Spin } from '@douyinfe/semi-ui';
 import SettingsGeneral from '../../pages/Setting/Operation/SettingsGeneral';
 import SettingsHeaderNavModules from '../../pages/Setting/Operation/SettingsHeaderNavModules';
-import SettingsSensitiveWords from '../../pages/Setting/Operation/SettingsSensitiveWords';
-import SettingsModeration from '../../pages/Setting/Operation/SettingsModeration';
-import SettingsModerationPolicy from '../../pages/Setting/Operation/SettingsModerationPolicy';
 import SettingsWatermark from '../../pages/Setting/Operation/SettingsWatermark';
 import SettingsLog from '../../pages/Setting/Operation/SettingsLog';
 import SettingsMonitoring from '../../pages/Setting/Operation/SettingsMonitoring';
@@ -210,17 +207,8 @@ const OperationSetting = () => {
         </div>
         {/* 体验区相关配置（左侧栏模块、tab 显隐、各模型能力与选项）已迁移到
             独立的「体验区管理」页（/console/playground-admin）统一管理。 */}
-        {/* 屏蔽词过滤设置 */}
-        <Card style={{ marginTop: '10px' }}>
-          <SettingsSensitiveWords options={inputs} refresh={onRefresh} />
-        </Card>
-        {/* 内容审核设置 */}
-        <Card style={{ marginTop: '10px' }}>
-          <SettingsModeration options={inputs} refresh={onRefresh} />
-        </Card>
-        {/* 审核策略：与上面那张分开——那张管「审不审、用什么审」，这张管「怎么判」。
-            自带 Card，不要再包一层。 */}
-        <SettingsModerationPolicy options={inputs} refresh={onRefresh} />
+        {/* 内容审核（屏蔽词 / 节点 / 策略 / 取证存储）已整体迁到「审核管理」，
+            这里不再保留第二套可写入口。 */}
         <SettingsWatermark options={inputs} refresh={onRefresh} />
         {/* 日志设置 */}
         <Card style={{ marginTop: '10px' }}>

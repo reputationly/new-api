@@ -19,12 +19,14 @@ func TestOutputModerationRunsBeforeResponseWrite(t *testing.T) {
 	}
 	src := string(b)
 
-	modIdx := strings.Index(src, "moderation.ModerateImageOutput(")
+	modIdx := strings.Index(src, "moderation.ModerateOBSImageOutput(")
 	if modIdx < 0 {
 		t.Fatal("DoResponse 里没有调用 moderation.ModerateImageOutput——同步生图产物完全没送审")
 	}
 	// 图片响应的那次写。DoResponse 里只有这一处把 OpenAI 图片响应写给客户端。
-	writeIdx := strings.Index(src, "service.IOCopyBytesGracefully(c, resp, jsonBytes)")
+	// 单图之前的未启用审核分支会用同一句把 base64 直接返回（不写 OBS）；
+	// 这里要找的是**启用审核并落 OBS 之后的**那次写。
+	writeIdx := strings.LastIndex(src, "service.IOCopyBytesGracefully(c, resp, jsonBytes)")
 	if writeIdx < 0 {
 		t.Fatal("找不到图片响应的写入点，这条测试的立论要重写")
 	}

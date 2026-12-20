@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	"github.com/QuantumNous/new-api/service/mediastore"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/QuantumNous/new-api/types"
 )
 
@@ -19,42 +20,49 @@ import (
 // 只审图片与视频，不审文本输出——文本是流式的，已经发出去的字收不回，
 // 那条路的取舍写在 §12.4.1，本期不做。
 //
+// **只审写入我方 OBS 的产物**：上游直链与 data: 没有进我方存储，直接交付，
+// 不消耗审核预算，也不会因为它们不在 OBS 就被判失败。
+//
 // 挂在异步任务这一侧是因为它**零延迟代价**：任务完成到用户来取之间天然有时间差，
 // 审核塞在这个空档里用户完全无感。同步图片那条路要多等一次视觉推理（实测约 160ms），
 // 留到 P2 等这边的数据出来再定。
 
-// OutputModerationResult 产物审核的结论。
-type OutputModerationResult struct {
-	// Blocked 是否应当把任务判失败。
-	Blocked bool
-	// Reason 面向用户的失败原因。
-	Reason string
-}
+// OutputModerationResult 产物审核的结论。Blocked 与 Unavailable 的语义边界见 types 包；
+// 这里用别名，service 层可以注入同一种返回值而不必反向 import moderation。
+type OutputModerationResult = types.OutputModerationResult
 
 // ModerateTaskOutput 审一个已完成任务的产物。
 //
-// 返回值告诉调用方要不要把任务转成失败。审核不可用、拿不到产物、或者压根没开，
-// 都返回「不拦」——产物审核是新增能力，它自己的故障不该把本来能交付的任务判失败。
+// Blocked = 判定违规 / OBS 准入拒绝；Unavailable = 我方无法完成审核（签名失败、
+// 审核节点异常）；没开审核或对象不是 OBS 才返回空结果（pass）。
 func ModerateTaskOutput(ctx context.Context, task *model.Task, resultURL, upstreamURL string) OutputModerationResult {
 	pass := OutputModerationResult{}
 	if task == nil {
 		return pass
 	}
+	// 产物审核只保护「写入我方 OBS」的产物。上游直链、data:、代理地址都不在我们
+	// 的存储里，不审也能直接交付；旧的 upstreamURL 回落必须去掉，否则一个 base64
+	// 产物会被送进视觉模型、还可能被当成 OBS 产物拦下来。
+	if !mediastore.IsOBSRef(resultURL) {
+		return pass
+	}
 	group := task.Group
 	modelName := task.Properties.OriginModelName
-	if !OutputMediaActive(group, modelName) {
+	if !OutputMediaActive(group, modelName, task.ChannelId) {
 		return pass
 	}
 
-	url := outputCandidateURL(ctx, task, resultURL, upstreamURL)
+	url := outputMediaURL(ctx, task, resultURL)
 	if url == "" {
-		// 拿不到可送审的地址。三种形态会走到这里：内部代理 URL（BuildProxyURL，
-		// 模型访问不了）、空 URL、以及 OBS 未启用时的 obs:// 占位符。
-		//
-		// 这是**漏审**，所以要出声——静默跳过会让「产物都审过了」和「一张都没审」
-		// 在管理端长得一模一样，而后者是这套系统最不能出的错。
-		common.SysLog("moderation: 任务 " + task.TaskID + " 的产物无法送审（拿不到可访问地址），本次跳过")
-		return pass
+		// 已经确认是 OBS 对象；OBS 未启用 / 签名失败意味着无法完成 OBS 准入。
+		// 不能按 pass 放行——那会把一个未经审核的对象交付出去。删掉主对象并
+		// 按“未通过本次交付”处理，让调用方走失败/重试而不是直接交付。
+		common.SysLog("moderation: 任务 " + task.TaskID + " 的 OBS 产物无法送审（拿不到可访问地址），拒绝交付")
+		DeleteOBSOutputRefs(ctx, []string{resultURL})
+		return OutputModerationResult{
+			Unavailable: true,
+			Reason:      "生成结果未能完成安全审核，请稍后重试",
+		}
 	}
 
 	mediaType, ok := outputMediaType(task)
@@ -103,24 +111,26 @@ func ModerateTaskOutput(ctx context.Context, task *model.Task, resultURL, upstre
 		Stage: StageOutput,
 	}, []MediaItem{item})
 
+	if res.Action == ActionError {
+		// 审核节点异常是“审核能力不可用”，不是内容违规。blocking 下不能让未审
+		// OBS 产物通过；由调用方按 Unavailable 失败退款，不能走内容拦截的扣费。
+		if system_setting.GetModerationSettings().ResolveOutputMode(group, task.ChannelId) ==
+			system_setting.ModerationModeBlocking {
+			DeleteOBSOutputRefs(ctx, []string{resultURL})
+			return OutputModerationResult{
+				Unavailable: true,
+				Reason:      "生成结果未能完成安全审核，请稍后重试",
+			}
+		}
+		common.SysLog("moderation: 任务 " + task.TaskID + " 的产物审核异常（" + res.Reason + "），observe 模式按不拦放行")
+		return pass
+	}
 	if !res.Blocked {
 		return pass
 	}
-	if res.Action == ActionError {
-		// **产物侧永不 fail-close。**
-		//
-		// ModerateMedia 在 blocking + FailOpen=false 时会把 ActionError 提升成
-		// Blocked（media.go），那套语义是给输入侧设计的：那边最坏是拒掉一个可重试
-		// 的请求，用户再发一次就是了。产物侧的最坏情况完全不同——任务已经跑完、
-		// 算力已经烧掉、钱已经扣了，这里判失败还会清空 ResultURL 和 Data，
-		// 于是**判定节点抖一下就等于永久销毁用户已付费的交付物**，而且按当前策略
-		// 不退费。拿基础设施的故障去销毁用户的东西，任何严格度都不值这个代价。
-		//
-		// 这也正是这个函数开头写的契约：「审核不可用、拿不到产物、或者压根没开，
-		// 都返回不拦」。只看 res.Blocked 会让那句话变成一句空话。
-		common.SysLog("moderation: 任务 " + task.TaskID + " 的产物审核异常（" + res.Reason + "），按不拦放行")
-		return pass
-	}
+	// 命中后对象必须从主媒体桶删掉：只清 DB 引用等于把违规图留在 OBS 里。
+	// 取证对象由 moderation 自己在独立取证桶里保留，不在这里删。
+	DeleteOBSOutputRefs(ctx, []string{resultURL})
 	return OutputModerationResult{
 		Blocked: true,
 		// 措辞刻意不说「你的内容违规」：产物是**我们的模型**生成的，用户的 prompt
@@ -128,6 +138,51 @@ func ModerateTaskOutput(ctx context.Context, task *model.Task, resultURL, upstre
 		// 既不准确，也会让申诉无从谈起。
 		Reason: "生成结果未通过内容安全检查，请调整描述后重试",
 	}
+}
+
+// DeleteOBSOutputRefs 删除主媒体 OBS 里被拒绝交付的产物。只接受 obs:// 引用，
+// 不接受上游 URL / data:；删除失败要出声，但调用方仍然按已被拦截处理。
+func DeleteOBSOutputRefs(ctx context.Context, refs []string) {
+	keys := make([]string, 0, len(refs))
+	for _, ref := range refs {
+		if key := mediastore.KeyFromRef(strings.TrimSpace(ref)); key != "" {
+			keys = append(keys, key)
+		}
+	}
+	DeleteOBSOutputKeys(ctx, keys)
+}
+
+// DeleteOBSOutputKeys 删除主媒体 OBS 里的对象 key。调用方拿的是持久化旁路返回的
+// key（而不是已经变成签名 URL 的字串）时用这个入口。
+func DeleteOBSOutputKeys(ctx context.Context, keys []string) {
+	all := obsOutputDeletionKeys(keys)
+	if len(all) == 0 {
+		return
+	}
+	if err := mediastore.DeleteObjects(ctx, all); err != nil {
+		common.SysError("moderation: 删除被拒的 OBS 产物失败: " + err.Error())
+	}
+}
+
+// obsOutputDeletionKeys 生成删除集合：产物主对象 + 水印留档的 OriginalKey。
+// 水印原文由 persistMedia 写到 *.orig.*，只删主对象会把原始违规图留在桶里。
+func obsOutputDeletionKeys(keys []string) []string {
+	all := make([]string, 0, len(keys)*2)
+	seen := make(map[string]bool, len(keys)*2)
+	for _, key := range keys {
+		if key == "" || seen[key] {
+			continue
+		}
+		seen[key] = true
+		all = append(all, key)
+		// 打水印时任务同时在 OBS 留了原图（*.orig.*，只供 task: 引用）。
+		// 被拒的产物如果只删成品，原始违规图仍留在桶里，隔离目标并没有达成。
+		if orig := mediastore.OriginalKey(key); !seen[orig] {
+			seen[orig] = true
+			all = append(all, orig)
+		}
+	}
+	return all
 }
 
 // taskUsername 取用户名，查不到就返回空（记录里回落显示 ID，不因此影响判定）。
@@ -142,18 +197,6 @@ func taskUsername(userID int) string {
 	return name
 }
 
-// outputCandidateURL 在产物地址与上游原始地址之间选出一个能送审的。
-//
-// ResultURL 拿不到不等于内容拿不到：产物是 data: URI 时（Vertex 的 base64 视频），
-// 轮询会把 ResultURL 改写成需要本站鉴权的代理 URL，而真正的内容在上游返回的那个
-// data: 里。只看 ResultURL 会让这一类产物**全部**静默漏审。
-func outputCandidateURL(ctx context.Context, task *model.Task, resultURL, upstreamURL string) string {
-	if url := outputMediaURL(ctx, task, resultURL); url != "" {
-		return url
-	}
-	return outputMediaURL(ctx, task, upstreamURL)
-}
-
 // outputMediaURL 把任务产物换成判定模型能访问的地址。
 func outputMediaURL(ctx context.Context, task *model.Task, resultURL string) string {
 	resultURL = strings.TrimSpace(resultURL)
@@ -166,14 +209,14 @@ func outputMediaURL(ctx context.Context, task *model.Task, resultURL string) str
 		// 所以它会被下面的「上游直链」分支照单全收。
 		//
 		// 那一步错的代价不是慢，是**静默漏审**：这个路由挂在 TokenOrUserAuth 后面，
-		// 判定节点必然拉失败 → ActionError → 按不拦放行，而 upstreamURL 那条回落
+		// 判定节点必然拉失败 → ActionError（blocking 下走 Unavailable，observe 下放行），而 upstreamURL 那条回落
 		// 永远走不到。data: 产物（Vertex 的 base64 视频）恰恰全部经由这里，
 		// 于是「加了 upstreamURL 参数来堵漏」这件事本身被彻底架空，
 		// 还白烧掉一次判定调用和一部分每轮预算。
 		return ""
 	case mediastore.IsOBSRef(resultURL):
 		// obs://<key> → 实时签名。签不出来（存储没开/凭证坏了）时返回空，
-		// 由调用方按「拿不到就跳过」处理，而不是把 obs:// 原样送给模型。
+		// 由调用方按 Unavailable（不是内容违规）处理，而不是把 obs:// 原样送给模型。
 		signed := mediastore.ResolveResultURL(ctx, resultURL)
 		if mediastore.IsOBSRef(signed) {
 			return ""
@@ -251,37 +294,7 @@ func AudioProductSkippedCount() int64 { return audioProductSkipped.Load() }
 // 视频当音频跳过就是静默漏审 —— 运营把视频模型误登记进音频配置时，这条是最后一道闸。
 // 代价为零：音频模型永远不会命中这一步。
 func isAudioProduct(task *model.Task, url string) bool {
-	isDataURL := strings.HasPrefix(url, "data:")
-	if isDataURL {
-		if strings.HasPrefix(dataURLMIME(url), "video/") {
-			return false
-		}
-	} else if videoExts[urlExt(url)] {
-		return false
-	}
-
-	audio, visual := false, false
-	for _, kind := range common.MediaModelKinds(task.Properties.OriginModelName) {
-		switch kind {
-		case "audio", "music":
-			audio = true
-		case "image", "video":
-			visual = true
-		}
-	}
-	// 既配了视频又配了音频的模型不在这里判死：下面按产物是什么落地
-	// （.mp4 已在上面返回，.wav 这类仍按音频跳过）。
-	if audio && !visual {
-		return true
-	}
-	if isDataURL {
-		return strings.HasPrefix(dataURLMIME(url), "audio/")
-	}
-	switch urlExt(url) {
-	case "wav", "mp3", "m4a", "aac", "flac", "opus":
-		return true
-	}
-	return false
+	return common.IsAudioProduct(task.Properties.OriginModelName, url)
 }
 
 // ModerateImageOutput 审一张同步生成的图片（挂载点 D-2，§12.4.3）。
@@ -290,13 +303,14 @@ func isAudioProduct(task *model.Task, url string) bool {
 // 160ms），拦截也不是把任务改成失败，而是整个请求返回错误、一个字节都不写出去。
 // 所以调用方必须在写响应**之前**调它。
 //
-// 同样永不 fail-close：判定服务抖一下不该让一次已经烧掉 GPU 的生图变成报错。
+// 副作用：清理对象由持有 key 的调用方（或 ModerateOBSImageOutput）负责；本函数
+// 只在结果里区分 Blocked 与 Unavailable。
 func ModerateImageOutput(ctx context.Context, req *Request, imageURL string) OutputModerationResult {
 	pass := OutputModerationResult{}
 	if req == nil || strings.TrimSpace(imageURL) == "" {
 		return pass
 	}
-	if !OutputMediaActive(req.Group, req.ModelName) {
+	if !OutputMediaActive(req.Group, req.ModelName, req.ChannelId) {
 		return pass
 	}
 	req.Stage = StageOutput
@@ -306,17 +320,47 @@ func ModerateImageOutput(ctx context.Context, req *Request, imageURL string) Out
 		Type:  types.FileTypeImage,
 		Field: "result",
 	}})
-	if !res.Blocked {
+	if res.Action == ActionError {
+		// 与 ModerateTaskOutput 同口径：blocking 下不可用 = 失败退款，不是内容拦截。
+		if system_setting.GetModerationSettings().ResolveOutputMode(req.Group, req.ChannelId) ==
+			system_setting.ModerationModeBlocking {
+			return OutputModerationResult{
+				Unavailable: true,
+				Reason:      "生成结果未能完成安全审核，请稍后重试",
+			}
+		}
+		common.SysLog("moderation: 同步生图产物审核异常（" + res.Reason + "），observe 模式按不拦放行")
 		return pass
 	}
-	if res.Action == ActionError {
-		// 与 ModerateTaskOutput 同口径，理由见那边：拿基础设施的故障去毁用户的交付物
-		// 不值。这条路上「毁」的形式是把一次成功的生图变成 4xx。
-		common.SysLog("moderation: 同步生图产物审核异常（" + res.Reason + "），按不拦放行")
+	if !res.Blocked {
 		return pass
 	}
 	return OutputModerationResult{
 		Blocked: true,
 		Reason:  "生成结果未通过内容安全检查，请调整描述后重试",
 	}
+}
+
+// ModerateOBSImageOutput 审一张已落入我方 OBS 的同步产物。与 ModerateImageOutput
+// 的差别是 caller 只持有 obsKey：签名在内部完成，命中后直接删除对象，避免只
+// 隐藏链接却把违规对象留在 OBS。
+func ModerateOBSImageOutput(ctx context.Context, req *Request, obsKey string) OutputModerationResult {
+	pass := OutputModerationResult{}
+	if req == nil || strings.TrimSpace(obsKey) == "" {
+		return pass
+	}
+	signed := mediastore.ResolveResultURL(ctx, mediastore.WrapKey(obsKey))
+	if mediastore.IsOBSRef(signed) {
+		common.SysLog("moderation: 同步 OBS 产物签名失败，无法送审")
+		DeleteOBSOutputKeys(ctx, []string{obsKey})
+		return OutputModerationResult{
+			Unavailable: true,
+			Reason:      "生成结果未能完成安全审核，请稍后重试",
+		}
+	}
+	res := ModerateImageOutput(ctx, req, signed)
+	if res.Blocked || res.Unavailable {
+		DeleteOBSOutputRefs(ctx, []string{mediastore.WrapKey(obsKey)})
+	}
+	return res
 }

@@ -224,7 +224,11 @@ export default function SettingsSidebarModulesAdmin(props) {
           description: t('用户分组与倍率配置'),
         },
         { key: 'models', title: t('模型管理'), description: t('AI模型配置') },
-        { key: 'modelPricing', title: t('模型定价'), description: t('模型定价设置') },
+        {
+          key: 'modelPricing',
+          title: t('模型定价'),
+          description: t('模型定价设置'),
+        },
         {
           key: 'deployment',
           title: t('模型部署'),
@@ -258,8 +262,8 @@ export default function SettingsSidebarModulesAdmin(props) {
         },
         {
           key: 'moderationLogs',
-          title: t('拦截记录'),
-          description: t('内容审核判定记录与被拦原文'),
+          title: t('审核管理'),
+          description: t('内容审核配置、判定记录与被拦原文'),
         },
         {
           key: 'kyc',

@@ -5,6 +5,8 @@ import {
   moderationActionColor,
   moderationActionLabel,
   moderationCategoryLabel,
+  moderationProviderLabel,
+  moderationStageLabel,
 } from '../../../constants/moderation.constants';
 
 const { Text } = Typography;
@@ -28,6 +30,7 @@ export const getModerationLogsColumns = ({
   t,
   openContentModal,
   openMediaModal,
+  openLogDetail,
 }) => [
   {
     title: t('时间'),
@@ -36,25 +39,36 @@ export const getModerationLogsColumns = ({
     render: (v) => <Text>{renderTimestamp(v)}</Text>,
   },
   {
-    title: t('处置'),
+    title: t('结果'),
     width: 110,
     dataIndex: 'action',
-    render: (action, record) => (
-      <Space spacing={4}>
+    render: (action, record) => {
+      if (record.source === 'upstream') {
+        return (
+          <Tag color='orange' shape='circle'>
+            {t('上游拒绝')}
+          </Tag>
+        );
+      }
+      if (action === 'block') {
+        return record.enforced ? (
+          <Tag color='red' shape='circle'>
+            {t('已拦截')}
+          </Tag>
+        ) : (
+          <Tooltip content={t('已判定但请求未被拒绝')}>
+            <Tag color='orange' shape='circle'>
+              {t('仅观察命中')}
+            </Tag>
+          </Tooltip>
+        );
+      }
+      return (
         <Tag color={moderationActionColor(action)} shape='circle'>
           {t(moderationActionLabel(action))}
         </Tag>
-        {/* 判了但没执行的必须标出来：仅观察模式下 action 仍是 block，
-            只看处置列会把观察期的误杀全算成真拦截，灰度期的数字直接是错的。 */}
-        {action === 'block' && !record.enforced && (
-          <Tooltip content={t('仅观察模式：已判定但请求未被拒绝')}>
-            <Tag color='grey' shape='circle'>
-              {t('仅观察')}
-            </Tag>
-          </Tooltip>
-        )}
-      </Space>
-    ),
+      );
+    },
   },
   {
     title: t('命中词'),
@@ -129,7 +143,10 @@ export const getModerationLogsColumns = ({
             size='small'
             theme='borderless'
             type='primary'
-            onClick={() => openContentModal(record)}
+            onClick={(e) => {
+              e.stopPropagation();
+              openContentModal(record);
+            }}
           >
             {t('查看原文')}
           </Button>
@@ -141,7 +158,10 @@ export const getModerationLogsColumns = ({
             size='small'
             theme='borderless'
             type='primary'
-            onClick={() => openMediaModal(record)}
+            onClick={(e) => {
+              e.stopPropagation();
+              openMediaModal(record);
+            }}
           >
             {t('查看媒体')}
           </Button>
@@ -154,7 +174,14 @@ export const getModerationLogsColumns = ({
     width: 80,
     dataIndex: 'username',
     render: (username, record) => (
-      <Text>{username || record.user_id || '-'}</Text>
+      <Space direction='vertical' spacing={0}>
+        <Text>{username || record.user_id || '-'}</Text>
+        {record.group && (
+          <Text type='tertiary' size='small'>
+            {t('分组')}: {record.group}
+          </Text>
+        )}
+      </Space>
     ),
   },
   {
@@ -163,18 +190,20 @@ export const getModerationLogsColumns = ({
     dataIndex: 'model_name',
     render: (v) => (v ? <Tag shape='circle'>{v}</Tag> : <Text>-</Text>),
   },
-  // 「分组」与「来源」两列已移除，不是遗漏：
-  //   - source 目前恒为 self（§9.3 的上游拒绝信号回收还没做），整列只有一个值；
-  //   - group 在单分组部署下恒为 default，要到按分组灰度时才有信息量。
-  //
-  // 两者的**筛选条件仍然保留**——需要按它们查的时候筛就是了，
-  // 而列表宽度是稀缺资源，得留给内容预览。等 upstream 信号接进来、
-  // 或者真按分组放量了，再把对应那列加回来。
   {
-    title: t('判定层'),
-    width: 60,
+    title: t('判定'),
+    width: 116,
     dataIndex: 'provider',
-    render: (v) => <Text>{v || '-'}</Text>,
+    render: (v, record) => (
+      <Space direction='vertical' spacing={0}>
+        <Text>{v ? t(moderationProviderLabel(v)) : '-'}</Text>
+        {record.stage && (
+          <Text type='tertiary' size='small'>
+            {t(moderationStageLabel(record.stage))}
+          </Text>
+        )}
+      </Space>
+    ),
   },
   {
     title: t('请求 / 任务 ID'),
@@ -196,5 +225,22 @@ export const getModerationLogsColumns = ({
         </Text>
       );
     },
+  },
+  {
+    title: t('详情'),
+    width: 64,
+    render: (_, record) => (
+      <Button
+        size='small'
+        theme='borderless'
+        type='primary'
+        onClick={(e) => {
+          e.stopPropagation();
+          openLogDetail(record);
+        }}
+      >
+        {t('详情')}
+      </Button>
+    ),
   },
 ];

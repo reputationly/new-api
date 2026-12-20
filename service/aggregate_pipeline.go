@@ -12,7 +12,9 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/channel/task/taskcommon"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service/mediastore"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 )
 
@@ -249,12 +251,26 @@ func persistStage1Product(ctx context.Context, task *model.Task, nfsPath string)
 		common.SysLog(fmt.Sprintf("aggregate pipeline: task %s 生成段成品未能落盘,日志中的生成段不提供下载", task.TaskID))
 		return ""
 	}
-	if ModerateTaskOutputFunc != nil && outputModerationAllowed() {
+	if ModerateTaskOutputFunc != nil && mediastore.IsOBSRef(ref) {
+		if !outputModerationAllowed() {
+			// 预算耗尽就不允许把这枚 OBS 对象作为“已审核”的生成段留下去。
+			// 它只用于任务日志下载；流程已进入第二段，不会重新生成生成段，
+			// 所以本轮直接丢弃这份日志产物（不提供下载）比未审暴露更安全。
+			deleteOBSResultRefs(ctx, ref)
+			common.SysLog(fmt.Sprintf(
+				"aggregate pipeline: 本轮产物审核预算已用尽，丢弃任务 %s 的生成段 OBS 产物",
+				task.TaskID))
+			return ""
+		}
 		started := time.Now()
-		blocked, reason := ModerateTaskOutputFunc(ctx, task, ref, "")
+		modResult := ModerateTaskOutputFunc(ctx, task, ref, "")
 		outputModerationSpent += time.Since(started)
-		if blocked {
-			common.SysLog(fmt.Sprintf("aggregate pipeline: task %s 生成段成品被内容审核拦截(%s),不提供下载", task.TaskID, reason))
+		if modResult.Blocked {
+			common.SysLog(fmt.Sprintf("aggregate pipeline: task %s 生成段成品被内容审核拦截(%s),不提供下载", task.TaskID, modResult.Reason))
+			return ""
+		}
+		if modResult.Unavailable {
+			common.SysLog(fmt.Sprintf("aggregate pipeline: task %s 生成段产物审核不可用(%s),不提供下载", task.TaskID, modResult.Reason))
 			return ""
 		}
 	}
@@ -548,6 +564,24 @@ func finishAggregateParent(ctx context.Context, task *model.Task, resultURL, nfs
 
 	oldStatus := task.Status
 	if ref == "" {
+		if nfsPath != "" && !taskOutputOBSAdmissionActive(task, nfsPath) {
+			// 不是落盘故障，而是策略上根本不允许这枚 OBS 产物交付——重试多少轮
+			// 都不会变，直接判失败退款，与主轮询路径 nfs-only 未准入分支同口径。
+			task.Status = model.TaskStatusFailure
+			task.Progress = "100%"
+			task.FailReason = outputOBSNotAdmittedReason
+			if task.FinishTime == 0 {
+				task.FinishTime = time.Now().Unix()
+			}
+			won, err := task.UpdateWithStatus(oldStatus)
+			if err != nil || !won {
+				return
+			}
+			if task.Quota != 0 {
+				RefundTaskQuota(ctx, task, task.FailReason)
+			}
+			return
+		}
 		// 没有可交付的产物。与主轮询路径同口径:先重试,超限才判失败退款。
 		task.PrivateData.PersistRetryCount++
 		if task.PrivateData.PersistRetryCount <= maxPersistRetries {
@@ -581,20 +615,51 @@ func finishAggregateParent(ctx context.Context, task *model.Task, resultURL, nfs
 	task.PrivateData.ResultURL = ref
 	task.Status = model.TaskStatusSuccess
 	task.Progress = "100%"
+	refundUnavailable := false
 
 	// 产物审核（§12.4）。父任务不走 updateVideoSingleTask —— partitionTasksForPolling
 	// 刻意把它挡在平台轮询之外 —— 所以那边的挂载点覆盖不到这里，漏了这段的后果是
 	// **超分/编排的最终成品从不送审**，而它恰恰是真正交付给用户的那一份。
 	// 子任务被审过不能替代：父任务交付的是自己的 ResultURL，时机也不同。
 	//
-	// 与主路径同口径：转失败 + 清空产物地址 + 不退费，预算也共用同一轮的额度。
-	if ModerateTaskOutputFunc != nil && outputModerationAllowed() {
+	// 与主路径同口径：内容拦截 = 转失败 + 清空产物地址 + 不退费；无法送审 =
+	// 失败并退款；预算也共用同一轮的额度。
+	needsOBSModeration := ModerateTaskOutputFunc != nil && mediastore.IsOBSRef(ref)
+	if needsOBSModeration && !outputModerationAllowed() {
+		// 不能跳过审核直接交付 OBS。与轮询主路径同口径：拉回 InProgress、
+		// 清掉 Success/FinishTime，等下一轮预算重置后做 OBS 审核。
+		// 任务查询/下载都不看状态，只 ResolveResultURL(ResultURL)。
+		// 先清空引用，延期期间用户拿不到未审对象的签名 URL。
+		if resultURL == "" {
+			// 这次 ref 是本次自己新落盘的（不是从子任务继承的）；删掉，避免
+			// 跨天重落盘时留下没有引用的未审对象。子任务的 ResultURL 不能删。
+			deleteOBSResultRefs(ctx, ref)
+		}
+		task.PrivateData.ResultURL = ""
+		task.Data = nil
+		task.Status = model.TaskStatusInProgress
+		task.Progress = taskcommon.ProgressInProgress
+		task.FinishTime = 0
+		if _, err := task.UpdateWithStatus(oldStatus); err != nil {
+			common.SysError(fmt.Sprintf(
+				"aggregate pipeline: 延期审核父任务 %s 更新失败: %v", task.TaskID, err))
+		}
+		return
+	}
+	if needsOBSModeration {
 		started := time.Now()
-		blocked, reason := ModerateTaskOutputFunc(ctx, task, ref, "")
+		modResult := ModerateTaskOutputFunc(ctx, task, ref, "")
 		outputModerationSpent += time.Since(started)
-		if blocked {
+		if modResult.Unavailable {
 			task.Status = model.TaskStatusFailure
-			task.FailReason = reason
+			task.FailReason = modResult.Reason
+			task.PrivateData.ResultURL = ""
+			task.Data = nil
+			refundUnavailable = true
+			common.SysLog(fmt.Sprintf("aggregate pipeline: task %s 产物审核不可用: %s", task.TaskID, modResult.Reason))
+		} else if modResult.Blocked {
+			task.Status = model.TaskStatusFailure
+			task.FailReason = modResult.Reason
 			task.PrivateData.ResultURL = ""
 			task.Data = nil
 			common.SysLog(fmt.Sprintf("aggregate pipeline: task %s 产物被内容审核拦截", task.TaskID))
@@ -611,6 +676,12 @@ func finishAggregateParent(ctx context.Context, task *model.Task, resultURL, nfs
 	}
 	if !won {
 		// 已被别的进程推进过,结算也归它做,这里不能重复记账。
+		return
+	}
+	if refundUnavailable {
+		if task.Quota != 0 {
+			RefundTaskQuota(ctx, task, task.FailReason)
+		}
 		return
 	}
 	// 结算走与普通任务同一条函数:它内部会认出 Stage==2 并改用生成段的回执。

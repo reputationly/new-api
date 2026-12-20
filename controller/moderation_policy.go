@@ -20,20 +20,32 @@ import (
 //	              先写 default_policy 会因新名还不存在被拒。两个方向都死锁。
 //	先解绑再删策略：前端按本地状态判断可以删，后端拿已存的 group_policies 一比还绑着，拒。
 //
-// 所以三个键必须放在同一次请求里，对照同一份快照校验、再一起落库。
+// 所以策略、默认策略、分组绑定、渠道绑定必须放在同一次请求里，对照同一份快照
+// 校验、再一起落库。
 
 type moderationPolicyConfigRequest struct {
 	Policies      []system_setting.ModerationPolicy     `json:"policies"`
 	DefaultPolicy string                                `json:"default_policy"`
 	GroupPolicies map[string]system_setting.GroupPolicy `json:"group_policies"`
+	// 渠道覆盖按 channel id 存。旧版前端不传这个字段（nil）：保留已存值，不能
+	// 让一次策略改名顺手把渠道覆盖清空。新版前端显式传 {} 才是清空。
+	ChannelPolicies map[string]system_setting.GroupPolicy `json:"channel_policies"`
 }
 
-// SaveModerationPolicyConfig 一次性保存策略三件套（管理员）。
+// SaveModerationPolicyConfig 一次性保存策略配置（含分组与渠道覆盖，管理员）。
 func SaveModerationPolicyConfig(c *gin.Context) {
 	var req moderationPolicyConfigRequest
 	if err := common.UnmarshalBodyReusable(c, &req); err != nil {
 		common.ApiErrorMsg(c, "请求参数有误")
 		return
+	}
+	if req.ChannelPolicies == nil {
+		// 复制一份，规范化时不能改到运行中的配置单例。
+		req.ChannelPolicies = make(map[string]system_setting.GroupPolicy,
+			len(system_setting.GetModerationSettings().ChannelPolicies))
+		for id, cp := range system_setting.GetModerationSettings().ChannelPolicies {
+			req.ChannelPolicies[id] = cp
+		}
 	}
 
 	// 先规范化再校验再落库，三步用的是同一份值。
@@ -45,7 +57,7 @@ func SaveModerationPolicyConfig(c *gin.Context) {
 	normalizeModerationPolicyConfig(&req)
 
 	if err := system_setting.ValidateModerationPolicyConfig(
-		req.Policies, req.DefaultPolicy, req.GroupPolicies); err != nil {
+		req.Policies, req.DefaultPolicy, req.GroupPolicies, req.ChannelPolicies); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -56,6 +68,11 @@ func SaveModerationPolicyConfig(c *gin.Context) {
 		return
 	}
 	groupsJSON, err := common.Marshal(req.GroupPolicies)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	channelsJSON, err := common.Marshal(req.ChannelPolicies)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -74,6 +91,7 @@ func SaveModerationPolicyConfig(c *gin.Context) {
 		{"moderation.policies", string(policiesJSON)},
 		{"moderation.default_policy", req.DefaultPolicy},
 		{"moderation.group_policies", string(groupsJSON)},
+		{"moderation.channel_policies", string(channelsJSON)},
 	}
 	for _, u := range updates {
 		if err := model.UpdateOption(u.key, u.value); err != nil {
@@ -95,9 +113,20 @@ func normalizeModerationPolicyConfig(req *moderationPolicyConfigRequest) {
 	}
 	req.DefaultPolicy = strings.TrimSpace(req.DefaultPolicy)
 	for g, gp := range req.GroupPolicies {
-		gp.Policy = strings.TrimSpace(gp.Policy)
+		normalizeScopePolicy(&gp)
 		req.GroupPolicies[g] = gp
 	}
+	for id, cp := range req.ChannelPolicies {
+		normalizeScopePolicy(&cp)
+		req.ChannelPolicies[id] = cp
+	}
+}
+
+func normalizeScopePolicy(gp *system_setting.GroupPolicy) {
+	gp.Policy = strings.TrimSpace(gp.Policy)
+	gp.InputTextPolicy = strings.TrimSpace(gp.InputTextPolicy)
+	gp.InputMediaPolicy = strings.TrimSpace(gp.InputMediaPolicy)
+	gp.OutputPolicy = strings.TrimSpace(gp.OutputPolicy)
 }
 
 // materializeCategoryActions 把策略里缺的类别按**当前生效值**补齐，让 14 类都显式存在。

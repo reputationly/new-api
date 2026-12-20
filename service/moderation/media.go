@@ -61,24 +61,24 @@ type MediaResult struct {
 //
 // 与 Active 分开：文本链有 L0 兜底，「没有模型节点」时仍然要跑；媒体链没有任何
 // 进程内层，没有 image 节点就是完全不审，调用方据此跳过提取媒体的开销。
-func MediaActive(group, modelName string) bool {
-	return mediaActiveFor(group, modelName, StageInputMedia)
+func MediaActive(group, modelName string, channelID ...int) bool {
+	return mediaActiveFor(group, modelName, StageInputMedia, channelID...)
 }
 
 // OutputMediaActive 报告当前配置下**产物**审核是否会真正执行（§12.4）。
 //
 // 单独一个函数而不是给 MediaActive 加参数：三个既有调用点的语义是「用户上传的图
 // 要不要审」，改签名会让它们看起来像是也管产物。两条路的开关本来就是分开的。
-func OutputMediaActive(group, modelName string) bool {
-	return mediaActiveFor(group, modelName, StageOutput)
+func OutputMediaActive(group, modelName string, channelID ...int) bool {
+	return mediaActiveFor(group, modelName, StageOutput, channelID...)
 }
 
-func mediaActiveFor(group, modelName, stage string) bool {
+func mediaActiveFor(group, modelName, stage string, channelID ...int) bool {
 	s := system_setting.GetModerationSettings()
 	if !s.ModelFilter.Match(modelName) {
 		return false
 	}
-	if mediaModeFor(s, group, stage) == system_setting.ModerationModeOff {
+	if mediaModeFor(s, group, stage, channelID...) == system_setting.ModerationModeOff {
 		return false
 	}
 	return len(s.ImageEndpoints()) > 0
@@ -89,11 +89,11 @@ func mediaActiveFor(group, modelName, stage string) bool {
 // 产物侧读 OutputMode，输入侧读 Mode——两者必须分开，因为产物违规是**我们的模型
 // 生成的**、用户的 prompt 可能完全无辜，容忍度和处置口径都不同（§12.4.5）。
 // 共用一个开关就做不到「输入拦、产物只观察」这类灰度期几乎必然要用的组合。
-func mediaModeFor(s *system_setting.ModerationSettings, group, stage string) system_setting.ModerationMode {
+func mediaModeFor(s *system_setting.ModerationSettings, group, stage string, channelID ...int) system_setting.ModerationMode {
 	if stage == StageOutput {
-		return s.ResolveOutputMode(group)
+		return s.ResolveOutputMode(group, channelID...)
 	}
-	return s.ResolveMode(group)
+	return s.ResolveInputMediaMode(group, channelID...)
 }
 
 // ModerateMedia 审一组媒体。返回值永不为 nil。
@@ -106,10 +106,15 @@ func ModerateMedia(ctx context.Context, req *Request, items []MediaItem) *MediaR
 	}
 
 	s := system_setting.GetModerationSettings()
+	// 产物命中后调用方会立刻删除主媒体 OBS 对象。取证副本必须先下再删，
+	// 否则后台上传会去下载一个已经被删掉的对象，留下一个空 object_key。
+	if req.Stage == StageOutput {
+		req.SyncEvidence = true
+	}
 	// 阶段决定读哪个开关：产物侧是 OutputMode，输入侧是 Mode。
-	mode := mediaModeFor(s, req.Group, req.Stage)
+	mode := mediaModeFor(s, req.Group, req.Stage, req.ChannelId)
 	if !s.ModelFilter.Match(req.ModelName) {
-		mode = system_setting.ModerationModeOff
+		return pass
 	}
 	if mode == system_setting.ModerationModeOff {
 		return pass
@@ -135,7 +140,12 @@ func ModerateMedia(ctx context.Context, req *Request, items []MediaItem) *MediaR
 		return pass
 	}
 
-	policy := s.ResolvePolicy(req.Group)
+	var policy *system_setting.ModerationPolicy
+	if req.Stage == StageOutput {
+		policy = s.ResolveOutputPolicy(req.Group, req.ChannelId)
+	} else {
+		policy = s.ResolveInputMediaPolicy(req.Group, req.ChannelId)
+	}
 	strictness := system_setting.StrictnessStandard
 	if policy != nil && policy.Strictness != "" {
 		strictness = policy.Strictness
@@ -216,7 +226,10 @@ func ModerateMedia(ctx context.Context, req *Request, items []MediaItem) *MediaR
 	// 请求实实在在被拒了，统计里却查无此事，而文本链对同一件事记的是 enforced=true。
 	// 两条链对同一个事件给出不同答案，比两条都记错更难查。
 	if worst.Action == ActionError && mode == system_setting.ModerationModeBlocking {
-		if s.FailOpen {
+		// 产物阶段不走 fail-open：OBS 产物不允许未审交付（审核不可用时由调用方
+		// 删产物、降级非 OBS 交付或失败退款），所以这里始终按 fail-close 记录。
+		failOpen := s.FailOpen && req.Stage != StageOutput
+		if failOpen {
 			// 放行。**这条路比文本侧危险得多**：文本还有 L0 关键词层兜底，
 			// 图片没有任何兜底——L0 是 AC 自动机，扫不了图。所以 L2 一放开
 			// 就是完全不设防，这段时间上传什么都进得去。
@@ -698,12 +711,18 @@ func recordMediaLog(
 	// 它后面意味着——记录页要几十秒才看得到刚被拒的那条；CreatedAt 由入队时刻决定，
 	// 时间戳跟着偏移，和用户报障的时间对不上；进程重启时后台任务被直接丢弃，
 	// 连**记录本身**都跟着丢，而记录是这套系统存在的首要理由（§1.0）。
-	var upload func()
+	var upload func(bool)
 	if v.Action == ActionBlock {
-		entry.ObjectKey, upload = prepareEvidence(item, entry.ContentHash, req.UserId)
+		entry.ObjectKey, upload = prepareEvidence(item, entry.ContentHash, req.UserId, req.Stage == StageOutput)
 	}
 	model.RecordModerationLog(entry)
 	if upload != nil {
+		if req.SyncEvidence {
+			// 产物审核命中后会马上删除 OBS 原对象：先同步完成取证拷贝，
+			// 不能走异步队列和删除竞速。只有 block 会走到这里，不影响正常请求。
+			upload(true)
+			return
+		}
 		// 刻意**不**登记成 common.GoCritical，理由不是"它不是钱"，而是登了也白登：
 		// 这个上传自己的超时是 persistMediaTimeout = 30s（见文件末尾），比收尾留给
 		// "强关后结算 + 关键任务"的预算（shutdownSettleReserve，15s）还长——收尾会白等满
@@ -713,7 +732,7 @@ func recordMediaLog(
 		// 而且上面那段注释本来就写明：这条上传是尽力而为（key 先算、记录先落、上传后做），
 		// 唯一被保证的是**记录本身**——记录走审核日志队列，收尾会排空它，这个保证不受影响。
 		// 进程被 kill 时这张证据图丢失是既有且已知的取舍，不是这次要改的东西。
-		gopool.Go(upload)
+		gopool.Go(func() { upload(false) })
 	}
 }
 
@@ -926,7 +945,8 @@ func SignEvidenceURL(ctx context.Context, objectKey string) (string, error) {
 // 文本侧相反，是有意的：observe 期判了 block 却没拦的，恰恰是最需要人去看一眼的
 // 那批（「模型判错了没有」正是灰度期要回答的问题），而图片没有「160 字符预览」
 // 这种折中形态可用，不存原图就等于复核不了。
-func prepareEvidence(item *MediaItem, hash string, userID int) (string, func()) {
+func prepareEvidence(item *MediaItem, hash string, userID int, forceCopyArgs ...bool) (string, func(bool)) {
+	forceCopy := len(forceCopyArgs) > 0 && forceCopyArgs[0]
 	ext := evidenceExt(item)
 
 	if mediastore.ModerationStorageEnabled() {
@@ -934,8 +954,8 @@ func prepareEvidence(item *MediaItem, hash string, userID int) (string, func()) 
 		// 而主桶挂着整桶 7 天的生命周期规则，第 8 天就没了。取证材料要活到记录保留期，
 		// 只能自己复制一份进这个桶——多花一次拷贝，换的是证据真的还在。
 		key := mediastore.BuildKey("evidence", "", userID, hash, ext, time.Now())
-		return evidenceSchemeDedicated + key, func() {
-			uploadEvidence(item, key, mediastore.ModerationPersist)
+		return evidenceSchemeDedicated + key, func(wait bool) {
+			uploadEvidence(item, key, mediastore.ModerationPersist, wait)
 		}
 	}
 
@@ -943,13 +963,13 @@ func prepareEvidence(item *MediaItem, hash string, userID int) (string, func()) 
 		return "", nil
 	}
 	// 回落主桶。已经在主桶里的直接引用，不重复搬一份——反正它和新存的那份
-	// 受同一条生命周期规则约束。这条路不需要上传。
-	if key := mediastore.KeyFromOwnOBSURL(item.URL); key != "" {
+	// 受同一条生命周期规则约束。这条路不需要上传（除非产物命中后原对象会被删）。
+	if key := mediastore.KeyFromOwnOBSURL(item.URL); key != "" && !forceCopy {
 		return evidenceSchemeShared + key, nil
 	}
 	key := mediastore.BuildKey("moderation", "", userID, hash, ext, time.Now())
-	return evidenceSchemeShared + key, func() {
-		uploadEvidence(item, key, mediastore.Persist)
+	return evidenceSchemeShared + key, func(wait bool) {
+		uploadEvidence(item, key, mediastore.Persist, wait)
 	}
 }
 
@@ -961,8 +981,13 @@ type persistFunc func(ctx context.Context, key string, src mediastore.PersistSou
 //
 // 失败的后果是记录指向一个不存在的对象——SignEvidenceURL 会在签名前确认存在性，
 // 给出「留存失败」而不是一个打不开的链接。
-func uploadEvidence(item *MediaItem, key string, persist persistFunc) {
-	if !acquireEvidenceSlot() {
+func uploadEvidence(item *MediaItem, key string, persist persistFunc, wait bool) {
+	if wait {
+		if !acquireEvidenceSlotWait() {
+			common.SysLog("moderation: 同步取证等待名额超时，跳过一份留存（" + key + "）")
+			return
+		}
+	} else if !acquireEvidenceSlot() {
 		// 拿不到名额说明后台已经堆了太多留存任务。放弃这一个而不是排队：
 		// 每个任务最多占 MaxObjectSizeMB 的内存，无界排队会把进程拖垮，
 		// 而丢一份取证材料的代价远小于 OOM。
@@ -1053,6 +1078,21 @@ func releaseEvidenceSlot() {
 	select {
 	case <-evidenceSlots:
 	default:
+	}
+}
+
+// acquireEvidenceSlotWait 给「马上要删除原对象的产物取证」用：不能因为普通
+// 异步取证占满槽位就静默丢掉唯一副本。最多等一个 persistMediaTimeout。
+func acquireEvidenceSlotWait() bool {
+	// 两个槽位的上传各自最多 persistMediaTimeout；等上两轮确保不会因为槽位满
+	// 把「马上要删原件的产物取证」直接丢掉。只有同步拦截路径会等，正常请求不走。
+	timer := time.NewTimer(2 * persistMediaTimeout)
+	defer timer.Stop()
+	select {
+	case evidenceSlots <- struct{}{}:
+		return true
+	case <-timer.C:
+		return false
 	}
 }
 

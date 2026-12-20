@@ -62,7 +62,7 @@ import Subscription from './pages/Subscription';
 import Reconcile from './pages/Reconcile';
 import OAuth2Callback from './components/auth/OAuth2Callback';
 import PersonalSetting from './components/settings/PersonalSetting';
-import ModerationLogsPage from './pages/ModerationLogs';
+import ModerationManagement from './pages/ModerationManagement';
 import KYCPage from './pages/KYC';
 import EnterprisePage from './pages/Enterprise';
 import BankTransferPage from './pages/BankTransfer';
@@ -274,9 +274,13 @@ function App() {
         />
         <Route
           path='/console/moderation-logs'
+          element={<Navigate to='/console/moderation?tab=records' replace />}
+        />
+        <Route
+          path='/console/moderation'
           element={
             <AdminRoute>
-              <ModerationLogsPage />
+              <ModerationManagement />
             </AdminRoute>
           }
         />

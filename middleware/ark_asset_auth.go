@@ -116,6 +116,7 @@ func buildPrincipal(userId int) (*arkassetlib.Principal, error) {
 	p := &arkassetlib.Principal{UserId: userId, OwnerId: ownerId, ReadOnly: readOnly}
 	if uc, err := model.GetUserCache(ownerId); err == nil {
 		p.Group = uc.Group
+		p.UsingGroup = uc.Group
 	}
 	return p, nil
 }
@@ -219,6 +220,9 @@ func authenticateBearer(c *gin.Context, rawKey string) *arkassetlib.Principal {
 	p.TokenKey = token.Key
 	p.TokenName = token.Name
 	p.TokenUnlimited = token.UnlimitedQuota
+	if group := strings.TrimSpace(token.Group); group != "" && group != "auto" {
+		p.UsingGroup = group
+	}
 	return p
 }
 

@@ -2,6 +2,7 @@ package openai
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/moderation"
 
 	"github.com/QuantumNous/new-api/types"
 
@@ -639,15 +641,60 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 	// 只有 OBS 不可用时才降级保留上游原始 url（RewriteImageResponseToOBS 内部逐项 best-effort）。
 	// 客户端显式要 response_format=b64_json 时不动 b64 项（换成 URL 会破坏其解析）。
 	if info.RelayMode == relayconstant.RelayModeImagesGenerations || info.RelayMode == relayconstant.RelayModeImagesEdits {
-		responseFormat := ""
-		if imgReq, ok := info.Request.(*dto.ImageRequest); ok {
-			responseFormat = imgReq.ResponseFormat
+		// 只有启用了产物审核的分组/渠道才允许把图搬进我方 OBS。没配置审核时保留
+		// 上游 URL / b64 原样交付——不写 OBS 就不存在「放在 OBS 里没人审」的洞。
+		if moderation.OutputMediaActive(info.UsingGroup, info.OriginModelName, info.ChannelId) {
+			responseFormat := ""
+			if imgReq, ok := info.Request.(*dto.ImageRequest); ok {
+				responseFormat = imgReq.ResponseFormat
+			}
+			// 审核不可用时降级回这份原始响应（上游 url / b64 原样交付）。
+			originalBody := responseBody
+			var obsKeys []string
+			responseBody, obsKeys = service.RewriteImageResponseToOBS(c.Request.Context(), info.UserId, info.ChannelId, info.UsingGroup, info.OriginModelName, responseFormat, responseBody)
+			// 落盘的 key 留给同步任务记录当结果引用。没落盘（透传 / b64 直通 / OBS 不可用）
+			// 就没有 key，那条任务记录只有元信息、没有图。
+			if len(obsKeys) > 0 {
+				modReq := &moderation.Request{
+					UserId:    info.UserId,
+					ChannelId: info.ChannelId,
+					Username:  common.GetContextKeyString(c, constant.ContextKeyUserName),
+					TokenId:   info.TokenId,
+					Group:     info.UsingGroup,
+					ModelName: info.OriginModelName,
+					RequestId: info.RequestId,
+				}
+				allPassed := true
+				for _, key := range obsKeys {
+					mr := moderation.ModerateOBSImageOutput(c.Request.Context(), modReq, key)
+					if mr.Unavailable {
+						// 审核能力不可用：删掉 OBS 产物、降级回原始响应交付
+						// （上游 url / b64 不经过我方 OBS），不按基础设施失败拒单，
+						// 也不按内容拦截计费（不调用 MarkOutputModerationBlocked）。
+						moderation.DeleteOBSOutputKeys(c.Request.Context(), obsKeys)
+						responseBody = originalBody
+						logger.LogWarn(c, fmt.Sprintf("output moderation unavailable (%s), falling back to original response delivery", mr.Reason))
+						allPassed = false
+						break
+					}
+					if mr.Blocked {
+						// 整个请求失败时不交付任何一张图；所有已写入的对象都删掉，
+						// 不能留下 idx 2 被拒、idx 1 还挂在我们 OBS 的孤儿对象。
+						moderation.DeleteOBSOutputKeys(c.Request.Context(), obsKeys)
+						relaycommon.MarkOutputModerationBlocked(c)
+						return &usageResp.Usage, types.NewErrorWithStatusCode(
+							errors.New(mr.Reason),
+							"output_content_filtered",
+							http.StatusBadRequest,
+							types.ErrOptionWithSkipRetry(),
+						)
+					}
+				}
+				if allPassed {
+					relaycommon.AppendSyncImageOBSKeys(c, obsKeys...)
+				}
+			}
 		}
-		var obsKeys []string
-		responseBody, obsKeys = service.RewriteImageResponseToOBS(c.Request.Context(), info.UserId, info.ChannelId, info.UsingGroup, info.OriginModelName, responseFormat, responseBody)
-		// 落盘的 key 留给同步任务记录当结果引用。没落盘（透传 / b64 直通 / OBS 不可用）
-		// 就没有 key，那条任务记录只有元信息、没有图。
-		relaycommon.AppendSyncImageOBSKeys(c, obsKeys...)
 	}
 
 	// 写入新的 response body

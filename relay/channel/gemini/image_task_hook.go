@@ -5,10 +5,13 @@ import (
 	"encoding/base64"
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/moderation"
 
 	"github.com/gin-gonic/gin"
 )
@@ -17,14 +20,15 @@ import (
 // inlineData(base64) 塞在响应体里，而 RelayMode 里没有对应的图片模式，任务日志因此
 // 查不到这类调用（见 relay/image_sync_task.go）。这里做两件事：
 //
-//  1. 非流式：把第一张图落盘到 OBS，任务记录存 obs://key，预览走查询时实时签发的 URL；
+//  1. 非流式：只标记「产出了图片」，任务记录照写但没有 OBS 预览（不再为了日志另存）；
 //  2. 流式：只标记「产出了图片」，任务记录照写但没有图——SSE 分片里的 base64 要跨块
 //     拼接才能还原，留待后续。
 //
-// 客户端拿到的响应体一个字都不改：chat 的 markdown data URI 与 Gemini 的 inlineData
-// 都保持原样，落盘只作留档。
-func captureGeminiInlineImages(c *gin.Context, info *relaycommon.RelayInfo, candidates []dto.GeminiChatCandidate) {
-	if c == nil || info == nil || len(candidates) == 0 {
+// 客户端拿到的响应体一个字都不改。这里不写 OBS：既然 chat/native 的交付形态就是
+// base64，审核无法改变「用户已经拿到」的事实，额外落一份 OBS 只会让记录说
+// 「已拦截」而用户手里仍有图，并白白增加一次视觉审核延迟与一份 OBS 风险。
+func captureGeminiInlineImages(c *gin.Context, _ *relaycommon.RelayInfo, candidates []dto.GeminiChatCandidate) {
+	if c == nil || len(candidates) == 0 {
 		return
 	}
 	part := firstInlineImagePart(candidates)
@@ -32,22 +36,40 @@ func captureGeminiInlineImages(c *gin.Context, info *relaycommon.RelayInfo, cand
 		return
 	}
 	relaycommon.MarkSyncImageProduced(c)
-	// 任务表一行只存一张图（与同步生图链路同口径），已有 key 就不再落第二张。
-	if len(relaycommon.GetSyncImageOBSKeys(c)) > 0 {
-		return
-	}
-	persistOneInlineImage(c, info, part)
 }
 
-// persistGeminiInlineImages 逐张落盘响应里的内联图片，返回与「图片出现顺序」对齐的签名 URL。
+// persistGeminiInlineImages 逐张落盘响应里的内联图片，返回与「图片出现顺序」对齐的
+// 签名 URL。**只有客户端明确要 url（也就是要 OBS 交付）时才调用**。
 //
-// 落盘失败的项对应位置给空串：/v1/images/generations 的 response_format=url 依赖这个
-// 列表逐张降级（拿不到 URL 的那张退回 b64），不能因为一张失败就整单报错。
-func persistGeminiInlineImages(c *gin.Context, info *relaycommon.RelayInfo, candidates []dto.GeminiChatCandidate) []string {
+// 无 OBS 审核准入或落盘失败的项对应位置给空串，调用方逐张退回 b64；但**审核命中**
+// 会返回 blocked，由调用方整单报错——不能把「OBS 拒绝」当成「落盘失败」继续发图，
+// 否则审核记录写着 enforced=true 而用户仍拿到图片。
+// 审核**不可用**（非内容问题）时删掉已落盘对象、返回 (nil, nil)，调用方退回 b64
+// 原样交付——inlineData 本身就是不经过 OBS 的交付形态，犯不着为此拒单。
+func persistGeminiInlineImages(c *gin.Context, info *relaycommon.RelayInfo, candidates []dto.GeminiChatCandidate) ([]string, *moderation.OutputModerationResult) {
 	if c == nil || info == nil || len(candidates) == 0 {
-		return nil
+		return nil, nil
+	}
+	if !moderation.OutputMediaActive(info.UsingGroup, info.OriginModelName, info.GetChannelId()) {
+		return nil, nil
+	}
+	ctx := context.Background()
+	if c.Request != nil {
+		ctx = c.Request.Context()
+	}
+	modReq := &moderation.Request{
+		UserId:    info.UserId,
+		ChannelId: info.GetChannelId(),
+		Username:  common.GetContextKeyString(c, constant.ContextKeyUserName),
+		TokenId:   info.TokenId,
+		Group:     info.UsingGroup,
+		ModelName: info.OriginModelName,
+		RequestId: info.RequestId,
+		Stage:     moderation.StageOutput,
 	}
 	var urls []string
+	var writtenKeys []string
+	var passedKeys []string
 	for i := range candidates {
 		parts := candidates[i].Content.Parts
 		for j := range parts {
@@ -56,40 +78,42 @@ func persistGeminiInlineImages(c *gin.Context, info *relaycommon.RelayInfo, cand
 				continue
 			}
 			relaycommon.MarkSyncImageProduced(c)
-			signed, ok := persistOneInlineImage(c, info, part)
-			if !ok {
-				signed = ""
+			raw, err := base64.StdEncoding.DecodeString(part.InlineData.Data)
+			if err != nil {
+				logger.LogError(c, "decode inline image for task log failed: "+err.Error())
+				urls = append(urls, "")
+				continue
 			}
+			signed, key, err := service.PersistInlineImageToOBS(
+				ctx, info.UserId, info.UsingGroup, info.OriginModelName,
+				raw, extFromImageMime(part.InlineData.MimeType),
+			)
+			if err != nil {
+				logger.LogError(c, "persist inline image for task log failed: "+err.Error())
+				urls = append(urls, "")
+				continue
+			}
+			writtenKeys = append(writtenKeys, key)
+			if mr := moderation.ModerateOBSImageOutput(ctx, modReq, key); mr.Unavailable {
+				// 审核能力不可用：删掉已落盘的全部对象，返回 (nil, nil) 让调用方
+				// 退回 b64 交付（本来就是非 OBS 形态），不拒单也不计费拦截。
+				moderation.DeleteOBSOutputKeys(ctx, writtenKeys)
+				logger.LogWarn(c, "output moderation unavailable ("+mr.Reason+"), falling back to b64 delivery")
+				return nil, nil
+			} else if mr.Blocked {
+				// 整单失败，不交付任何一张；把前面已经审过并落盘的 OBS 也一起清掉，
+				// 否则请求失败后它们成了没有引用、也没人赔的孤儿对象。
+				moderation.DeleteOBSOutputKeys(ctx, writtenKeys)
+				return nil, &mr
+			}
+			passedKeys = append(passedKeys, key)
 			urls = append(urls, signed)
 		}
 	}
-	return urls
-}
-
-// persistOneInlineImage 落盘单张内联图，成功时返回签名 URL 并登记 OBS key。
-// 任何失败都只记日志并返回 false——图片照常以 base64 回给客户端。
-func persistOneInlineImage(c *gin.Context, info *relaycommon.RelayInfo, part *dto.GeminiPart) (string, bool) {
-	raw, err := base64.StdEncoding.DecodeString(part.InlineData.Data)
-	if err != nil {
-		logger.LogError(c, "decode inline image for task log failed: "+err.Error())
-		return "", false
+	if len(passedKeys) > 0 {
+		relaycommon.AppendSyncImageOBSKeys(c, passedKeys...)
 	}
-	// c.Request 在个别调用路径（如单测或内部重放）可能为空，落盘不需要请求作用域。
-	ctx := context.Background()
-	if c.Request != nil {
-		ctx = c.Request.Context()
-	}
-	signed, key, err := service.PersistInlineImageToOBS(
-		ctx, info.UserId, info.UsingGroup, info.OriginModelName,
-		raw, extFromImageMime(part.InlineData.MimeType),
-	)
-	if err != nil {
-		// 落盘失败只丢预览/URL，任务记录本身照写（与同步生图的「没有 key 也记录」一致）。
-		logger.LogError(c, "persist inline image for task log failed: "+err.Error())
-		return "", false
-	}
-	relaycommon.AppendSyncImageOBSKeys(c, key)
-	return signed, true
+	return urls, nil
 }
 
 // wantsImageURL 决定 /v1/images/generations 回 url 还是 b64_json。

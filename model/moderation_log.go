@@ -428,8 +428,13 @@ type ModerationLogQuery struct {
 	// RequestId 同时按 request_id 与 task_id 匹配，见 GetModerationLogs 里的说明。
 	// 参数名保留 request_id 不改，避免打破已有的书签与外部调用。
 	RequestId string
-	StartIdx  int
-	PageSize  int
+	Stage     string
+	Provider  string
+	// Enforced 用指针区分「不过滤」和「只看未执行」。observe 的 block 是
+	// enforced=false，不能被数进「已拦截」。
+	Enforced *bool
+	StartIdx int
+	PageSize int
 }
 
 // likeEscapeChar LIKE 模式的转义符。
@@ -474,9 +479,7 @@ func whereDelimitedContains(tx *gorm.DB, column, sep, value string) *gorm.DB {
 //
 // 返回的结构体不含 ContentEnc（json tag 是 "-"），密文不会随列表接口出去；
 // 取原文只能走 GetModerationLogContent 那条带鉴权和留痕的路（§10.1）。
-func GetModerationLogs(q ModerationLogQuery) ([]*ModerationLog, int64, error) {
-	tx := DB.Model(&ModerationLog{})
-
+func applyModerationLogFilters(tx *gorm.DB, q ModerationLogQuery) *gorm.DB {
 	if q.StartTimestamp != 0 {
 		tx = tx.Where("created_at >= ?", q.StartTimestamp)
 	}
@@ -521,6 +524,20 @@ func GetModerationLogs(q ModerationLogQuery) ([]*ModerationLog, int64, error) {
 	if q.Word != "" {
 		tx = whereDelimitedContains(tx, "words", ModerationWordsSep, q.Word)
 	}
+	if q.Stage != "" {
+		tx = tx.Where("stage = ?", q.Stage)
+	}
+	if q.Provider != "" {
+		tx = tx.Where("provider = ?", q.Provider)
+	}
+	if q.Enforced != nil {
+		tx = tx.Where("enforced = ?", *q.Enforced)
+	}
+	return tx
+}
+
+func GetModerationLogs(q ModerationLogQuery) ([]*ModerationLog, int64, error) {
+	tx := applyModerationLogFilters(DB.Model(&ModerationLog{}), q)
 
 	var total int64
 	if err := tx.Count(&total).Error; err != nil {
@@ -561,6 +578,40 @@ func GetModerationLogs(q ModerationLogQuery) ([]*ModerationLog, int64, error) {
 		logs = append(logs, &entry)
 	}
 	return logs, total, nil
+}
+
+// ModerationLogSummary 是当前筛选范围下的审核记录摘要。与列表共用同一套筛选，
+// 避免页面上的「今日已拦截」和表格里的条数来自两个不同的时间窗。
+type ModerationLogSummary struct {
+	Total      int64 `json:"total"`
+	Blocked    int64 `json:"blocked"`
+	ObserveHit int64 `json:"observe_hits"`
+	Errors     int64 `json:"errors"`
+	Review     int64 `json:"review"`
+	Pass       int64 `json:"pass_sampled"`
+}
+
+func GetModerationLogSummary(q ModerationLogQuery) (*ModerationLogSummary, error) {
+	tx := applyModerationLogFilters(DB.Model(&ModerationLog{}), q)
+	var out ModerationLogSummary
+	// CASE WHEN / COALESCE 在 SQLite、MySQL、PostgreSQL 都可用；不要用各库特有的聚合语法。
+	err := tx.Select(
+		"COUNT(*) AS total, "+
+			"COALESCE(SUM(CASE WHEN action = ? AND enforced = ? THEN 1 ELSE 0 END), 0) AS blocked, "+
+			"COALESCE(SUM(CASE WHEN action = ? AND enforced = ? THEN 1 ELSE 0 END), 0) AS observe_hit, "+
+			"COALESCE(SUM(CASE WHEN action = ? THEN 1 ELSE 0 END), 0) AS errors, "+
+			"COALESCE(SUM(CASE WHEN action = ? THEN 1 ELSE 0 END), 0) AS review, "+
+			"COALESCE(SUM(CASE WHEN action = ? THEN 1 ELSE 0 END), 0) AS pass",
+		ModerationActionBlock, true,
+		ModerationActionBlock, false,
+		ModerationActionError,
+		ModerationActionReview,
+		ModerationActionPass,
+	).Scan(&out).Error
+	if err != nil {
+		return nil, err
+	}
+	return &out, nil
 }
 
 // moderationLogListRow 列表查询的扫描目标。

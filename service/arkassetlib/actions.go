@@ -735,7 +735,11 @@ var (
 // ContentModerationBlocked；审核服务异常沿用 ModerateMedia 的判定（ActionError →
 // 503，与 relay 任务路径同一映射）。
 func (env *ActionEnv) moderateCreateMedia(ctx context.Context, c *gin.Context, url, assetType string) *ActionError {
-	if !assetMediaActiveFn(env.Principal.Group, assetModerationPseudo) {
+	group := env.Principal.UsingGroup
+	if group == "" {
+		group = env.Principal.Group
+	}
+	if !assetMediaActiveFn(group, assetModerationPseudo) {
 		return nil
 	}
 	var ft types.FileType
@@ -756,7 +760,7 @@ func (env *ActionEnv) moderateCreateMedia(ctx context.Context, c *gin.Context, u
 		UserId:    env.Principal.OwnerId,
 		TokenId:   env.Principal.TokenId,
 		Username:  "",
-		Group:     env.Principal.Group,
+		Group:     group,
 		ModelName: assetModerationPseudo,
 		Stage:     moderation.StageInputMedia,
 	}, []moderation.MediaItem{{URL: url, Type: ft, Field: "URL"}})

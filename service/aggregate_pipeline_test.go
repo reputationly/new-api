@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 )
 
 // stage1Result 生成段的上游回执:带着**生成段自己的**分辨率与用量。
@@ -418,6 +419,42 @@ func TestSyncParentFailsAndRefundsAfterRetryLimit(t *testing.T) {
 
 	require.EqualValues(t, model.TaskStatusFailure, task.Status)
 	require.NotEmpty(t, task.FailReason, "失败要留下可行动的原因")
+}
+
+// OBS 产物审核未准入（没开产物审核 / 模型不在范围 / 图片审核节点不可用）且产物只在
+// NFS 上时，重试多少轮都不会变化 —— 必须第一轮就判失败退款，PersistRetryCount 不动。
+// 与主轮询路径的 nfs-only 未准入分支同口径（task_polling.go）。
+func TestSyncParentFailsFastWhenOBSNotAdmitted(t *testing.T) {
+	truncate(t)
+	const uid, initQuota, taskQuota = 61, 10000, 3000
+	seedUser(t, uid, initQuota)
+	withSubTaskStatus(t, model.TaskStatusFailure, "")
+	withPersistResult(t, "", false) // 落盘永远失败：若误判成重试，20 轮后才失败
+
+	// 默认产物审核关闭（OutputMode off）→ 视频 action 的产物不允许进 OBS。
+	// 显式钉住，免得别的用例改了全局配置后这条静默空跑。
+	ms := system_setting.GetModerationSettings()
+	origOut := ms.OutputMode
+	t.Cleanup(func() { ms.OutputMode = origOut })
+	ms.OutputMode = system_setting.ModerationModeOff
+
+	task := pipelineTask()
+	task.Action = constant.TaskActionGenerate // 视频链路 action；模型非音频 → 受准入约束
+	task.UserId = uid
+	task.Quota = taskQuota
+	task.Status = model.TaskStatusInProgress
+	task.PrivateData.BillingSource = BillingSourceWallet
+	task.PrivateData.Aggregate.Stage = 2
+	task.PrivateData.Aggregate.Stage2TaskID = "sub-public-1"
+	task.PrivateData.Aggregate.Stage1NFSPath = "/nfs-output/t2v/x.mp4"
+	require.NoError(t, task.Insert())
+
+	SyncAggregatePipelineParents(context.Background(), []*model.Task{task})
+
+	require.EqualValues(t, model.TaskStatusFailure, task.Status, "未准入且无非 OBS 路径必须立即失败")
+	require.Equal(t, outputOBSNotAdmittedReason, task.FailReason)
+	require.Equal(t, 0, task.PrivateData.PersistRetryCount, "未准入不是落盘故障，不该消耗重试次数")
+	require.Equal(t, initQuota+taskQuota, getUserQuota(t, uid), "未交付必须退还预扣")
 }
 
 // 判失败时必须**把钱退回去**。
