@@ -240,3 +240,60 @@ func TestAceStepClientTuningWins(t *testing.T) {
 	require.Equal(t, false, meta["thinking"])
 	require.Equal(t, 2, meta["batch_size"])
 }
+
+// withAceMusicEngineConfig 把 ace-music-flash 声明成 ACE-Music 引擎族（vLLM-Omni）。
+func withAceMusicEngineConfig(t *testing.T) {
+	t.Helper()
+	common.OptionMapRWMutex.Lock()
+	if common.OptionMap == nil {
+		common.OptionMap = map[string]string{}
+	}
+	prev, had := common.OptionMap["MusicModelConfig"]
+	common.OptionMap["MusicModelConfig"] = `{"models":{"ace-music-flash":{"engine":"ace-music"}}}`
+	common.OptionMapRWMutex.Unlock()
+	t.Cleanup(func() {
+		common.OptionMapRWMutex.Lock()
+		if had {
+			common.OptionMap["MusicModelConfig"] = prev
+		} else {
+			delete(common.OptionMap, "MusicModelConfig")
+		}
+		common.OptionMapRWMutex.Unlock()
+	})
+}
+
+// ACE-Music 与 Music3 的字段语义相同：顶层 prompt 是歌词、风格描述走 metadata.instructions。
+func TestBuildMusicTaskBodyAceMusicSwapsPromptAndLyrics(t *testing.T) {
+	withAceMusicEngineConfig(t)
+
+	body, msg := buildMusicTaskBody("ace-music-flash", "warm acoustic pop", "[Verse] hello", nil, nil)
+	require.Empty(t, msg)
+	require.Equal(t, "[Verse] hello", body["prompt"])
+	require.Equal(t, "warm acoustic pop", body["metadata"].(map[string]any)["instructions"])
+}
+
+// ACE-Music 支持纯器乐：is_instrumental=true 时歌词位发引擎认的 [Instrumental]。
+func TestAceMusicAllowsInstrumental(t *testing.T) {
+	withAceMusicEngineConfig(t)
+	instrumental := true
+	body, msg := buildMusicTaskBody("ace-music-flash", "a calm piano solo", "", &instrumental, nil)
+	require.Empty(t, msg)
+	require.Equal(t, "[Instrumental]", body["prompt"])
+}
+
+// 没写歌词（又没带 is_instrumental）对 ACE-Music 也是纯器乐，不能落成空 prompt：
+// 门面 task_type=tts 的 "需要合成文本" 会把它拦掉。
+func TestAceMusicEmptyLyricsBecomesInstrumental(t *testing.T) {
+	withAceMusicEngineConfig(t)
+	body, msg := buildMusicTaskBody("ace-music-flash", "a calm piano solo", "", nil, nil)
+	require.Empty(t, msg)
+	require.Equal(t, "[Instrumental]", body["prompt"])
+}
+
+// Music3 的器乐闸不能被 ACE 的例外带松：同一个开关下 Music3 仍然拒。
+func TestMusic3StillRejectsInstrumentalNextToAce(t *testing.T) {
+	withAceMusicEngineConfig(t)
+	instrumental := true
+	_, msg := buildMusicTaskBody("minimax-music3", "a calm piano solo", "", &instrumental, nil)
+	require.Contains(t, msg, "does not support instrumental")
+}

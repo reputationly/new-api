@@ -129,7 +129,7 @@ const defaultH3EnhanceTemplate = `你是 MiniMax H3 视频生成的提示词编�
 // 判据用**运营声明的引擎族**（MusicModelConfig.models[].engine），不是模型名 substring
 // —— 同一个引擎可以挂好几个对外名，改了名 substring 就失效且不报错。
 func DefaultEnhanceTemplate(generateModel string) string {
-	if IsMusic3GeneratingModel(generateModel) {
+	if IsVllmOmniMusicGeneratingModel(generateModel) {
 		return defaultMusic3EnhanceTemplate
 	}
 	// ACE-Step 是另一个引擎、另一套字段与写法(描述在 prompt 位),模板不能通用 ——

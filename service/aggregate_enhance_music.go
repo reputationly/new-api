@@ -89,6 +89,24 @@ func IsMusic3GeneratingModel(name string) bool {
 	return strings.Contains(strings.ToLower(strings.TrimSpace(name)), "music3")
 }
 
+// IsVllmOmniMusicGeneratingModel 这个生成段模型是不是 vLLM-Omni 的音乐引擎
+// (MiniMax-Music3 或 ACE-Music)。
+//
+// 两者的请求契约相同:描述 → metadata.instructions、歌词 → 顶层 prompt
+// (→ 引擎 input)、t2m 改写成 tts 走 /v1/tasks/audio/。所以凡是只关心
+// "字段语义/路由"的地方都用这个判;只关心 Music3 独有行为(纯器乐闸)的
+// 地方继续用 IsMusic3GeneratingModel。
+//
+// 未声明引擎族时按名字兜底,与 IsMusic3GeneratingModel 同一理由(出厂配置
+// 刚部署时可能还没在「音乐模型配置」里声明)。
+func IsVllmOmniMusicGeneratingModel(name string) bool {
+	if family := common.MusicEngineFamilyForModel(name); family != "" {
+		return common.IsVllmOmniMusicFamily(family)
+	}
+	n := strings.ToLower(strings.TrimSpace(name))
+	return strings.Contains(n, "music3") || strings.Contains(n, "ace-music")
+}
+
 // music3EnhanceTimeout 音乐 caption 改写的预算。
 //
 // 比全局的 enhanceTimeout(20s)宽:三节 caption 是 250–450 英文词,输出 350~650 token,

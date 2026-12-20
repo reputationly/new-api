@@ -230,21 +230,30 @@ func buildMusicTaskBody(modelName, prompt, lyrics string, instrumental *bool, ex
 		}
 		metadata[k] = v
 	}
-	if service.IsMusic3GeneratingModel(generateModel) {
-		// 我们的链路不会替客户写词（官方 lyrics_optimizer 那种），所以无词时直接说清楚，
-		// 而不是把风格描述当歌词送进引擎。
+	if service.IsVllmOmniMusicGeneratingModel(generateModel) {
+		// vLLM-Omni 音乐引擎(MiniMax-Music3 / ACE-Music)的字段语义:描述 →
+		// metadata.instructions,歌词 → 顶层 prompt(门面映射到引擎 input)。
 		//
-		// **纯器乐在这套部署上不可用**,is_instrumental=true 也不是出路:这个字段引擎不读
-		// (带着它 + 歌词仍会出人声),而无歌词时长度由段落结构决定 —— 只给少量段落标签时只有
-		// 数秒到二三十秒(实测 9.8s / 22.7s 都是"只有段落标签、没有唱词"的产物),不是可交付的曲子。与其给客户一段残片,
-		// 不如明确拒绝。
-		// 口径与展开阶段一致:is_instrumental=true 一律拒。
-		unusableInstrumental := instrumental != nil && *instrumental
-		if lyrics == "" || unusableInstrumental {
-			return nil, "invalid params: MiniMax-Music3 does not support instrumental generation on this gateway; " +
-				"lyrics are required (this gateway does not write lyrics for you)"
+		// 两个引擎在**纯器乐**上不同,不能共用一条口径:
+		//   - Music3: 不支持。is_instrumental=true 它也不读(带着它 + 歌词仍会
+		//     出人声),而无歌词时长度由段落结构决定 —— 只给少量段落标签时只有
+		//     数秒到二三十秒(实测 9.8s / 22.7s),不是可交付的曲子,明确拒绝。
+		//   - ACE-Music: 支持。引擎用 input 里的 [Instrumental] 标记纯器乐
+		//     (官方协议就是写歌词位);is_instrumental=true 或没写歌词都落这个占位。
+		if service.IsMusic3GeneratingModel(generateModel) {
+			unusableInstrumental := instrumental != nil && *instrumental
+			if lyrics == "" || unusableInstrumental {
+				return nil, "invalid params: MiniMax-Music3 does not support instrumental generation on this gateway; " +
+					"lyrics are required (this gateway does not write lyrics for you)"
+			}
+			body["prompt"] = lyrics
+		} else {
+			unusableInstrumental := instrumental != nil && *instrumental
+			if unusableInstrumental || lyrics == "" {
+				lyrics = "[Instrumental]"
+			}
+			body["prompt"] = lyrics
 		}
-		body["prompt"] = lyrics
 		metadata["instructions"] = prompt
 	} else {
 		body["prompt"] = prompt

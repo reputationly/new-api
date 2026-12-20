@@ -186,9 +186,13 @@ export const AUDIO_ENGINE_OPTIONS_INLINE = [
 ];
 
 // 音乐引擎族。同上，由 musicPlayground.constants.js 再导出。
-// 取值必须与后端 common.MusicEngineMinimaxMusic3 / common.MusicEngineYue2 一致
-// （后端比较前 lower+trim）。
+// 取值必须与后端 common.MusicEngineMinimaxMusic3 / MusicEngineAceMusic / MusicEngineYue2
+// 一致（后端比较前 lower+trim）。
 export const MUSIC_ENGINE_MINIMAX_MUSIC3 = 'minimax-music3';
+// ACE-Music-V1-Flash（vLLM-Omni 的 ace_music_flash 适配器）。与 Music3 同一套契约
+// （描述 → instructions、歌词 → input、走 tts），但**支持纯器乐**（歌词位写
+// [Instrumental]）。两者在「音乐模型配置」里是不同选项，别混选。
+export const MUSIC_ENGINE_ACE_MUSIC = 'ace-music';
 // YuE2 = GPUStack 内置后端（部署名习惯写 music2），与 ACE-Step 共用同一扇音乐门
 // （task_type t2m/cover），但参数面是它自己的：风格描述 + 歌词 + cot 曲式规划 + abc 乐谱。
 export const MUSIC_ENGINE_YUE2 = 'yue2';
@@ -201,6 +205,7 @@ export const MUSIC_ENGINE_YUE2 = 'yue2';
 export const MUSIC_ENGINE_OPTIONS_INLINE = [
   { value: '', label: '默认（ACE-Step）' },
   { value: MUSIC_ENGINE_MINIMAX_MUSIC3, label: 'MiniMax-Music3（vLLM-Omni）' },
+  { value: MUSIC_ENGINE_ACE_MUSIC, label: 'ACE-Music（vLLM-Omni）' },
   { value: MUSIC_ENGINE_YUE2, label: 'YuE2（GPUStack 原生，含乐谱）' },
 ];
 

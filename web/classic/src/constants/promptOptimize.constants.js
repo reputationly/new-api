@@ -19,6 +19,7 @@ import {
   VIDEO_ENGINE_LTX25,
   VIDEO_ENGINE_MINIMAX_H3,
   MUSIC_ENGINE_MINIMAX_MUSIC3,
+  MUSIC_ENGINE_ACE_MUSIC,
   MUSIC_ENGINE_YUE2,
 } from './playgroundAdmin.constants';
 import { h3OptimizeSystemPrompt } from './h3Prompt.constants';
@@ -395,7 +396,12 @@ export const defaultOptimizeSystemPrompt = (tabKey, engine) => {
   if (engine === VIDEO_ENGINE_MINIMAX_H3) return h3OptimizeSystemPrompt(tabKey);
   if (engine === VIDEO_ENGINE_LTX25 && LTX25_OPTIMIZE_PROMPTS[tabKey])
     return LTX25_OPTIMIZE_PROMPTS[tabKey];
-  if (engine === MUSIC_ENGINE_MINIMAX_MUSIC3)
+  // vLLM-Omni 音乐引擎族（Music3 / ACE-Music）共用同一套「描述」模板：描述位都是
+  // metadata.instructions、字段面也相同（没有 BPM / 调式 / 时长这些 ACE-Step 位）。
+  if (
+    engine === MUSIC_ENGINE_MINIMAX_MUSIC3 ||
+    engine === MUSIC_ENGINE_ACE_MUSIC
+  )
     return MUSIC3_PROMPT + OUTPUT_CONTRACT;
   // YuE2：描述里必须自带 BPM / 调性 / 人声语言（没有独立字段），与上面两份音乐模板
   // 恰好相反 —— 套 ACE-Step 那份会把这三样当噪音删掉，且不报错。

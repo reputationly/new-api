@@ -45,7 +45,8 @@ import {
   MUSIC_REPAINT_MAX_SEC,
   musicDefaultStepsForEngine,
   musicDefaultGuidanceForEngine,
-  MUSIC_ENGINE_MINIMAX_MUSIC3,
+  isVllmOmniMusicEngine,
+  MUSIC_ENGINE_ACE_MUSIC,
   MUSIC_ENGINE_YUE2,
   MUSIC3_DURATIONS,
   yue2CotModesForMode,
@@ -77,7 +78,8 @@ const MusicConfigPanel = ({
   // 默认值 —— 文生音乐这个 tab 同时挂着 ACE-Step 与 MiniMax-Music3,按 tab 判会把
   // Music3 也当成 ACE-Step 渲染。
   const isAceStep = engine === 'acestep';
-  const isMusic3 = engine === MUSIC_ENGINE_MINIMAX_MUSIC3;
+  const isMusic3 = isVllmOmniMusicEngine(engine);
+  const isAceMusic = engine === MUSIC_ENGINE_ACE_MUSIC;
   // YuE2:描述 + 歌词 + cot + abc。没有时长/BPM/调式/贴合度/步数,所以下面每一处
   // ACE-Step 专属控件都要按 isAceStep 收口,而不是按 tab 或「不是 Music3」判 ——
   // 否则会同时踩两头:给 ACE-Step 的控制项套到 YuE2 上(假开关),或把 YuE2 的
@@ -333,21 +335,25 @@ const MusicConfigPanel = ({
             <div className='flex items-center gap-2 mb-2'>
               <FileText size={16} className='text-gray-500' />
               <Typography.Text strong className='text-sm'>
-                {isMusic3 ? t('歌词（必填）') : t('歌词')}
+                {isMusic3 && !isAceMusic ? t('歌词（必填）') : t('歌词')}
               </Typography.Text>
               <Tooltip
                 content={
-                  isMusic3
+                  isAceMusic
                     ? t(
-                        '必填。这一栏就是模型要唱的内容,下方描述只决定编曲。可用 [Verse]/[Chorus]/[Bridge]/[Instrumental] 等段落标签,按官方要求每个标签单独占一行。留空无法提交。',
+                        '可选。留空就是纯器乐(引擎按 [Instrumental] 生成);填写则按此歌词演唱。可用 [Verse]/[Chorus]/[Bridge] 等段落标签,每个标签单独占一行。',
                       )
-                    : isYue2
+                    : isMusic3
                       ? t(
-                          '可选,但留空就是纯器乐 —— 这台引擎不会替你写词(自动配词是 ACE-Step 的能力)。引擎会按段落标签把歌词排进曲式,篇幅过长会超出单曲上限被拒,写 300 字以内最稳。',
+                          '必填。这一栏就是模型要唱的内容,下方描述只决定编曲。可用 [Verse]/[Chorus]/[Bridge]/[Instrumental] 等段落标签,按官方要求每个标签单独占一行。留空无法提交。',
                         )
-                      : t(
-                          '可选。留空则由模型按描述自动生成歌词;填写则按此歌词演唱。支持 [verse]/[chorus]/[bridge] 等结构标签分段。',
-                        )
+                      : isYue2
+                        ? t(
+                            '可选,但留空就是纯器乐 —— 这台引擎不会替你写词(自动配词是 ACE-Step 的能力)。引擎会按段落标签把歌词排进曲式,篇幅过长会超出单曲上限被拒,写 300 字以内最稳。',
+                          )
+                        : t(
+                            '可选。留空则由模型按描述自动生成歌词;填写则按此歌词演唱。支持 [verse]/[chorus]/[bridge] 等结构标签分段。',
+                          )
                 }
                 position='top'
               >
@@ -359,17 +365,21 @@ const MusicConfigPanel = ({
             </div>
             <TextArea
               placeholder={
-                isMusic3
+                isAceMusic
                   ? t(
-                      '必填,输入要演唱的歌词。段落标签单独占一行,如\n[Verse]\n...\n[Chorus]\n...',
+                      '输入要演唱的歌词;留空 = 纯器乐。段落标签单独占一行,如\n[Verse]\n...\n[Chorus]\n...',
                     )
-                  : isYue2
+                  : isMusic3
                     ? t(
-                        '输入要演唱的歌词;留空 = 纯器乐。段落标签单独占一行,如\n[Verse]\n...\n[Chorus]\n...',
+                        '必填,输入要演唱的歌词。段落标签单独占一行,如\n[Verse]\n...\n[Chorus]\n...',
                       )
-                    : t(
-                        '可选,输入歌词;留空则自动生成。可用 [verse] / [chorus] / [bridge] 分段',
-                      )
+                    : isYue2
+                      ? t(
+                          '输入要演唱的歌词;留空 = 纯器乐。段落标签单独占一行,如\n[Verse]\n...\n[Chorus]\n...',
+                        )
+                      : t(
+                          '可选,输入歌词;留空则自动生成。可用 [verse] / [chorus] / [bridge] 分段',
+                        )
               }
               value={inputs.lyrics}
               onChange={(value) => onInputChange('lyrics', value)}

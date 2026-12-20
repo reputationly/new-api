@@ -86,7 +86,7 @@ func TestDryRunRejectsMusicPointedAtUnknownEngine(t *testing.T) {
 
 	res := DryRunAggregateModel(musicAggregate(), nil)
 	requireLevel(t, res, "generate", AggregateCheckError)
-	requireContains(t, checkByKey(res, "generate").Message, "只支持 MiniMax-Music3 与 ACE-Step")
+	requireContains(t, checkByKey(res, "generate").Message, "只支持 MiniMax-Music3 / ACE-Music 与 ACE-Step")
 }
 
 func TestDryRunRejectsMusicUpscale(t *testing.T) {

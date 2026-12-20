@@ -116,3 +116,31 @@ func TestAceStepT2MNotRewritten(t *testing.T) {
 		t.Fatalf("ace-step 的 t2m 被误改写成 %q", got)
 	}
 }
+
+// ACE-Music 与 Music3 共用同一条 vLLM-Omni 音乐契约(引擎只有 /v1/tasks/audio/),
+// 所以它的 t2m 同样必须改写成 tts。漏改的下场和 Music3 一样:引擎 405。
+const aceMusicConfig = `{"models":{"ace-music-flash":{"engine":"ace-music","tabs":{"t2m":{}}},` +
+	`"minimax-music3":{"engine":"minimax-music3","tabs":{"t2m":{}}},` +
+	`"ace-step":{"tabs":{"t2m":{},"cover":{},"repaint":{}}}}}`
+
+func TestAceMusicRewritesT2MToTTS(t *testing.T) {
+	setMusicConfig(t, aceMusicConfig)
+	if got := buildTaskType(t, "ace-music-flash", "t2m"); got != "tts" {
+		t.Fatalf("ace-music-flash 的 t2m 未改写成 tts,实际下发 %q —— 引擎会回 405", got)
+	}
+}
+
+func TestAceMusicTTSStaysTTS(t *testing.T) {
+	setMusicConfig(t, aceMusicConfig)
+	if got := buildTaskType(t, "ace-music-flash", "tts"); got != "tts" {
+		t.Fatalf("ace-music-flash 的 tts 被改坏成 %q", got)
+	}
+}
+
+// 同族的 Music3 仍在配置里时，ACE 的声明不能把它带跑偏。
+func TestAceMusicConfigKeepsMusic3Rewriting(t *testing.T) {
+	setMusicConfig(t, aceMusicConfig)
+	if got := buildTaskType(t, "minimax-music3", "t2m"); got != "tts" {
+		t.Fatalf("minimax-music3 的 t2m 未改写成 tts,实际下发 %q", got)
+	}
+}

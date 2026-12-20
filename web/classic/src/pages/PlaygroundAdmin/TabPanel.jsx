@@ -21,7 +21,6 @@ import {
 } from './useModelAvailability';
 import { Trash2 } from 'lucide-react';
 import {
-  MUSIC_ENGINE_MINIMAX_MUSIC3,
   PLAYGROUND_MODEL_LEVEL_FIELDS,
   normalizeModelOptimizePrompt,
   getTabDisplay,
@@ -32,6 +31,7 @@ import {
   getPromptOptimizeGlobal,
 } from '../../constants/playgroundAdmin.constants';
 import { getSizesForVideoModel } from '../../constants/videoPlayground.constants';
+import { isVllmOmniMusicEngine } from '../../constants/musicPlayground.constants';
 import {
   getImageShapePreset,
   getImageShapeConfig,
@@ -210,7 +210,7 @@ const TabPanel = ({ category, tab, draft }) => {
   const draftPlanOnly = (m) =>
     category === 'music' &&
     tab.key === 't2m' &&
-    (m?.engine || '') !== MUSIC_ENGINE_MINIMAX_MUSIC3;
+    !isVllmOmniMusicEngine(m?.engine || '');
 
   const candidates = useMemo(() => {
     const taken = new Set(rows.map((r) => r.name));

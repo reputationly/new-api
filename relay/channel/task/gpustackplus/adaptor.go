@@ -372,12 +372,12 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if !validTaskTypes[taskType] {
 		return nil, localBadRequest(fmt.Errorf("不支持的 task_type: %q(允许:t2i/i2i/t2v/i2v/l2va/flf2v/tts/s2v/r2va/sr/v2a/v2v/rv2v/r2v/mv2v/ads2v/t2m/cover/repaint)", taskType))
 	}
-	// MiniMax-Music3 借用 task_type=tts 抵达引擎的 /v1/tasks/audio/(它本就是
-	// /v1/audio/speech 的异步孪生),但**它不是语音模型** —— 下面几处 tts 专属逻辑
-	// 要按引擎族让开。判据是配置声明(MusicModelConfig.models[].engine)而不是模型名
-	// substring,与本仓其余引擎族判定同源。
+	// vLLM-Omni 音乐引擎(MiniMax-Music3 / ACE-Music)借用 task_type=tts 抵达引擎的
+	// /v1/tasks/audio/(它本就是 /v1/audio/speech 的异步孪生),但**它不是语音模型** ——
+	// 下面几处 tts 专属逻辑要按引擎族让开。判据是配置声明
+	// (MusicModelConfig.models[].engine)而不是模型名 substring,与本仓其余引擎族判定同源。
 	musicEngineFamily := common.MusicEngineFamilyForModel(req.Model, info.OriginModelName, modelName)
-	isMusic3 := musicEngineFamily == common.MusicEngineMinimaxMusic3
+	isVllmOmniMusic := common.IsVllmOmniMusicFamily(musicEngineFamily)
 	// 对外的 t2m 在这里改写成 tts。Music3 的能力标签是「文生音乐」、门面词表里对应 t2m,
 	// 但 t2m → kind "music" → POST /v1/tasks/music/ 是 ACE-Step 的路由,vLLM-Omni 没有
 	// (它只有 audio/audiogen/image/video 四条),原样发过去是 405。引擎侧对得上的是
@@ -393,7 +393,7 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	// 请求去合成,不如让它照旧失败。
 	//
 	// 等 gpustack 侧让 t2m 也能指向 vLLM-Omni 之后,这段连同前端那段一起删。
-	if isMusic3 && taskType == "t2m" {
+	if isVllmOmniMusic && taskType == "t2m" {
 		taskType = "tts"
 		body["task_type"] = taskType
 	}
@@ -492,7 +492,7 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if taskType == "s2v" && len(req.Images) > 1 {
 		return nil, localBadRequest(fmt.Errorf("模型 %s 的任务类型 s2v(数字人)只接受一张人物图,多传的图不会生效", modelName))
 	}
-	// isMusic3 在上面 task_type 改写处已求值:下面几处 tts 专属逻辑要按引擎族让开
+	// isVllmOmniMusic 在上面 task_type 改写处已求值:下面几处 tts 专属逻辑要按引擎族让开
 	// —— Music3 走到这里 taskType 一定是 tts,但**它不是语音模型**。
 	if taskType == "tts" {
 		// 语音合成不接受图片输入(参考音走 metadata.voice,下面单独物化)。
@@ -510,7 +510,7 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		// token 预算(caption + 歌词拼成一条 prompt),形状完全不同。这里必须按
 		// 引擎的语义校验 —— 上面的 t2m 改写已经把 taskType 变成 tts,所以 Music3
 		// 的长度校验只会落在本分支,写去下面的 t2m 分支不会执行。
-		if isMusic3 {
+		if isVllmOmniMusic {
 			// 第二个参数是 req.Prompt 而不是 metadata.lyrics:Music3 的歌词
 			// 走顶层 prompt(门面映射到引擎的 input),metadata.lyrics 会被透传
 			// 但引擎不认,到了就丢。
@@ -558,7 +558,7 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	// Breeze 引擎族判定只算一次:物化分支与下面的参数折叠都要用,而
 	// AudioEngineFamilyForModel 每次都要解一遍整份 AudioModelConfig。
 	isBreeze := taskType == "tts" && IsBreezeTTSRequest(modelName, req.Model, info.OriginModelName)
-	if taskType == "tts" && !isMusic3 {
+	if taskType == "tts" && !isVllmOmniMusic {
 		// 容器能力:所有语音模型都要过,而不只是 Breeze(见 normalizeAudioResponseFormat)。
 		if err := NormalizeAudioResponseFormat(body, req.Model, info.OriginModelName, modelName); err != nil {
 			return nil, localBadRequest(err)
@@ -586,7 +586,7 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 			// 放音色);voice 也可能是说话人标签,已在物化前处理。
 			// 物化函数返回**裸 error**,由 switch 之后统一包 localBadRequest。
 			refs, err = materializeBreezeTTSInputs(c, info, taskType, modelName, req)
-		} else if isMusic3 {
+		} else if isVllmOmniMusic {
 			// Music3 没有任何音频输入:人声是它按歌词自己唱出来的,不需要参考音色。
 			// 走下面 IndexTTS 那支会撞上"必填 voice"的硬校验 —— 那道校验是给语音克隆
 			// 定的,而 IsOmniTTSModel 是模型名 substring 白名单(qwen3-tts/voxcpm/…),

@@ -858,6 +858,22 @@ func AudioRefAudioMaxBytesForModel(taskType string, candidates ...string) (maxBy
 // 引擎族必须跟模型走,不能跟 tab 走。
 const MusicEngineMinimaxMusic3 = "minimax-music3"
 
+// MusicEngineAceMusic = "ace-music" —— ACE-Music-V1-Flash(vLLM-Omni 的
+// ace_music_flash 适配器)。
+//
+// 它与 MiniMax-Music3 共用同一套 vLLM-Omni 音乐契约:描述 → instructions、
+// 歌词 → input(顶层 prompt)、task_type 改写成 tts 走 /v1/tasks/audio/。
+// 请求整形、字数校验、聚合增强都能沿用 Music3 那条路。**唯一必须按引擎族
+// 分开的是纯器乐**:ACE-Music 支持(引擎用 input 里的 [Instrumental] 标记),
+// Music3 不支持(实测只出碎片)。所以"是不是 vLLM-Omni 音乐引擎"用
+// IsVllmOmniMusicFamily 判,单看 Music3 的地方(器乐闸)仍用 IsMusic3GeneratingModel。
+const MusicEngineAceMusic = "ace-music"
+
+// IsVllmOmniMusicFamily 引擎族是不是 vLLM-Omni 音乐引擎(MiniMax-Music3 / ACE-Music)。
+func IsVllmOmniMusicFamily(family string) bool {
+	return family == MusicEngineMinimaxMusic3 || family == MusicEngineAceMusic
+}
+
 // MusicEngineYue2 = "yue2" —— GPUStack 内置的 YuE2 后端(部署名习惯写 music2),
 // 与 ACE-Step 共用同一扇音乐门(task_type t2m/cover → kind "music"),但参数面是它自己的:
 //

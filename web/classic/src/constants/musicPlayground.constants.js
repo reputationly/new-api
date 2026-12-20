@@ -15,6 +15,7 @@ import {
   normalizeModelOptimizePrompt,
   tabScopedValue,
   MUSIC_ENGINE_MINIMAX_MUSIC3,
+  MUSIC_ENGINE_ACE_MUSIC,
   MUSIC_ENGINE_YUE2,
 } from './playgroundAdmin.constants';
 
@@ -306,9 +307,15 @@ const MUSIC_YUE2_T2M_EXAMPLES = [
   },
 ];
 
-// 示例按 mode 取;文生音乐这个 tab 挂着三个引擎,再按引擎族分一层。
+// vLLM-Omni 音乐引擎族（MiniMax-Music3 / ACE-Music）。两者请求契约相同（描述 →
+// instructions、歌词 → 顶层 prompt → input、task_type 改写成 tts），前端按同一条路
+// 渲染与提交；只有纯器乐一条不同（ACE-Music 支持，歌词位写 [Instrumental]）。
+export const isVllmOmniMusicEngine = (engine) =>
+  engine === MUSIC_ENGINE_MINIMAX_MUSIC3 || engine === MUSIC_ENGINE_ACE_MUSIC;
+
+// 示例按 mode 取;文生音乐这个 tab 挂着多个引擎,再按引擎族分一层。
 export const musicExamplesForMode = (mode, engine) => {
-  if (mode === 't2m' && engine === MUSIC_ENGINE_MINIMAX_MUSIC3)
+  if (mode === 't2m' && isVllmOmniMusicEngine(engine))
     return MUSIC3_T2M_EXAMPLES;
   if (mode === 't2m' && engine === MUSIC_ENGINE_YUE2)
     return MUSIC_YUE2_T2M_EXAMPLES;
@@ -442,7 +449,11 @@ export const getEngineForMusicModel = (config, model) =>
 // 依赖方向保持单向 —— 与 VIDEO_ENGINE_MINIMAX_H3 / AUDIO_ENGINE_INDEXTTS25 同一处理。
 // 用「import 再 export」而不是 `export ... from`:后者不产生本地绑定,本文件下面的
 // musicExamplesForMode 就用不到它了。
-export { MUSIC_ENGINE_MINIMAX_MUSIC3, MUSIC_ENGINE_YUE2 };
+export {
+  MUSIC_ENGINE_MINIMAX_MUSIC3,
+  MUSIC_ENGINE_ACE_MUSIC,
+  MUSIC_ENGINE_YUE2,
+};
 
 // 解析 status 中的 MusicModelConfig(字符串或对象)。形如:
 //   { default: { maxChars, refAudioMaxMB, videoMaxMB },

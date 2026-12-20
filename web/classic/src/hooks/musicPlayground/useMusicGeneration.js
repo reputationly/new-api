@@ -56,7 +56,9 @@ import {
   getRefAudioMaxMBForModel,
   getVideoMaxMBForModel,
   getTranslationForModel,
+  isVllmOmniMusicEngine,
   MUSIC_ENGINE_MINIMAX_MUSIC3,
+  MUSIC_ENGINE_ACE_MUSIC,
   MUSIC_ENGINE_YUE2,
   YUE2_COT_VALUES,
   MUSIC3_DEFAULT_DURATION,
@@ -483,7 +485,7 @@ export const useMusicGeneration = (mode = 't2m') => {
   // (`<d>` 内)排除在英文化之外的理由(见 h3Prompt.constants.js 的 SHARED_OUTPUT_RULES:
   // "a translated line makes the character speak the wrong language")。
   const needsEnglishOnly =
-    resolvedEngine === MUSIC_ENGINE_MINIMAX_MUSIC3 && translationCfg.enabled;
+    isVllmOmniMusicEngine(resolvedEngine) && translationCfg.enabled;
 
   // 音乐体验区所有辅助语言模型调用(中译英、draftPlan)共用的运营配置:与各体验区
   // 「AI 优化提示词」同一份(总开关 + 模型 + 分组)。原先让用户在左侧自己挑一个,但这
@@ -521,7 +523,7 @@ export const useMusicGeneration = (mode = 't2m') => {
   // 两个按钮仍是互斥的,不会并排出现两个。
   const draftAvailable =
     resolveTaskType(true) === 't2m' &&
-    resolvedEngine !== MUSIC_ENGINE_MINIMAX_MUSIC3 &&
+    !isVllmOmniMusicEngine(resolvedEngine) &&
     resolvedEngine !== MUSIC_ENGINE_YUE2 &&
     assistModelReady;
 
@@ -1167,10 +1169,9 @@ export const useMusicGeneration = (mode = 't2m') => {
       // 教训记在这:我上一版在这里写"物化只对存在的键生效、是空转",那是没读代码就下的
       // 断言 —— materializeTTSInputs 是无条件调用且硬校验 voice。借用别人的 task_type
       // 时,必须把那条路径上的分支逐个列出来查,不能只查看起来相关的两处。
-      const resolvedTaskType =
-        resolvedEngine === MUSIC_ENGINE_MINIMAX_MUSIC3
-          ? 'tts'
-          : resolveTaskType(effectiveText.length > 0);
+      const resolvedTaskType = isVllmOmniMusicEngine(resolvedEngine)
+        ? 'tts'
+        : resolveTaskType(effectiveText.length > 0);
       // 占位符仅用于 svs(歌声合成引擎需非空 input,文本仅占位);v2a 是纯视频输入,
       // 后端明确允许空 prompt —— 绝不能塞占位,否则会拿"歌声合成"去条件化 AudioX。
       //
@@ -1180,17 +1181,18 @@ export const useMusicGeneration = (mode = 't2m') => {
       // (冒烟即如此:input=歌词 / instructions=曲风编配)。与 ACE-Step 相反,后者的
       // 描述才是 prompt(caption)、歌词是并列的 lyrics 字段。发反了不报错,只会把
       // 曲风描述当歌词唱出来。
-      const promptField =
-        resolvedEngine === MUSIC_ENGINE_MINIMAX_MUSIC3
-          ? (params.lyrics || '').trim()
-          : effectiveText || (resolvedTaskType === 'svs' ? t('歌声合成') : '');
+      const musicLyrics = (params.lyrics || '').trim();
+      const promptField = isVllmOmniMusicEngine(resolvedEngine)
+        ? musicLyrics ||
+          (resolvedEngine === MUSIC_ENGINE_ACE_MUSIC ? '[Instrumental]' : '')
+        : effectiveText || (resolvedTaskType === 'svs' ? t('歌声合成') : '');
 
       try {
         // gpustackplus 门面契约:task_type + 输入(音频/视频)+ 标量参数经 metadata 透传
         // (adaptor 把上传物化 NFS → input_refs → 引擎)。
         const metadata = { task_type: resolvedTaskType };
 
-        if (resolvedEngine === MUSIC_ENGINE_MINIMAX_MUSIC3) {
+        if (isVllmOmniMusicEngine(resolvedEngine)) {
           // ── MiniMax-Music3:曲风描述(必填)+ 歌词(必填,已放在 prompt 位)──
           //
           // 引擎硬校验 instructions:不传直接 400

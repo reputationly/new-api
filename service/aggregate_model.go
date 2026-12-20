@@ -171,12 +171,12 @@ func DryRunAggregateModel(m *common.AggregateModel, peers map[string]int) *Aggre
 			add("generate", AggregateCheckWarn,
 				"音乐聚合的生成段模型 %q 未在「音乐模型配置」里声明引擎族:运行时只能按"+
 					"模型名猜是 MiniMax-Music3 还是 ACE-Step;建议声明上(engine 写 "+
-					"minimax-music3 或 acestep),避免换了对外名之后判错 —— 两个引擎的字段"+
+					"minimax-music3、ace-music 或 acestep),避免换了对外名之后判错 —— 各引擎的字段"+
 					"语义相反(描述与歌词互换),判错的表现是增强写进引擎不读的字段,且不报错",
 				strings.TrimSpace(m.Generate.Model))
-		case family != common.MusicEngineMinimaxMusic3 && !isAceStepEngineFamily(family):
+		case !common.IsVllmOmniMusicFamily(family) && !isAceStepEngineFamily(family):
 			add("generate", AggregateCheckError,
-				"音乐聚合目前只支持 MiniMax-Music3 与 ACE-Step,生成段模型 %q 声明的引擎族是 %q:"+
+				"音乐聚合目前只支持 MiniMax-Music3 / ACE-Music 与 ACE-Step,生成段模型 %q 声明的引擎族是 %q:"+
 					"前者的描述在 metadata.instructions、歌词在 prompt,后者的描述在 prompt、"+
 					"歌词在 metadata.lyrics,两者相反,接错增强会写到引擎不读的字段(且不报错)",
 				strings.TrimSpace(m.Generate.Model), family)

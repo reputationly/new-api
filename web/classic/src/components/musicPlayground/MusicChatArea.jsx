@@ -19,7 +19,8 @@ import PromptOptimizeButton from '../playground/PromptOptimizeButton';
 import {
   MUSIC_STATUS,
   musicExamplesForMode,
-  MUSIC_ENGINE_MINIMAX_MUSIC3,
+  isVllmOmniMusicEngine,
+  MUSIC_ENGINE_ACE_MUSIC,
   MUSIC_ENGINE_YUE2,
 } from '../../constants/musicPlayground.constants';
 
@@ -206,7 +207,10 @@ const MusicChatArea = ({
   // Music3 的输入框语义与 ACE-Step 相反:这里写的是**编曲说明**(→ instructions),
   // 歌词在左侧面板(→ 引擎 input)。文案必须说清,否则用户会把歌词写进这里,
   // 而那样只会得到一段"按歌词描述编出来的伴奏",不报错。
-  const isMusic3 = engine === MUSIC_ENGINE_MINIMAX_MUSIC3;
+  const isVllmOmniMusic = isVllmOmniMusicEngine(engine);
+  // ACE-Music 与 Music3 同一套输入语义(左侧歌词、下方描述),但歌词**可以留空**:
+  // 空歌词/纯器乐在引擎里写 [Instrumental]。文案不能照抄 Music3 的「歌词必填」。
+  const isAceMusic = engine === MUSIC_ENGINE_ACE_MUSIC;
   // YuE2 的输入框与 ACE-Step 一样是「风格描述」,但描述里必须自带速度与调性(它没有
   // 那几个独立字段),而歌词留空等于纯器乐 —— 两句文案都要说清,否则用户会照 ACE-Step
   // 的习惯理解(以为留空会自动配词、以为 BPM 走左侧控件)。
@@ -215,27 +219,33 @@ const MusicChatArea = ({
   const presets = musicExamplesForMode(mode, engine);
   const showPresets = presets.length > 0;
 
-  const defaultWelcome = isMusic3
-    ? t('欢迎使用 AI 文生音乐,请在左侧填写歌词,并在下方描述曲风与编配')
-    : isYue2
-      ? t(
-          '欢迎使用 AI 文生音乐,请在左侧填写歌词(留空为纯器乐),并在下方描述曲风',
-        )
-      : isAceStep
-        ? t('欢迎使用 AI 文生音乐,请在左侧选择模型,并在下方输入音乐风格描述')
-        : t('欢迎使用 AI 音频生成,请在左侧选择模型并配置输入');
+  const defaultWelcome = isAceMusic
+    ? t(
+        '欢迎使用 AI 文生音乐,请在左侧填写歌词(留空为纯器乐),并在下方描述曲风与编配',
+      )
+    : isVllmOmniMusic
+      ? t('欢迎使用 AI 文生音乐,请在左侧填写歌词,并在下方描述曲风与编配')
+      : isYue2
+        ? t(
+            '欢迎使用 AI 文生音乐,请在左侧填写歌词(留空为纯器乐),并在下方描述曲风',
+          )
+        : isAceStep
+          ? t('欢迎使用 AI 文生音乐,请在左侧选择模型,并在下方输入音乐风格描述')
+          : t('欢迎使用 AI 音频生成,请在左侧选择模型并配置输入');
 
   // 三族各有各的说法(ACE-Step / Music3 / YuE2);最后一档是兜底,防运营声明了未知
   // 引擎时输入框没占位。
-  const placeholder = isMusic3
-    ? t('描述曲风、乐器编配、速度与情绪(歌词写在左侧)')
-    : isYue2
-      ? t(
-          '描述曲风与编配,并把速度(BPM)与调性也写进来(这台模型没有单独的这两个字段)',
-        )
-      : isAceStep
-        ? t('请输入音乐风格描述')
-        : t('请输入描述');
+  const placeholder = isAceMusic
+    ? t('描述曲风、乐器编配、速度与情绪(歌词写在左侧;留空为纯器乐)')
+    : isVllmOmniMusic
+      ? t('描述曲风、乐器编配、速度与情绪(歌词写在左侧)')
+      : isYue2
+        ? t(
+            '描述曲风与编配,并把速度(BPM)与调性也写进来(这台模型没有单独的这两个字段)',
+          )
+        : isAceStep
+          ? t('请输入音乐风格描述')
+          : t('请输入描述');
 
   const roleConfig = useMemo(
     () => ({
@@ -467,7 +477,7 @@ const MusicChatArea = ({
             type='tertiary'
             className='text-xs block mb-2 text-center'
           >
-            {isMusic3
+            {isVllmOmniMusic
               ? t('已开启自动翻译:曲风描述会译成英文，歌词保持原文')
               : t('当前模型仅支持英文,已开启语言模型自动翻译')}
           </Typography.Text>
@@ -479,7 +489,7 @@ const MusicChatArea = ({
             type='warning'
             className='text-xs block mb-2 text-center'
           >
-            {isMusic3
+            {isVllmOmniMusic
               ? t(
                   '未配置翻译模型:曲风描述建议直接写英文（歌词不受影响，照常写中文）',
                 )
@@ -628,10 +638,10 @@ const MusicChatArea = ({
     missingRequiredAudio,
     showTranslation,
     englishOnlyNoTranslate,
-    // engine / isMusic3:翻译提示文案与「AI 优化提示词」的模板都按引擎族分叉,
+    // engine / isVllmOmniMusic:翻译提示文案与「AI 优化提示词」的模板都按引擎族分叉,
     // 漏进依赖会让切模型后这块仍按上一个引擎渲染(useCallback 的记忆值不刷新)。
     engine,
-    isMusic3,
+    isVllmOmniMusic,
     needsText,
     showPresets,
     presets,

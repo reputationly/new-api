@@ -605,18 +605,18 @@ func isMusicAggregate(agg *common.AggregateModel) bool {
 	return agg != nil && strings.EqualFold(strings.TrimSpace(agg.Type), "music")
 }
 
-// isMusic3Aggregate 生成段是不是 MiniMax-Music3。
+// isMusic3Aggregate 生成段是不是 vLLM-Omni 的音乐引擎(MiniMax-Music3 / ACE-Music)。
 //
-// 判据见 service.IsMusic3GeneratingModel:优先运营声明的引擎族,**未声明时按模型名兜底**
+// 判据见 service.IsVllmOmniMusicGeneratingModel:优先运营声明的引擎族,**未声明时按模型名兜底**
 // (出厂配置里的 minimax-music3 在刚部署的站点上通常还没在「音乐模型配置」里声明过)。
-// 声明了别的引擎族就一定不是 Music3 —— 同一个「文生音乐」标签下还挂着 ACE-Step,而两者
-// 字段语义相反(Music3:prompt=歌词、metadata.instructions=描述;ACE-Step:prompt=描述、
-// metadata.lyrics=歌词),认错等于改写错字段。
+// 两者请求契约相同(prompt=歌词、metadata.instructions=描述),只有纯器乐一条不同。
+// 声明了别的引擎族就一定不是它们 —— 同一个「文生音乐」标签下还挂着 ACE-Step,而两者的
+// 字段语义相反(ACE-Step:prompt=描述、metadata.lyrics=歌词),认错等于改写错字段。
 func isMusic3Aggregate(agg *common.AggregateModel) bool {
 	if agg == nil {
 		return false
 	}
-	return service.IsMusic3GeneratingModel(agg.Generate.Model)
+	return service.IsVllmOmniMusicGeneratingModel(agg.Generate.Model)
 }
 
 // minimaxMusicCompatPath MiniMax 官方音乐协议兼容层的路由(见 router/relay-router.go)。
@@ -673,7 +673,12 @@ func enhanceMusic3Aggregate(c *gin.Context, agg *common.AggregateModel, body map
 		// "先跑增强计费、再在兼容层 400" —— 正是这一轮要修的。
 		instrumental, _ := body["is_instrumental"].(bool)
 		if strings.TrimSpace(lyrics) == "" || instrumental {
-			return nil
+			// 这只对 Music3 成立。ACE-Music 支持纯器乐(input 写 [Instrumental]),
+			// 不能把它也当成"注定被拒"而跳过增强 —— 那会让 ACE 的器乐请求
+			// 拿不到已经在别的 t2m 请求上生效的提示词增强。
+			if service.IsMusic3GeneratingModel(agg.Generate.Model) {
+				return nil
+			}
 		}
 	} else {
 		var ok bool

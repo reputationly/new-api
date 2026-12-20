@@ -506,3 +506,17 @@ func TestMusic3OfficialRouteLyricsOnlyEnhances(t *testing.T) {
 	require.Equal(t, "NEW CAPTION", body["prompt"])
 	require.Equal(t, "[Verse] rain", body["lyrics"], "歌词一字不动")
 }
+
+// ACE-Music 支持纯器乐（兼容层不再 400），所以官方形状的器乐请求也要照常增强，
+// 不能沿用 Music3 那条"注定被拒就别花钱"的短路。引擎族换成 ace-music 后，
+// 同一条官方形状的器乐请求应当拿到增强（增强的是描述位）。
+func TestAceMusicOfficialRouteInstrumentalStillEnhances(t *testing.T) {
+	withMusic3Engine(t, "ace-music")
+	withAggregateConfig(t, musicAggConfig)
+
+	body, got := expandMusicAt(t, "/v1/music_generation",
+		`{"model":"music3-enhanced","prompt":"calm piano","is_instrumental":true}`)
+	require.NotNil(t, got, "ACE-Music 支持纯器乐,增强应该照常跑")
+	require.Equal(t, "NEW CAPTION", body["prompt"], "增强写回描述位")
+	require.NotContains(t, body, "lyrics", "器乐请求没有歌词,不该凭空造一个")
+}
