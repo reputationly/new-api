@@ -47,6 +47,13 @@ func writeVolcTestResponse(t *testing.T, w http.ResponseWriter, result any) {
 	_, _ = w.Write(payload)
 }
 
+func inferenceUsageFields() []map[string]any {
+	return []map[string]any{
+		{"Name": "AccountID"}, {"Name": "Day"}, {"Name": "InputTokens"},
+		{"Name": "OutputTokens"}, {"Name": "TotalTokens"}, {"Name": "ReqCnt"},
+	}
+}
+
 func TestGetInferenceUsageChunksRangeAndAggregatesDays(t *testing.T) {
 	var calls []map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -69,17 +76,20 @@ func TestGetInferenceUsageChunksRangeAndAggregatesDays(t *testing.T) {
 				{"Name": "AccountID"}, {"Name": "Day"}, {"Name": "InputTokens"},
 				{"Name": "OutputTokens"}, {"Name": "TotalTokens"}, {"Name": "ReqCnt"},
 			},
-			"Data": [][]any{},
+			"Data":      [][]any{},
+			"DataCount": 0,
 		}
 		if payload["StartTime"] == "2025-01-01" {
 			result["Data"] = [][]any{
 				{"2100001", "2025-01-02", "100", "20", "120", "1"},
 				{"2100001", "2025-01-02", "7", "3", "10", "2"},
 			}
+			result["DataCount"] = 2
 		} else {
 			result["Data"] = [][]any{
 				{"2100001", "2025-02-02", "5", "2", "7", "1"},
 			}
+			result["DataCount"] = 1
 		}
 		writeVolcTestResponse(t, w, result)
 	}))
@@ -102,6 +112,92 @@ func TestGetInferenceUsageChunksRangeAndAggregatesDays(t *testing.T) {
 		{StatDate: "2025-01-02", InputTokens: 107, OutputTokens: 23, TotalTokens: 130, RequestCount: 3},
 		{StatDate: "2025-02-02", InputTokens: 5, OutputTokens: 2, TotalTokens: 7, RequestCount: 1},
 	}, days)
+}
+
+func TestGetInferenceUsageAllowsEmptyDataWithFields(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 真实上游无数据时的合法响应：Fields 仍在，DataCount=0，Data 字段可以缺席。
+		writeVolcTestResponse(t, w, map[string]any{
+			"Fields":    inferenceUsageFields(),
+			"DataCount": 0,
+		})
+	}))
+	defer srv.Close()
+
+	client := NewVolcClient("test-ak", "test-secret")
+	client.HTTPClient = srv.Client()
+	client.ArkEndpoint = srv.URL
+
+	days, accountID, err := client.GetInferenceUsage(context.Background(), "2025-01-01", "2025-01-01")
+	require.NoError(t, err)
+	require.Empty(t, days)
+	require.Empty(t, accountID)
+}
+
+func TestGetInferenceUsageRejectsIncompleteResponse(t *testing.T) {
+	cases := []struct {
+		name   string
+		result map[string]any
+		want   string
+	}{
+		{name: "empty result", result: map[string]any{}, want: "DataCount"},
+		{
+			name:   "missing fields",
+			result: map[string]any{"DataCount": 0},
+			want:   "缺少字段",
+		},
+		{
+			name: "missing required column",
+			result: map[string]any{
+				"Fields": []map[string]any{
+					{"Name": "AccountID"}, {"Name": "Day"}, {"Name": "InputTokens"},
+					{"Name": "OutputTokens"}, {"Name": "TotalTokens"},
+				},
+				"DataCount": 0,
+			},
+			want: "缺少字段 ReqCnt",
+		},
+		{
+			name:   "count mismatch",
+			result: map[string]any{"Fields": inferenceUsageFields(), "DataCount": 1},
+			want:   "不一致",
+		},
+		{
+			name: "invalid number",
+			result: map[string]any{
+				"Fields":    inferenceUsageFields(),
+				"DataCount": 1,
+				"Data":      [][]any{{"2100001", "2025-01-02", "not-a-number", "20", "120", "1"}},
+			},
+			want: "InputTokens",
+		},
+		{
+			name: "multiple account ids",
+			result: map[string]any{
+				"Fields":    inferenceUsageFields(),
+				"DataCount": 2,
+				"Data": [][]any{
+					{"2100001", "2025-01-02", "1", "1", "2", "1"},
+					{"2100002", "2025-01-02", "1", "1", "2", "1"},
+				},
+			},
+			want: "多个 AccountID",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeVolcTestResponse(t, w, tc.result)
+			}))
+			defer srv.Close()
+			client := NewVolcClient("test-ak", "test-secret")
+			client.HTTPClient = srv.Client()
+			client.ArkEndpoint = srv.URL
+
+			_, _, err := client.GetInferenceUsage(context.Background(), "2025-01-01", "2025-01-01")
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
 }
 
 func TestGetArkBillDetailPaginatesAndFiltersProducts(t *testing.T) {
@@ -141,7 +237,8 @@ func TestGetArkBillDetailPaginatesAndFiltersProducts(t *testing.T) {
 		}
 		require.Equal(t, "next-page", nextToken)
 		writeVolcTestResponse(t, w, map[string]any{
-			"Total": 5,
+			"Total":     5,
+			"NextToken": "",
 			"List": []map[string]any{
 				{"ExpenseDate": "2025-06-02", "Product": "ark_bd", "PayableAmount": "-0.25", "Currency": "CNY"},
 				{"ExpenseDate": "2025-06-02", "Product": "ECS", "PayableAmount": "99", "Currency": "CNY"},
@@ -167,7 +264,8 @@ func TestGetArkBillDetailPaginatesAndFiltersProducts(t *testing.T) {
 func TestGetArkBillDetailFailsWhenExpenseDateMissing(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		writeVolcTestResponse(t, w, map[string]any{
-			"Total": 1,
+			"Total":     1,
+			"NextToken": "",
 			"List": []map[string]any{
 				{"Product": "ark_bd", "PayableAmount": "1", "Currency": "CNY"},
 			},
@@ -180,6 +278,66 @@ func TestGetArkBillDetailFailsWhenExpenseDateMissing(t *testing.T) {
 
 	_, err := client.GetArkBillDetail(context.Background(), "2025-06-01", "2025-06-01")
 	require.ErrorContains(t, err, "ExpenseDate")
+}
+
+func TestGetArkBillDetailAllowsEmptyList(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		writeVolcTestResponse(t, w, map[string]any{
+			"Total":     0,
+			"NextToken": "",
+			"List":      []map[string]any{},
+		})
+	}))
+	defer srv.Close()
+	client := NewVolcClient("test-ak", "test-secret")
+	client.HTTPClient = srv.Client()
+	client.BillingEndpoint = srv.URL
+
+	days, err := client.GetArkBillDetail(context.Background(), "2025-01-01", "2025-01-31")
+	require.NoError(t, err)
+	require.Empty(t, days)
+}
+
+func TestGetArkBillDetailRejectsIncompleteResponse(t *testing.T) {
+	validRow := map[string]any{
+		"ExpenseDate": "2025-06-01", "Product": "ark_bd",
+		"PayableAmount": "1", "Currency": "CNY",
+	}
+	cases := []struct {
+		name   string
+		result map[string]any
+		want   string
+	}{
+		{
+			name:   "empty result",
+			result: map[string]any{},
+			want:   "缺少 List",
+		},
+		{
+			name:   "missing list",
+			result: map[string]any{"Total": 0, "NextToken": ""},
+			want:   "缺少 List",
+		},
+		{
+			name:   "missing next token",
+			result: map[string]any{"Total": 1, "List": []map[string]any{validRow}},
+			want:   "缺少 NextToken",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				writeVolcTestResponse(t, w, tc.result)
+			}))
+			defer srv.Close()
+			client := NewVolcClient("test-ak", "test-secret")
+			client.HTTPClient = srv.Client()
+			client.BillingEndpoint = srv.URL
+
+			_, err := client.GetArkBillDetail(context.Background(), "2025-06-01", "2025-06-01")
+			require.ErrorContains(t, err, tc.want)
+		})
+	}
 }
 
 func TestVolcAPIErrorIsReturnedWithoutLeakingCredential(t *testing.T) {

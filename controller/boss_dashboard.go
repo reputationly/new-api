@@ -48,8 +48,8 @@ func GetBossDashboardOverview(c *gin.Context) {
 		return
 	}
 
-	cfg := operation_setting.GetBossDashboardSetting()
-	volcanoChannelIDs := append([]int(nil), cfg.VolcanoChannelIDs...)
+	cfg := operation_setting.GetBossDashboardSettingSnapshot()
+	volcanoChannelIDs := cfg.VolcanoChannelIDs
 
 	newAPI, err := model.GetBossNewAPIUsage(start, endExclusive, volcanoChannelIDs)
 	if err != nil {
@@ -63,17 +63,27 @@ func GetBossDashboardOverview(c *gin.Context) {
 	}
 	// 火山引擎的用量/账单按 T+1 口径出数：即使同步器当天拿到了数据，
 	// 看板也不把“今天”纳入火山汇总，避免把尚未出账的数字当成已结算结果。
+	// GetBossVolcanoSummary 还会按账户最后一次用量/账单都成功的同步时间
+	// 过滤掉未确认完整的日期；故这里返回的数据截止日可能早于昨天。
 	loc := time.FixedZone("Asia/Shanghai", 8*3600)
 	now := time.Now().In(loc)
 	today := now.Format("2006-01-02")
-	volcanoDataEndDate := r.EndDate
-	if r.EndDate >= today {
-		volcanoDataEndDate = now.AddDate(0, 0, -1).Format("2006-01-02")
+	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+	volcanoQueryEndDate := r.EndDate
+	if volcanoQueryEndDate >= today {
+		volcanoQueryEndDate = yesterday
 	}
-	volcano, err := model.GetBossVolcanoSummary(r.StartDate, volcanoDataEndDate)
+	volcano, err := model.GetBossVolcanoSummary(r.StartDate, volcanoQueryEndDate)
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	volcanoDataEndDate := ""
+	if volcano.CompleteThrough != "" {
+		volcanoDataEndDate = volcano.CompleteThrough
+		if volcanoDataEndDate > volcanoQueryEndDate {
+			volcanoDataEndDate = volcanoQueryEndDate
+		}
 	}
 
 	common.ApiSuccess(c, gin.H{
@@ -93,14 +103,14 @@ func GetBossDashboardOverview(c *gin.Context) {
 }
 
 func GetBossDashboardConfig(c *gin.Context) {
-	cfg := operation_setting.GetBossDashboardSetting()
+	cfg := operation_setting.GetBossDashboardSettingSnapshot()
 	channels, err := model.GetBossChannelOptions()
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	common.ApiSuccess(c, gin.H{
-		"volcano_channel_ids": append([]int(nil), cfg.VolcanoChannelIDs...),
+		"volcano_channel_ids": cfg.VolcanoChannelIDs,
 		"channels":            channels,
 	})
 }

@@ -3,7 +3,7 @@
 ## 权限
 
 - 「boss」复用管理员角色：`role >= 10`（普通管理员、超级管理员）。不需要新字段，不改变现有角色/分组含义。
-- 页面路由 `/console/boss-dashboard` 用 `AdminRoute`。
+- 页面路由 `/console/global-dashboard` 用 `AdminRoute`；旧 `/console/boss-dashboard` 保留跳转。
 - 所有读接口和渠道名单写接口都走 `middleware.AdminAuth()`；只做了前端隐藏不算权限控制。
 - 硅基同步器的入库接口走单独的共享密钥 `BOSS_DASHBOARD_SYNC_TOKEN`
   （`X-Boss-Dashboard-Sync-Token`），只能写硅基每日快照，不能读看板或修改配置。
@@ -27,6 +27,8 @@
   「观测图表」页当前上游返回 `metricstore_not_exist`，不能用，所以按天请求调用统计接口。
   面板数据是近实时的，不是 T+1：实测查询今天 00:00 至当前时刻有数据，且 20 秒内请求数和
   Token 数继续增长。看板的“最近同步”时间取决于同步器 cron 的执行频率，而不是面板口径。
+  入库会为每个上报日期（即使 `rows` 为空）写一条 `boss_silicon_sync_days` 覆盖记录，
+  因此零消耗与未同步可以区分；查询按日返回 `synced`，未同步日期在明细中显示“未同步”。
 - **火山账户**：用户确认只统计方舟大模型相关费用，Token 与金额都要，且可能多个账户。
   账户级数据包含直接使用火山官方 API Key（绕过 new-api）的消耗，因此总量用账户级官方数据，
   new-api 里同时调用火山的渠道要从 new-api 汇总中剔除，避免重复。
@@ -38,8 +40,15 @@
     避免大账户翻到 offset 上限）；不含 `ark_subscription` 和 ECS/TOS 等非方舟产品；
   - 账号停用后不再进入合计；单独点击同步仍可查历史。
   - 金额是 T+1 财务口径，与 Token 用量分别记录同步时间。
-  - 看板统一按 T+1 口径展示：今天不纳入火山引擎汇总，选择「今天」时火山引擎为空并显示 T+1 提示；
-    如果选中的区间包含今天，火山引擎只统计到昨天。
+  - 账户身份不用手填：`GetInferenceUsage` 返回的官方 AccountID 会自动绑定到本地账户，
+    `account_id` 唯一索引阻止同一火山账号被多个 AK 重复统计；更新 AK/SK 后先置
+    `identity_pending`，下一次同步必须返回同一个 AccountID，否则不写入快照。
+  - 看板统一按 T+1 口径展示：今天不纳入火山引擎汇总，选择「今天」时火山引擎为空并显示 T+1 提示。
+    “完整统计到”由最近一次用量和账单都成功的同步时间推断：取两者中较早的北京时间日期再减一天，
+    只有不晚于这一天的快照才进入汇总。尚未在自然日结束后成功同步的日期会从汇总中隐藏并提示；
+    如果启用账户没有完整同步记录，`volcano_data_end_date` 为空。
+  - 上游响应会校验 `Fields`、`DataCount`、账单 `List`、`NextToken` 和数字字段；
+    结构异常或解析失败时该次同步报错，不会用空数组覆盖已有快照。
 
 ## 已实现
 
@@ -56,7 +65,8 @@
 - `POST /api/boss-dashboard/volcano/accounts/:id/sync`、`POST /api/boss-dashboard/volcano/sync`：
   立即同步单个或所有启用账户的最近 92 天。两边独立成功/失败：成功的一边落库，失败只更新错误，
   不用空数据覆盖旧快照。
-- 数据表 `boss_silicon_usage_daily`，唯一键 `(stat_date, channel_id, channel_model_id)`。
+- 数据表 `boss_silicon_usage_daily`，唯一键 `(stat_date, channel_id, channel_model_id)`；
+  `boss_silicon_sync_days` 记录每个成功覆盖的自然日及其同步时间、行数。
 - 数据表 `boss_volcano_accounts`、`boss_volcano_usage_daily`、`boss_volcano_bill_daily`；
   火山日表唯一键 `(account_ref_id, stat_date)`。
 - 火山 SK 用 `BOSS_DASHBOARD_ENCRYPT_KEY`（64 位 hex）加密落库；未设置时从 `CryptoSecret` 派生。
@@ -68,6 +78,9 @@
   已用真实测试账号的 AK/SK 调通 `GetInferenceUsage` 与 `ListBillDetail`：测试账号最近 92 天内
   两天有调用，合计 214,109 Token、29 次请求、火山引擎金额 ¥11.06；同日金额与产品月度汇总一致。
 - new-api 的历史汇总依赖 `logs` 保留；如果历史日志被清理，new-api 的旧日期数据无法还原。
-- 底层 GetInferenceUsage 是近实时、账单金额是 T+1；看板为了口径一致，选择今天时统一不展示火山引擎，
-  选择跨今天的区间时火山引擎统计到昨天并给出提示。看板仍应分别显示同步时间。
+- 底层 GetInferenceUsage 是近实时、账单金额是 T+1；看板为了口径一致，选择今天时统一不展示火山引擎。
+  “完整到某天”只表示该自然日结束后用量和账单都同步成功，不代表上游有更强的计费结算 SLA；
+  看板仍应分别显示同步时间。
 - 硅基面板的调用次数、失败次数来自它自己的统计口径，与 new-api 的消费日志不是同一条计数链路，不能直接按比例解释。
+- new-api 汇总会在 `logs` 上按所选日期范围实时聚合，最多 92 天；上线前应使用生产等量数据做
+  `EXPLAIN` 和耗时测试，再决定是否需要按日/渠道预聚合或缓存。

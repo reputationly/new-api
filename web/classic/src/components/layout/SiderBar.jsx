@@ -33,7 +33,7 @@ import SkeletonWrapper from './components/SkeletonWrapper';
 
 import { Nav, Divider, Button } from '@douyinfe/semi-ui';
 
-const routerMap = {
+export const routerMap = {
   home: '/',
   channel: '/console/channel',
   token: '/console/token',
@@ -71,6 +71,7 @@ const routerMap = {
   arkAssets: '/console/ark-assets',
   arkCredentials: '/console/ark-credentials',
   arkAssetsAdmin: '/console/ark-assets-admin',
+  bossDashboard: '/console/global-dashboard',
 };
 
 const SiderBar = ({ onNavigate = () => {} }) => {

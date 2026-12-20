@@ -1,6 +1,9 @@
 package operation_setting
 
-import "github.com/QuantumNous/new-api/setting/config"
+import (
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/config"
+)
 
 // BossDashboardSetting 是老板看板的管理员配置。
 // VolcanoChannelIDs 由管理员在渠道列表中指定：这些渠道在 new-api 汇总里会被剔除，
@@ -21,4 +24,16 @@ func init() {
 
 func GetBossDashboardSetting() *BossDashboardSetting {
 	return &bossDashboardSetting
+}
+
+// GetBossDashboardSettingSnapshot 返回可在锁外安全读取的配置副本。
+// 配置写入和 SyncOptions 会原地下发新切片，调用方不能直接复制
+// GetBossDashboardSetting() 返回的切片。
+func GetBossDashboardSettingSnapshot() BossDashboardSetting {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+
+	cfg := bossDashboardSetting
+	cfg.VolcanoChannelIDs = append([]int(nil), cfg.VolcanoChannelIDs...)
+	return cfg
 }

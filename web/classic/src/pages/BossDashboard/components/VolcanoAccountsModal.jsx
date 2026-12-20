@@ -12,13 +12,18 @@ import {
 } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
+import utc from 'dayjs/plugin/utc';
+import timezone from 'dayjs/plugin/timezone';
 import { API, showError, showSuccess } from '../../../helpers';
 
+dayjs.extend(utc);
+dayjs.extend(timezone);
+
 const { Text } = Typography;
+const BEIJING_TIME_ZONE = 'Asia/Shanghai';
 
 const EMPTY_FORM = {
   name: '',
-  account_id: '',
   access_key_id: '',
   secret_access_key: '',
   enabled: true,
@@ -26,7 +31,9 @@ const EMPTY_FORM = {
 
 const formatTime = (value) => {
   const ts = Number(value) || 0;
-  return ts > 0 ? dayjs.unix(ts).format('YYYY-MM-DD HH:mm') : '';
+  return ts > 0
+    ? dayjs.unix(ts).tz(BEIJING_TIME_ZONE).format('YYYY-MM-DD HH:mm')
+    : '';
 };
 
 export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
@@ -75,7 +82,6 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
   const openEdit = (account) => {
     setForm({
       name: account.name || '',
-      account_id: account.account_id || '',
       access_key_id: '',
       secret_access_key: '',
       enabled: account.enabled !== false,
@@ -106,7 +112,6 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
       if (editing === 'new') {
         res = await API.post('/api/boss-dashboard/volcano/accounts', {
           name: form.name.trim(),
-          account_id: form.account_id.trim(),
           access_key_id: form.access_key_id.trim(),
           secret_access_key: form.secret_access_key.trim(),
           enabled: form.enabled,
@@ -114,7 +119,6 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
       } else {
         const body = {
           name: form.name.trim(),
-          account_id: form.account_id.trim(),
           enabled: form.enabled,
         };
         if (form.access_key_id.trim())
@@ -221,6 +225,11 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
               {row.account_id}
             </Text>
           )}
+          {row.identity_pending && (
+            <Tag color='orange' size='small'>
+              {t('身份待验证')}
+            </Tag>
+          )}
         </div>
       ),
     },
@@ -311,7 +320,7 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
     >
       <Text type='tertiary'>
         {t(
-          '按火山账户汇总官方火山引擎用量与金额；金额只取方舟推理产品，不含订阅和其他火山产品。AK/SK 只用于服务端查询，Secret Access Key 加密保存且不会回显。',
+          '按火山账户汇总官方火山引擎用量与金额；金额只取方舟推理产品，不含订阅和其他火山产品。AK/SK 只用于服务端查询，Secret Access Key 加密保存且不会回显。官方 AccountID 会在同步后自动识别并唯一绑定。',
         )}
       </Text>
 
@@ -334,15 +343,6 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
                 value={form.name}
                 onChange={(value) => updateForm('name', value)}
                 placeholder={t('例如：火山-主账号')}
-              />
-            </div>
-            <div>
-              <Text>{t('账号 ID（可选）')}</Text>
-              <Input
-                className='mt-1'
-                value={form.account_id}
-                onChange={(value) => updateForm('account_id', value)}
-                placeholder={t('控制台账号 ID')}
               />
             </div>
             <div>
@@ -386,6 +386,13 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
             />
             <Text>{t('启用该账户（停用后不计入看板合计）')}</Text>
           </div>
+          {editing !== 'new' && editing.identity_pending && (
+            <Text type='warning'>
+              {t(
+                '凭证已更新，请点击「同步」重新验证火山账号归属，验证通过前不会覆盖历史快照。',
+              )}
+            </Text>
+          )}
           <Space>
             <Button type='primary' loading={saving} onClick={save}>
               {t('保存')}

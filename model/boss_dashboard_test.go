@@ -71,9 +71,10 @@ func TestBossDateRangeUnixValidatesRange(t *testing.T) {
 }
 
 func TestBossSiliconUsageReplacesDaysAndAggregates(t *testing.T) {
-	require.NoError(t, DB.AutoMigrate(&BossSiliconUsageDaily{}))
+	require.NoError(t, DB.AutoMigrate(&BossSiliconUsageDaily{}, &BossSiliconSyncDay{}))
 	t.Cleanup(func() {
 		DB.Where("stat_date IN ?", []string{"2098-01-01", "2098-01-02"}).Delete(&BossSiliconUsageDaily{})
+		DB.Where("stat_date IN ?", []string{"2098-01-01", "2098-01-02"}).Delete(&BossSiliconSyncDay{})
 	})
 
 	day1 := []BossSiliconUsageDayInput{{
@@ -104,6 +105,10 @@ func TestBossSiliconUsageReplacesDaysAndAggregates(t *testing.T) {
 	require.Equal(t, "Model A", got.Models[0].ModelName)
 	require.Equal(t, int64(180), got.Models[0].TotalTokens)
 	require.Len(t, got.Daily, 2)
+	require.Equal(t, 2, got.SyncedDays)
+	require.Zero(t, got.UnsyncedDays)
+	require.NotNil(t, got.Daily[0].Synced)
+	require.True(t, *got.Daily[0].Synced)
 	require.Equal(t, int64(180), got.Daily[0].TotalTokens)
 	require.Equal(t, int64(10), got.Daily[1].TotalTokens)
 	require.NotZero(t, got.LastSyncedAt)
@@ -132,9 +137,10 @@ func TestBossSiliconUsageReplacesDaysAndAggregates(t *testing.T) {
 }
 
 func TestGetBossSiliconUsageFillsMissingDates(t *testing.T) {
-	require.NoError(t, DB.AutoMigrate(&BossSiliconUsageDaily{}))
+	require.NoError(t, DB.AutoMigrate(&BossSiliconUsageDaily{}, &BossSiliconSyncDay{}))
 	t.Cleanup(func() {
 		DB.Where("stat_date IN ?", []string{"2098-02-01", "2098-02-02", "2098-02-03"}).Delete(&BossSiliconUsageDaily{})
+		DB.Where("stat_date IN ?", []string{"2098-02-01", "2098-02-02", "2098-02-03"}).Delete(&BossSiliconSyncDay{})
 	})
 	require.NoError(t, ReplaceBossSiliconUsageDays([]BossSiliconUsageDayInput{{
 		Date: "2098-02-02",
@@ -144,11 +150,38 @@ func TestGetBossSiliconUsageFillsMissingDates(t *testing.T) {
 	got, err := GetBossSiliconUsage("2098-02-01", "2098-02-03")
 	require.NoError(t, err)
 	require.Len(t, got.Daily, 3)
+	require.Equal(t, 1, got.SyncedDays)
+	require.Equal(t, 2, got.UnsyncedDays)
 	require.Equal(t, "2098-02-01", got.Daily[0].Date)
 	require.Zero(t, got.Daily[0].TotalTokens)
+	require.NotNil(t, got.Daily[0].Synced)
+	require.False(t, *got.Daily[0].Synced)
 	require.Equal(t, int64(5), got.Daily[1].TotalTokens)
+	require.True(t, *got.Daily[1].Synced)
 	require.Zero(t, got.Daily[2].TotalTokens)
 	require.NotZero(t, got.LastSyncedAt)
+}
+
+func TestBossSiliconZeroDayStillCountsAsSynced(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&BossSiliconUsageDaily{}, &BossSiliconSyncDay{}))
+	t.Cleanup(func() {
+		DB.Where("stat_date = ?", "2098-03-03").Delete(&BossSiliconUsageDaily{})
+		DB.Where("stat_date = ?", "2098-03-03").Delete(&BossSiliconSyncDay{})
+	})
+	require.NoError(t, ReplaceBossSiliconUsageDays([]BossSiliconUsageDayInput{{
+		Date: "2098-03-03",
+		Rows: []BossSiliconUsageDaily{},
+	}}))
+
+	got, err := GetBossSiliconUsage("2098-03-03", "2098-03-03")
+	require.NoError(t, err)
+	require.Zero(t, got.TotalTokens)
+	require.NotZero(t, got.LastSyncedAt)
+	require.Equal(t, 1, got.SyncedDays)
+	require.Zero(t, got.UnsyncedDays)
+	require.Len(t, got.Daily, 1)
+	require.NotNil(t, got.Daily[0].Synced)
+	require.True(t, *got.Daily[0].Synced, "成功同步但没有消耗，也必须标记为已同步")
 }
 
 func TestBossDateKeysUsesShanghaiMidnight(t *testing.T) {

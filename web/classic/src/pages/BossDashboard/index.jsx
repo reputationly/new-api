@@ -21,18 +21,18 @@ import {
 import { useTranslation } from 'react-i18next';
 import dayjs from 'dayjs';
 import { API, showError, showSuccess } from '../../helpers';
+import {
+  BEIJING_TIME_ZONE,
+  DATE_FORMAT,
+  daysAgoString,
+  shiftDateString,
+  todayString,
+} from './dateUtils';
 import VolcanoAccountsModal from './components/VolcanoAccountsModal';
 
 const { Text, Title } = Typography;
-const DATE_FORMAT = 'YYYY-MM-DD';
 // Semi DatePicker 底层用 date-fns 的 token：YYYY 会抛 RangeError，必须用 yyyy / dd。
 const DATE_PICKER_FORMAT = 'yyyy-MM-dd';
-
-const todayString = () => dayjs().format(DATE_FORMAT);
-const daysAgoString = (days) =>
-  dayjs()
-    .subtract(days - 1, 'day')
-    .format(DATE_FORMAT);
 
 const toNumber = (value) => {
   const n = Number(value);
@@ -54,7 +54,7 @@ const formatCompact = (value) => {
 const formatSyncedAt = (timestamp) => {
   const ts = toNumber(timestamp);
   if (ts <= 0) return '';
-  return dayjs.unix(ts).format('YYYY-MM-DD HH:mm');
+  return dayjs.unix(ts).tz(BEIJING_TIME_ZONE).format('YYYY-MM-DD HH:mm');
 };
 
 const formatAmountFromMicros = (micros) => {
@@ -92,6 +92,8 @@ function BossDashboard() {
 
   const [configVisible, setConfigVisible] = useState(false);
   const [configLoading, setConfigLoading] = useState(false);
+  const [configLoaded, setConfigLoaded] = useState(false);
+  const [configLoadError, setConfigLoadError] = useState('');
   const [savingConfig, setSavingConfig] = useState(false);
   const [channelOptions, setChannelOptions] = useState([]);
   const [selectedChannelIds, setSelectedChannelIds] = useState([]);
@@ -124,15 +126,15 @@ function BossDashboard() {
   }, [loadOverview]);
 
   const applyPreset = (days) => {
-    const start = daysAgoString(days);
     const end = todayString();
+    const start = shiftDateString(end, -(days - 1));
     setStartDate(start);
     setEndDate(end);
     loadOverview(start, end);
   };
 
   const applySingleDay = (daysAgo) => {
-    const day = daysAgoString(daysAgo + 1);
+    const day = shiftDateString(todayString(), -daysAgo);
     setStartDate(day);
     setEndDate(day);
     loadOverview(day, day);
@@ -140,6 +142,10 @@ function BossDashboard() {
 
   const openConfig = async () => {
     setChannelKeyword('');
+    setChannelOptions([]);
+    setSelectedChannelIds([]);
+    setConfigLoadError('');
+    setConfigLoaded(false);
     setConfigVisible(true);
     setConfigLoading(true);
     try {
@@ -149,8 +155,11 @@ function BossDashboard() {
       }
       setChannelOptions(res.data.data.channels || []);
       setSelectedChannelIds(res.data.data.volcano_channel_ids || []);
+      setConfigLoaded(true);
     } catch (err) {
-      showError(err?.message || t('加载火山渠道名单失败'));
+      const message = err?.message || t('加载火山渠道名单失败');
+      setConfigLoadError(message);
+      showError(message);
     } finally {
       setConfigLoading(false);
     }
@@ -163,6 +172,9 @@ function BossDashboard() {
   };
 
   const saveConfig = async () => {
+    if (configLoading || !configLoaded || configLoadError) {
+      return;
+    }
     setSavingConfig(true);
     try {
       const res = await API.put('/api/boss-dashboard/config', {
@@ -194,14 +206,44 @@ function BossDashboard() {
   const rangeStartDate = data?.range?.start_date || '';
   const rangeEndDate = data?.range?.end_date || '';
   const volcanoDataEndDate = data?.volcano_data_end_date || '';
+  const yesterday = serverToday ? shiftDateString(serverToday, -1) : '';
   const todayOnly =
     Boolean(serverToday) &&
     rangeStartDate === serverToday &&
     rangeEndDate === serverToday;
-  const volcanoDeferred =
-    Boolean(serverToday && rangeEndDate >= serverToday) &&
-    Boolean(volcanoDataEndDate) &&
-    volcanoDataEndDate < rangeEndDate;
+  const volcanoTodayDeferred = Boolean(
+    serverToday && rangeEndDate >= serverToday,
+  );
+  const volcanoCoverageGap = Boolean(
+    enabledVolcanoAccountCount > 0 &&
+      rangeEndDate &&
+      rangeEndDate > (volcanoDataEndDate || ''),
+  );
+  const volcanoBannerText = !volcanoCoverageGap
+    ? ''
+    : todayOnly
+      ? t('火山引擎数据为 T+1，今日数据尚未产出，因此今天的火山引擎结果为空。')
+      : volcanoTodayDeferred && volcanoDataEndDate === yesterday
+        ? t(
+            '火山引擎数据为 T+1，今日尚未出账；当前范围内火山引擎统计截至 {{date}}。',
+            { date: volcanoDataEndDate },
+          )
+        : !volcanoDataEndDate
+          ? t(
+              '火山引擎数据尚未完整同步到所选范围，当前还没有可确认的完整数据。请到「火山账户」执行同步。',
+            )
+          : volcanoTodayDeferred
+            ? t(
+                '火山引擎数据尚未完整同步到所选范围，当前仅统计截至 {{date}} 的数据；今天按 T+1 不纳入。请到「火山账户」执行同步。',
+                { date: volcanoDataEndDate },
+              )
+            : t(
+                '火山引擎数据尚未完整同步到所选范围，当前仅统计截至 {{date}} 的数据。请到「火山账户」执行同步。',
+                { date: volcanoDataEndDate },
+              );
+  const siliconUnsyncedDays = (silicon?.daily || []).filter(
+    (row) => row.synced === false,
+  ).length;
 
   const missingChannelIDs = useMemo(() => {
     const known = new Set(channelOptions.map((ch) => ch.id));
@@ -228,6 +270,7 @@ function BossDashboard() {
           newApiRequests: 0,
           siliconTokens: 0,
           siliconRequests: 0,
+          siliconSynced: undefined,
           volcanoTokens: 0,
           volcanoRequests: 0,
         });
@@ -243,6 +286,7 @@ function BossDashboard() {
       const item = ensure(row.date);
       item.siliconTokens += toNumber(row.total_tokens);
       item.siliconRequests += toNumber(row.request_count);
+      item.siliconSynced = row.synced !== false;
     });
     (volcano?.daily || []).forEach((row) => {
       const item = ensure(row.date);
@@ -320,13 +364,15 @@ function BossDashboard() {
         title: t('910B硅基流动 Token'),
         dataIndex: 'siliconTokens',
         width: 150,
-        render: (value) => formatCompact(value),
+        render: (value, row) =>
+          row.siliconSynced === false ? t('未同步') : formatCompact(value),
       },
       {
         title: t('910B硅基流动调用'),
         dataIndex: 'siliconRequests',
         width: 120,
-        render: (value) => formatNumber(value),
+        render: (value, row) =>
+          row.siliconSynced === false ? t('未同步') : formatNumber(value),
       },
       {
         title: t('火山引擎 Token'),
@@ -358,9 +404,11 @@ function BossDashboard() {
         ...row,
         totalTokens: row.newApiTokens + row.siliconTokens + row.volcanoTokens,
         volcanoDeferred:
-          volcanoDeferred && Boolean(serverToday) && row.date === serverToday,
+          volcanoTodayDeferred &&
+          Boolean(serverToday) &&
+          row.date === serverToday,
       })),
-    [dailyRows, volcanoDeferred, serverToday],
+    [dailyRows, volcanoTodayDeferred, serverToday],
   );
 
   const volcanoColumns = useMemo(
@@ -510,21 +558,12 @@ function BossDashboard() {
         />
       )}
 
-      {data && volcanoDeferred && (
+      {data && volcanoBannerText && (
         <Banner
           type='info'
           closeIcon={null}
           fullMode={false}
-          description={
-            todayOnly
-              ? t(
-                  '火山引擎数据为 T+1，今日数据尚未产出，因此今天的火山引擎结果为空。',
-                )
-              : t(
-                  '火山引擎数据为 T+1，今日尚未出账；当前范围内火山引擎统计截至 {{date}}。',
-                  { date: volcanoDataEndDate },
-                )
-          }
+          description={volcanoBannerText}
         />
       )}
 
@@ -546,6 +585,18 @@ function BossDashboard() {
           fullMode={false}
           description={t(
             '还没有 910B硅基流动 的快照数据。请运行同步器；同步成功后这里会显示最近同步时间。',
+          )}
+        />
+      )}
+
+      {data && siliconUnsyncedDays > 0 && silicon?.last_synced_at > 0 && (
+        <Banner
+          type='warning'
+          closeIcon={null}
+          fullMode={false}
+          description={t(
+            '910B硅基流动当前范围有 {{count}} 天未同步，这些日期在明细中显示为「未同步」，不代表零消耗。',
+            { count: siliconUnsyncedDays },
           )}
         />
       )}
@@ -882,7 +933,14 @@ function BossDashboard() {
         footer={
           <Space>
             <Button onClick={() => setConfigVisible(false)}>{t('取消')}</Button>
-            <Button type='primary' loading={savingConfig} onClick={saveConfig}>
+            <Button
+              type='primary'
+              loading={savingConfig}
+              disabled={
+                configLoading || !configLoaded || Boolean(configLoadError)
+              }
+              onClick={saveConfig}
+            >
               {t('保存')}
             </Button>
           </Space>
@@ -893,6 +951,26 @@ function BossDashboard() {
             '勾选在 MaaS平台里属于火山账户的渠道。看板汇总时会剔除这些渠道的消耗，再使用火山账户的官方数据补回，避免重复计数。',
           )}
         </Text>
+        {configLoadError && (
+          <Banner
+            className='mt-3'
+            type='danger'
+            closeIcon={null}
+            fullMode={false}
+            description={
+              <div className='flex flex-wrap items-center gap-2'>
+                <span>
+                  {t('加载火山渠道名单失败，已禁止保存：{{message}}', {
+                    message: configLoadError,
+                  })}
+                </span>
+                <Button size='small' onClick={openConfig}>
+                  {t('重试')}
+                </Button>
+              </div>
+            }
+          />
+        )}
         <div className='mt-3 mb-2 flex flex-wrap items-center gap-2'>
           <Input
             placeholder={t('搜索渠道名称 / ID / 类型')}
