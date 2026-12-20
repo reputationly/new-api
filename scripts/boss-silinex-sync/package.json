@@ -1,0 +1,14 @@
+{
+  "name": "boss-silinex-sync",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "同步硅基（光谷）Token 运营指标面板的每日快照到 new-api boss 看板",
+  "scripts": {
+    "sync": "node sync.mjs",
+    "install-browser": "playwright install chromium"
+  },
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}

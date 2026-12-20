@@ -268,6 +268,12 @@ const SiderBar = ({ onNavigate = () => {} }) => {
   const adminItems = useMemo(() => {
     const items = [
       {
+        text: t('全局看板'),
+        itemKey: 'bossDashboard',
+        to: '/console/global-dashboard',
+        className: isAdmin() ? '' : 'tableHiddle',
+      },
+      {
         text: t('渠道管理'),
         itemKey: 'channel',
         to: '/channel',

@@ -77,28 +77,38 @@ import {
   LayoutDashboard,
   TerminalSquare,
   MessageSquare,
-  Key,
-  BarChart3,
+  MessageSquareHeart,
+  KeyRound,
+  ScrollText,
   Image as ImageIcon,
-  CheckSquare,
-  CreditCard,
+  Palette,
+  ListTodo,
+  Wallet,
   Layers,
   Gift,
-  User,
+  UserRound,
+  UserCog,
+  UserPlus,
+  UsersRound,
+  FolderOpen,
+  Fingerprint,
+  Inbox,
+  Ticket,
+  ChartSpline,
+  Waypoints,
+  Boxes,
+  BadgeDollarSign,
+  LibraryBig,
   Settings,
   CircleUser,
-  Package,
   Server,
   CalendarClock,
   BookOpenCheck,
   IdCard,
   Building2,
-  Ticket,
-  Users,
   Video,
   Music,
   AudioWaveform,
-  UsersRound,
   FlaskConical,
   Landmark,
   ShieldAlert,
@@ -142,74 +152,84 @@ export function getLucideIcon(key, selected = false) {
     className: `transition-colors duration-200 ${selected ? 'transition-transform duration-200 scale-105' : ''}`,
   };
 
-  // 根据不同的key返回不同的图标
+  // 每个菜单项使用不同的图形，避免侧边栏出现一排相同的人形/方块图标。
+  // 新增菜单时记得在这里登记，不要依赖 default 的 CircleUser。
   switch (key) {
     case 'detail':
       return <LayoutDashboard {...commonProps} color={iconColor} />;
-    case 'playground':
-      return <TerminalSquare {...commonProps} color={iconColor} />;
-    case 'video':
-      return <Video {...commonProps} color={iconColor} />;
-    case 'music':
-      return <Music {...commonProps} color={iconColor} />;
-    case 'audio':
-      return <AudioWaveform {...commonProps} color={iconColor} />;
-    case 'image':
-      return <ImageIcon {...commonProps} color={iconColor} />;
-    case 'chat':
-      return <MessageSquare {...commonProps} color={iconColor} />;
     case 'token':
-      return <Key {...commonProps} color={iconColor} />;
+      return <KeyRound {...commonProps} color={iconColor} />;
     case 'log':
-      return <BarChart3 {...commonProps} color={iconColor} />;
+      return <ScrollText {...commonProps} color={iconColor} />;
     case 'midjourney':
-      return <ImageIcon {...commonProps} color={iconColor} />;
+      return <Palette {...commonProps} color={iconColor} />;
     case 'task':
-      return <CheckSquare {...commonProps} color={iconColor} />;
+      return <ListTodo {...commonProps} color={iconColor} />;
     case 'topup':
-      return <CreditCard {...commonProps} color={iconColor} />;
+      return <Wallet {...commonProps} color={iconColor} />;
+    case 'personal':
+      return <UserRound {...commonProps} color={iconColor} />;
+    case 'arkAssets':
+      return <FolderOpen {...commonProps} color={iconColor} />;
+    case 'arkCredentials':
+      return <Fingerprint {...commonProps} color={iconColor} />;
+    case 'myfeedback':
+      return <Ticket {...commonProps} color={iconColor} />;
+    case 'subAccounts':
+      return <UserPlus {...commonProps} color={iconColor} />;
+    case 'bossDashboard':
+      return <ChartSpline {...commonProps} color={iconColor} />;
     case 'channel':
-      return <Layers {...commonProps} color={iconColor} />;
+      return <Waypoints {...commonProps} color={iconColor} />;
+    case 'reconcile':
+      return <BookOpenCheck {...commonProps} color={iconColor} />;
+    case 'subscription':
+      return <CalendarClock {...commonProps} color={iconColor} />;
+    case 'group':
+      return <UsersRound {...commonProps} color={iconColor} />;
+    case 'topup-package':
+      return <PackagePlus {...commonProps} color={iconColor} />;
+    case 'models':
+      return <Boxes {...commonProps} color={iconColor} />;
+    case 'modelPricing':
+      return <BadgeDollarSign {...commonProps} color={iconColor} />;
+    case 'deployment':
+      return <Server {...commonProps} color={iconColor} />;
+    case 'playgroundAdmin':
+      return <FlaskConical {...commonProps} color={iconColor} />;
     case 'redemption':
       return <Gift {...commonProps} color={iconColor} />;
     case 'user':
-    case 'personal':
-      return <User {...commonProps} color={iconColor} />;
-    case 'modelPricing':
-    case 'models':
-      return <Package {...commonProps} color={iconColor} />;
-    case 'deployment':
-      return <Server {...commonProps} color={iconColor} />;
-    case 'subscription':
-      return <CalendarClock {...commonProps} color={iconColor} />;
-    case 'reconcile':
-      return <BookOpenCheck {...commonProps} color={iconColor} />;
+      return <UserCog {...commonProps} color={iconColor} />;
+    case 'arkAssetsAdmin':
+      return <LibraryBig {...commonProps} color={iconColor} />;
+    case 'moderationLogs':
+      return <ShieldAlert {...commonProps} color={iconColor} />;
+    case 'feedback':
+      return <Inbox {...commonProps} color={iconColor} />;
+    case 'userFeedback':
+      return <MessageSquareHeart {...commonProps} color={iconColor} />;
     case 'kyc':
       return <IdCard {...commonProps} color={iconColor} />;
     case 'enterprise':
       return <Building2 {...commonProps} color={iconColor} />;
-    case 'feedback':
-    case 'myfeedback':
-      return <Ticket {...commonProps} color={iconColor} />;
-    case 'subAccounts':
-      return <Users {...commonProps} color={iconColor} />;
-    case 'setting':
-      return <Settings {...commonProps} color={iconColor} />;
-    // 下面这几个此前都没登记，一起落到 default 的 CircleUser——
-    // 侧边栏上连着四五个一模一样的圆圈人形，等于没有图标。
-    case 'group':
-      return <UsersRound {...commonProps} color={iconColor} />;
-    case 'playgroundAdmin':
-      return <FlaskConical {...commonProps} color={iconColor} />;
     case 'bankTransfer':
       return <Landmark {...commonProps} color={iconColor} />;
-    case 'moderationLogs':
-      return <ShieldAlert {...commonProps} color={iconColor} />;
-    case 'topup-package':
-      return <PackagePlus {...commonProps} color={iconColor} />;
+    case 'setting':
+      return <Settings {...commonProps} color={iconColor} />;
+    case 'playground':
+      return <TerminalSquare {...commonProps} color={iconColor} />;
+    case 'image':
+      return <ImageIcon {...commonProps} color={iconColor} />;
+    case 'video':
+      return <Video {...commonProps} color={iconColor} />;
+    case 'audio':
+      return <AudioWaveform {...commonProps} color={iconColor} />;
+    case 'music':
+      return <Music {...commonProps} color={iconColor} />;
+    case 'chat':
+      return <MessageSquare {...commonProps} color={iconColor} />;
     default:
-      // 兜底仍是 CircleUser。新增菜单时记得在上面登记一个图标，
-      // 否则它会和其它未登记项长得一模一样。
       return <CircleUser {...commonProps} color={iconColor} />;
   }
 }
@@ -2830,11 +2850,12 @@ export function renderTieredModelPriceSimple(opts) {
                 : '{{label}} {{price}} / 1M tokens',
               {
                 label: i18next.t(label),
-              price: formatCompactDisplayPrice(
-                tier[field] * priceScale,
-                opts.logCurrencyRate,
-              ),
-            }),
+                price: formatCompactDisplayPrice(
+                  tier[field] * priceScale,
+                  opts.logCurrencyRate,
+                ),
+              },
+            ),
           });
         }
       }
@@ -2849,7 +2870,11 @@ export function renderTieredModelPriceSimple(opts) {
 function videoWebSearchSurcharge(opts, ratio) {
   const count = Number(opts?.ark_video_web_search_count) || 0;
   const pricePerThousand = Number(opts?.ark_video_web_search_price);
-  if (count <= 0 || !Number.isFinite(pricePerThousand) || pricePerThousand < 0) {
+  if (
+    count <= 0 ||
+    !Number.isFinite(pricePerThousand) ||
+    pricePerThousand < 0
+  ) {
     return null;
   }
   const unitPrice = pricePerThousand / 1000;
@@ -2862,10 +2887,7 @@ function videoWebSearchSurcharge(opts, ratio) {
 
 function videoWebSearchSurchargeText(surcharge, ratio, logCurrencyRate) {
   if (!surcharge) return '';
-  const unit = formatCompactDisplayPrice(
-    surcharge.unitPrice,
-    logCurrencyRate,
-  );
+  const unit = formatCompactDisplayPrice(surcharge.unitPrice, logCurrencyRate);
   const base = `视频联网搜索 ${surcharge.count} 次 × ${unit}`;
   return ratio === 1 ? base : `${base} × ${formatRatioValue(ratio, 4)}`;
 }
@@ -2894,12 +2916,7 @@ function appendVideoWebSearchToFormula({
     surcharge,
     ratio,
     opts.logCurrencyRate,
-  )} = ${formatVideoMatrixAmount(
-    total,
-    ratePerCny,
-    totalRoundDigits,
-    symbol,
-  )}`;
+  )} = ${formatVideoMatrixAmount(total, ratePerCny, totalRoundDigits, symbol)}`;
 }
 
 // 视频计费矩阵（docs/video-billing-matrix-design.md）的计费过程展示。
@@ -3127,7 +3144,8 @@ export function buildVideoMatrixDetailRows(opts, showPrices = true) {
   const surcharge = videoWebSearchSurcharge(opts, ratio);
   if (surcharge) {
     const processRow = rows.find(
-      (row) => row.key === i18next.t('计费过程') && String(row.value).includes(' = '),
+      (row) =>
+        row.key === i18next.t('计费过程') && String(row.value).includes(' = '),
     );
     if (processRow) {
       let baseAmount = 0;
