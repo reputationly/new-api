@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -222,6 +223,15 @@ var newBossVolcanoClient = func(accessKeyId, secretAccessKey string) *bossdashbo
 	return bossdashboard.NewVolcClient(accessKeyId, secretAccessKey)
 }
 
+var bossVolcanoAccountSyncLocks sync.Map
+
+func lockBossVolcanoAccountSync(id int) func() {
+	value, _ := bossVolcanoAccountSyncLocks.LoadOrStore(id, &sync.Mutex{})
+	lock := value.(*sync.Mutex)
+	lock.Lock()
+	return lock.Unlock
+}
+
 func trimBossVolcanoSyncError(err error) string {
 	if err == nil {
 		return ""
@@ -239,6 +249,9 @@ func trimBossVolcanoSyncError(err error) string {
 // 身份确认后，两边仍独立成功/失败：用量成功就落用量，金额失败只写错误信息，
 // 不能用空数据覆盖之前已拿到的金额。
 func syncBossVolcanoAccount(ctx context.Context, account *model.BossVolcanoAccount) error {
+	unlock := lockBossVolcanoAccountSync(account.Id)
+	defer unlock()
+
 	startDate, endDate := bossVolcanoSyncRange()
 	secret, err := common.DecryptBossVolcanoSecret(account.SecretAccessKey)
 	if err != nil {
@@ -359,13 +372,25 @@ func SyncBossVolcanoAccount(c *gin.Context) {
 }
 
 func SyncBossVolcanoAccounts(c *gin.Context) {
-	accounts, err := model.ListBossVolcanoAccounts()
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Minute)
+	defer cancel()
+	successes, failures, err := syncEnabledBossVolcanoAccounts(ctx)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Minute)
-	defer cancel()
+	if len(failures) > 0 {
+		common.ApiErrorMsg(c, strings.Join(failures, "\n"))
+		return
+	}
+	common.ApiSuccess(c, gin.H{"successes": successes})
+}
+
+func syncEnabledBossVolcanoAccounts(ctx context.Context) (int, []string, error) {
+	accounts, err := model.ListBossVolcanoAccounts()
+	if err != nil {
+		return 0, nil, err
+	}
 	failures := make([]string, 0)
 	successes := 0
 	for i := range accounts {
@@ -378,9 +403,5 @@ func SyncBossVolcanoAccounts(c *gin.Context) {
 		}
 		successes++
 	}
-	if len(failures) > 0 {
-		common.ApiErrorMsg(c, strings.Join(failures, "\n"))
-		return
-	}
-	common.ApiSuccess(c, gin.H{"successes": successes})
+	return successes, failures, nil
 }

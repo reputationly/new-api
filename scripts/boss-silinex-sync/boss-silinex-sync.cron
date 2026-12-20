@@ -1,0 +1,5 @@
+# 910B硅基流动：每小时同步一次。按北京时间切日由同步器自己处理。
+# 安装：把下面这一行加入目标机器的 `crontab -e`，并把 /path/to/new-api 换成实际部署目录。
+# 不要直接把本文件覆盖现有 crontab。环境变量文件默认 /etc/new-api/boss-silinex-sync.env。
+# 需要防止上一轮还没结束时又启动下一轮，可在命令前加 `/usr/bin/flock -n /tmp/boss-silinex-sync.lock`。
+0 * * * * /path/to/new-api/scripts/boss-silinex-sync/run-sync.sh >> /var/log/boss-silinex-sync.log 2>&1
