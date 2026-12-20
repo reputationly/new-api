@@ -63,13 +63,16 @@ const quota2yuan = (q) => quotaToDisplayAmount(Number(q || 0)).toFixed(2);
 
 export default function FundReconcilePanel() {
   const { t } = useTranslation();
-  const now = Math.floor(Date.now() / 1000);
+  // 取整到分钟：summary 的服务端缓存按 (start,end) 精确匹配。默认区间若带秒，
+  // 每次打开页面都会落到不同的 key 上，30 秒的短缓存永远不命中。
+  const now = Math.floor(Date.now() / 60000) * 60;
 
   const [range, setRange] = useState([
     new Date((now - 30 * 24 * 3600) * 1000),
     new Date(now * 1000),
   ]);
   const [loading, setLoading] = useState(false);
+  const [consistencyLoading, setConsistencyLoading] = useState(false);
   const [summary, setSummary] = useState(null);
   const [consistency, setConsistency] = useState(null);
   // §9.3 余额溢出批次核查：正常应恒为空，出现即说明有发放路径绕过 GrantPoints。
@@ -82,23 +85,41 @@ export default function FundReconcilePanel() {
   const startTs = Math.floor(range?.[0]?.getTime() / 1000) || 0;
   const endTs = Math.floor(range?.[1]?.getTime() / 1000) || 0;
 
-  const loadSummary = useCallback(async () => {
-    setLoading(true);
+  const loadSummary = useCallback(
+    async (refresh = false) => {
+      setLoading(true);
+      try {
+        const res = await API.get(
+          `/api/reconcile/admin/fund/summary?start=${startTs}&end=${endTs}${
+            refresh ? '&refresh=1' : ''
+          }`,
+        );
+        if (res.data?.success) setSummary(res.data.data);
+        else showError(res.data?.message);
+      } catch (e) {
+        showError(e.message);
+      } finally {
+        setLoading(false);
+      }
+    },
+    [startTs, endTs],
+  );
+
+  // 账实自洽校验与日期范围无关，独立加载；不再和 summary 一起卡住整个面板的 Spin。
+  const loadConsistency = useCallback(async (refresh = false) => {
+    setConsistencyLoading(true);
     try {
-      const [sRes, cRes] = await Promise.all([
-        API.get(
-          `/api/reconcile/admin/fund/summary?start=${startTs}&end=${endTs}`,
-        ),
-        API.get('/api/reconcile/admin/fund/consistency'),
-      ]);
-      if (sRes.data?.success) setSummary(sRes.data.data);
-      else showError(sRes.data?.message);
-      if (cRes.data?.success) setConsistency(cRes.data.data);
+      const res = await API.get(
+        `/api/reconcile/admin/fund/consistency${refresh ? '?refresh=1' : ''}`,
+      );
+      if (res.data?.success) setConsistency(res.data.data);
+      else showError(res.data?.message);
     } catch (e) {
       showError(e.message);
+    } finally {
+      setConsistencyLoading(false);
     }
-    setLoading(false);
-  }, [startTs, endTs]);
+  }, []);
 
   const loadEntries = useCallback(
     async (p) => {
@@ -135,7 +156,8 @@ export default function FundReconcilePanel() {
 
   useEffect(() => {
     loadSurplusLots();
-  }, [loadSurplusLots]);
+    loadConsistency();
+  }, [loadSurplusLots, loadConsistency]);
 
   useEffect(() => {
     if (startTs && endTs) {
@@ -152,7 +174,10 @@ export default function FundReconcilePanel() {
         showSuccess(
           `${t('已写入期初流水')} ${res.data.data?.created || 0} ${t('条')}`,
         );
-        loadSummary();
+        // 基线写入后 summary 的流水与 consistency 的 has_baseline 都变了；
+        // 用 refresh=1 绕过多副本各自的短缓存（多节点无 Redis 时其它副本还拿着旧值）。
+        loadSummary(true);
+        loadConsistency(true);
       } else {
         showError(res.data?.message);
       }
@@ -247,7 +272,14 @@ export default function FundReconcilePanel() {
             onChange={(v) => setRange(v)}
             style={{ width: 380 }}
           />
-          <Button onClick={loadSummary}>{t('刷新')}</Button>
+          <Button
+            onClick={() => {
+              loadSummary(true);
+              loadConsistency(true);
+            }}
+          >
+            {t('刷新')}
+          </Button>
           <Button onClick={exportCsv}>{t('导出 CSV')}</Button>
           {consistency && !consistency.has_baseline && (
             <Popconfirm
@@ -261,6 +293,12 @@ export default function FundReconcilePanel() {
             </Popconfirm>
           )}
         </Space>
+
+        {consistencyLoading && (
+          <Text type='tertiary' size='small'>
+            {t('正在校验账实一致性…')}
+          </Text>
+        )}
 
         {/* 自洽校验：不平几乎不是算错，而是有代码绕过流水表改了余额 */}
         {consistency && !consistency.has_baseline && (

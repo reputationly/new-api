@@ -122,6 +122,14 @@ func GetFundSummary(start, end int64) (*FundSummary, error) {
 //
 // 走 LOG_DB 而非 DB：日志可能被配置到独立库（common.LogSqlDSN），查错库会得到 0。
 func getFundConsumeStats(start, end int64) (*FundConsumeStats, error) {
+	// 读路径优先走按小时预聚合（model/fund_consume_hourly.go），只对边界零头小时
+	// 和尚未汇总的区间回查 logs；未汇总时 getFundConsumeStatsFromRollup 会整段走 live。
+	return getFundConsumeStatsFromRollup(start, end)
+}
+
+// getFundConsumeStatsLive 直接扫描 [start, end] 的 logs 净额聚合。
+// 它是 getFundConsumeStatsFromRollup 的边界回查与降级实现，也是汇总口径的事实来源。
+func getFundConsumeStatsLive(start, end int64) (*FundConsumeStats, error) {
 	var row struct {
 		TotalQuota     int64
 		PointsConsumed int64
@@ -146,24 +154,15 @@ func getFundConsumeStats(start, end int64) (*FundConsumeStats, error) {
 	// 排除项随资金来源增加而线性增长，已经是第二条了。再加第三条时应当把
 	// billing_source 提成独立索引列，改成「只统计 wallet/points_wallet」的白名单，
 	// 免得哪天新增来源漏改这里、对账静默报假不平。
-	if err := LOG_DB.Model(&Log{}).
-		Where("type IN ? AND created_at >= ? AND created_at <= ?",
-			[]int{LogTypeConsume, LogTypeRefund}, start, end).
-		Where("COALESCE(other, '') NOT LIKE ?", `%"billing_source":"subscription"%`).
-		Where("COALESCE(other, '') NOT LIKE ?", `%"billing_source":"entitlement"%`).
+	if err := fundConsumeLogsQuery(LOG_DB).
+		Where("logs.created_at >= ? AND logs.created_at <= ?", start, end).
 		// 现金部分**按行**算、截到 0，不能用总额相减：积分抵扣会向上取整到整积分
 		// （HybridFunding.roundUpToWholePoints，加速营销积分消耗），一笔 15000 的请求
 		// 可能扣掉 15069 的积分。那多出的 69 出自积分账户、不是现金，相减会得到 −69，
 		// 等于凭空给现金账户记了一笔入账——每次取整都让现金自洽多偏一点。
 		// 取整只在积分已经覆盖整笔时才可能发生（积分不够时先被扣光，取整拿不到多余的），
 		// 所以「积分 + 授信 > 消费额」只来自取整，按行截到 0 是精确的。
-		Select(fmt.Sprintf(
-			"COALESCE(SUM(CASE WHEN type = %[1]d THEN -quota ELSE quota END),0) as total_quota, "+
-				"COALESCE(SUM(CASE WHEN type = %[1]d THEN -points_consumed ELSE points_consumed END),0) as points_consumed, "+
-				"COALESCE(SUM(CASE WHEN type = %[1]d THEN -credit_consumed ELSE credit_consumed END),0) as credit_consumed, "+
-				"COALESCE(SUM((CASE WHEN type = %[1]d THEN -1 ELSE 1 END) * "+
-				"(CASE WHEN quota - points_consumed - credit_consumed > 0 THEN quota - points_consumed - credit_consumed ELSE 0 END)),0) as cash_consumed",
-			LogTypeRefund)).
+		Select(fundConsumeStatsAggregateSelect()).
 		Scan(&row).Error; err != nil {
 		return nil, err
 	}
@@ -473,6 +472,11 @@ func InitFundBaseline(operatorId int) (created int, err error) {
 			}
 			return nil
 		}).Error
+	if err == nil {
+		// 基线写入会让 summary 的流水与 consistency 的 has_baseline 同时变化，
+		// 不能让改前的缓存结果再撑一个 TTL。
+		PurgeFundReportCaches()
+	}
 	return created, err
 }
 

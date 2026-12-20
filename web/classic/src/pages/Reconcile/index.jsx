@@ -23,34 +23,47 @@ const STACKED_CARD_CLASS = '!h-auto !max-h-none';
 
 export default function ReconcilePage() {
   const { t } = useTranslation();
-  const u = useReconcileUpload();
-  const r = u.result;
   // 收入对账（收客户多少）与成本对账（付供应商多少）是两件正交的事，
   // 合在一页靠 tab 切换，顶层再看利润。默认落在收入侧：它是日常高频查看的。
   const [tab, setTab] = useState('revenue');
+  // 首次切到某个 tab 才挂载它；挂载后保持挂载（用样式隐藏），切回来不再重新请求。
+  const [visitedTabs, setVisitedTabs] = useState({ revenue: true });
 
-  // 套餐经营：套餐收入 vs 套餐内消耗的外采成本（履约率）
-  if (tab === 'plan') {
-    return (
-      <div className='mt-[60px] px-2 flex flex-col gap-3'>
-        <ReconcileTabs tab={tab} setTab={setTab} t={t} />
-        <PlanFulfillmentPanel />
-      </div>
-    );
-  }
-
-  if (tab !== 'cost') {
-    return (
-      <div className='mt-[60px] px-2 flex flex-col gap-3'>
-        <ReconcileTabs tab={tab} setTab={setTab} t={t} />
-        <FundReconcilePanel />
-      </div>
-    );
-  }
+  const changeTab = (key) => {
+    setTab(key);
+    setVisitedTabs((prev) => (prev[key] ? prev : { ...prev, [key]: true }));
+  };
 
   return (
     <div className='mt-[60px] px-2 flex flex-col gap-3'>
-      <ReconcileTabs tab={tab} setTab={setTab} t={t} />
+      <ReconcileTabs tab={tab} setTab={changeTab} t={t} />
+      {visitedTabs.revenue && (
+        <div className={tab === 'revenue' ? 'flex flex-col gap-3' : 'hidden'}>
+          <FundReconcilePanel />
+        </div>
+      )}
+      {visitedTabs.cost && (
+        <div className={tab === 'cost' ? 'flex flex-col gap-3' : 'hidden'}>
+          <CostReconcilePanel t={t} />
+        </div>
+      )}
+      {visitedTabs.plan && (
+        <div className={tab === 'plan' ? 'flex flex-col gap-3' : 'hidden'}>
+          <PlanFulfillmentPanel />
+        </div>
+      )}
+    </div>
+  );
+}
+
+// 成本对账面板：只有切到这个 tab 才挂载，渠道列表也才在这里加载。
+// 收入对账页不用渠道，但渠道列表是逐页串行翻的，之前每次打开对账页都会白拉。
+function CostReconcilePanel({ t }) {
+  const u = useReconcileUpload();
+  const r = u.result;
+
+  return (
+    <>
       <CardPro
         type='type1'
         className={STACKED_CARD_CLASS}
@@ -112,7 +125,7 @@ export default function ReconcilePage() {
           </CardPro>
         </>
       )}
-    </div>
+    </>
   );
 }
 

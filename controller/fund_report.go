@@ -48,7 +48,8 @@ func AdminFundSummary(c *gin.Context) {
 	if !ok {
 		return
 	}
-	summary, err := model.GetFundSummary(start, end)
+	// refresh=1 跳过服务端短缓存（页面上的「刷新」按钮）；普通打开走 30s 缓存。
+	summary, err := model.GetFundSummaryCached(start, end, c.Query("refresh") == "1")
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -77,7 +78,8 @@ func AdminPlanFulfillment(c *gin.Context) {
 //
 // 不平几乎不是算错，而是有代码绕过流水表直接改了余额——这是发现此类 bug 最早的信号。
 func AdminFundConsistency(c *gin.Context) {
-	report, err := model.CheckFundConsistency()
+	// 该结果与页面选择的时间范围无关，60s 内的重复打开直接复用，避免重复扫日志。
+	report, err := model.GetFundConsistencyCached(c.Query("refresh") == "1")
 	if err != nil {
 		common.ApiError(c, err)
 		return

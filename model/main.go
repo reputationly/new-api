@@ -290,6 +290,8 @@ func migrateDB() error {
 		&BossVolcanoBillDaily{},
 		&GroupStatsHourly{},
 		&GroupStatsMeta{},
+		&FundConsumeHourly{},
+		&FundConsumeMeta{},
 		&Task{},
 		&Model{},
 		&Vendor{},
