@@ -79,20 +79,23 @@ func GetBossDashboardOverview(c *gin.Context) {
 		return
 	}
 	volcanoDataEndDate := ""
-	if volcano.CompleteThrough != "" {
+	volcanoDataStartDate := ""
+	if volcano.CompleteThrough != "" && volcano.CompleteFrom != "" {
 		volcanoDataEndDate = volcano.CompleteThrough
-		if volcanoDataEndDate > volcanoQueryEndDate {
-			volcanoDataEndDate = volcanoQueryEndDate
+		if volcanoDataEndDate > yesterday {
+			volcanoDataEndDate = yesterday
 		}
+		volcanoDataStartDate = volcano.CompleteFrom
 	}
 
 	common.ApiSuccess(c, gin.H{
-		"range":                 r,
-		"new_api":               newAPI,
-		"silicon":               silicon,
-		"volcano":               volcano,
-		"today":                 today,
-		"volcano_data_end_date": volcanoDataEndDate,
+		"range":                   r,
+		"new_api":                 newAPI,
+		"silicon":                 silicon,
+		"volcano":                 volcano,
+		"today":                   today,
+		"volcano_data_start_date": volcanoDataStartDate,
+		"volcano_data_end_date":   volcanoDataEndDate,
 		"totals": gin.H{
 			"total_tokens":  newAPI.NonVolcano.TotalTokens + silicon.TotalTokens + volcano.TotalTokens,
 			"request_count": newAPI.NonVolcano.RequestCount + silicon.RequestCount + volcano.RequestCount,
@@ -162,25 +165,25 @@ func UpdateBossDashboardConfig(c *gin.Context) {
 }
 
 type bossSiliconIngestRow struct {
-	ChannelId             int    `json:"channel_id"`
+	ChannelId             *int   `json:"channel_id"`
 	ChannelName           string `json:"channel_name"`
-	ChannelModelId        int    `json:"channel_model_id"`
+	ChannelModelId        *int   `json:"channel_model_id"`
 	ChannelModelName      string `json:"channel_model_name"`
 	ChannelModelLabel     string `json:"channel_model_label"`
-	RequestCount          int64  `json:"request_count"`
-	SuccessCount          int64  `json:"success_count"`
-	FailureCount          int64  `json:"failure_count"`
-	InputTokens           int64  `json:"input_tokens"`
-	CachedInputTokens     int64  `json:"cached_input_tokens"`
-	UncachedInputTokens   int64  `json:"uncached_input_tokens"`
-	OutputTokens          int64  `json:"output_tokens"`
-	OutputReasoningTokens int64  `json:"output_reasoning_tokens"`
-	TotalTokens           int64  `json:"total_tokens"`
+	RequestCount          *int64 `json:"request_count"`
+	SuccessCount          *int64 `json:"success_count"`
+	FailureCount          *int64 `json:"failure_count"`
+	InputTokens           *int64 `json:"input_tokens"`
+	CachedInputTokens     *int64 `json:"cached_input_tokens"`
+	UncachedInputTokens   *int64 `json:"uncached_input_tokens"`
+	OutputTokens          *int64 `json:"output_tokens"`
+	OutputReasoningTokens *int64 `json:"output_reasoning_tokens"`
+	TotalTokens           *int64 `json:"total_tokens"`
 }
 
 type bossSiliconIngestDay struct {
-	Date string                 `json:"date"`
-	Rows []bossSiliconIngestRow `json:"rows"`
+	Date string                  `json:"date"`
+	Rows *[]bossSiliconIngestRow `json:"rows"`
 }
 
 type bossSiliconIngestRequest struct {
@@ -188,16 +191,22 @@ type bossSiliconIngestRequest struct {
 }
 
 func bossSiliconRowIsValid(row bossSiliconIngestRow) bool {
-	if row.ChannelId < 0 || row.ChannelModelId < 0 {
+	if row.ChannelId == nil || row.ChannelModelId == nil ||
+		row.RequestCount == nil || row.SuccessCount == nil || row.FailureCount == nil ||
+		row.InputTokens == nil || row.CachedInputTokens == nil || row.UncachedInputTokens == nil ||
+		row.OutputTokens == nil || row.OutputReasoningTokens == nil || row.TotalTokens == nil {
 		return false
 	}
-	values := []int64{
+	if *row.ChannelId < 0 || *row.ChannelModelId < 0 {
+		return false
+	}
+	values := []*int64{
 		row.RequestCount, row.SuccessCount, row.FailureCount,
 		row.InputTokens, row.CachedInputTokens, row.UncachedInputTokens,
 		row.OutputTokens, row.OutputReasoningTokens, row.TotalTokens,
 	}
 	for _, v := range values {
-		if v < 0 {
+		if *v < 0 {
 			return false
 		}
 	}
@@ -236,32 +245,37 @@ func IngestBossSiliconUsage(c *gin.Context) {
 			return
 		}
 		seenDays[day.Date] = struct{}{}
-		if len(day.Rows) > 5000 {
+		if day.Rows == nil {
+			common.ApiErrorMsg(c, fmt.Sprintf("%s 缺少 rows 数组（空消耗请显式传 []）", day.Date))
+			return
+		}
+		dayRows := *day.Rows
+		if len(dayRows) > 5000 {
 			common.ApiErrorMsg(c, "单日渠道模型行数不能超过 5000")
 			return
 		}
-		rows := make([]model.BossSiliconUsageDaily, 0, len(day.Rows))
-		for j := range day.Rows {
-			row := day.Rows[j]
+		rows := make([]model.BossSiliconUsageDaily, 0, len(dayRows))
+		for j := range dayRows {
+			row := dayRows[j]
 			if !bossSiliconRowIsValid(row) {
 				common.ApiErrorMsg(c, fmt.Sprintf("%s 第 %d 行包含非法数值", day.Date, j+1))
 				return
 			}
 			rows = append(rows, model.BossSiliconUsageDaily{
-				ChannelId:             row.ChannelId,
+				ChannelId:             *row.ChannelId,
 				ChannelName:           row.ChannelName,
-				ChannelModelId:        row.ChannelModelId,
+				ChannelModelId:        *row.ChannelModelId,
 				ChannelModelName:      row.ChannelModelName,
 				ChannelModelLabel:     row.ChannelModelLabel,
-				RequestCount:          row.RequestCount,
-				SuccessCount:          row.SuccessCount,
-				FailureCount:          row.FailureCount,
-				InputTokens:           row.InputTokens,
-				CachedInputTokens:     row.CachedInputTokens,
-				UncachedInputTokens:   row.UncachedInputTokens,
-				OutputTokens:          row.OutputTokens,
-				OutputReasoningTokens: row.OutputReasoningTokens,
-				TotalTokens:           row.TotalTokens,
+				RequestCount:          *row.RequestCount,
+				SuccessCount:          *row.SuccessCount,
+				FailureCount:          *row.FailureCount,
+				InputTokens:           *row.InputTokens,
+				CachedInputTokens:     *row.CachedInputTokens,
+				UncachedInputTokens:   *row.UncachedInputTokens,
+				OutputTokens:          *row.OutputTokens,
+				OutputReasoningTokens: *row.OutputReasoningTokens,
+				TotalTokens:           *row.TotalTokens,
 			})
 		}
 		totalRows += len(rows)

@@ -17,6 +17,8 @@
 - **new-api**：直接聚合 `logs` 里 `type = consume` 的记录，按 `prompt_tokens` /
   `completion_tokens` / `quota` / 行数出总量和按日趋势。不能使用 `quota_data`：
   该表只有用户、模型和小时维度，没有 `channel_id`，无法把火山渠道剔掉。
+  其中 `request_count` 实际是 `LogTypeConsume` 日志行数：异步任务的差额结算可能追加消费日志，
+  不等价于真实请求次数，因此界面按「调用/消费记录数」展示。
 - **火山渠道剔除**：只剔除管理员在「火山渠道名单」里勾选的渠道 ID，不按渠道类型猜。
   这是为了让类似 OpenAI 兼容类型的渠道也能由管理员决定算不算火山。
   注意 `GetBossNewAPIUsage` 用一条 SQL 同时算出全量和名单小计，再做差；
@@ -31,6 +33,8 @@
   加入 crontab，环境变量放在仓库外。同步器按北京时间切日，cron 的机器时区不影响日期口径。
   入库会为每个上报日期（即使 `rows` 为空）写一条 `boss_silicon_sync_days` 覆盖记录，
   因此零消耗与未同步可以区分；查询按日返回 `synced`，未同步日期在明细中显示“未同步”。
+  入库接口要求 `rows` 字段显式存在且必须是数组，缺失、`null`、非法数字或非整数都会被拒绝；
+  同步器也会对上游每个数字字段做非空、非负整数校验，异常时整轮失败且不覆盖旧快照。
 - **火山账户**：用户确认只统计方舟大模型相关费用，Token 与金额都要，且可能多个账户。
   账户级数据包含直接使用火山官方 API Key（绕过 new-api）的消耗，因此总量用账户级官方数据，
   new-api 里同时调用火山的渠道要从 new-api 汇总中剔除，避免重复。
@@ -45,15 +49,22 @@
   - 账户身份不用手填：`GetInferenceUsage` 返回的官方 AccountID 会自动绑定到本地账户，
     `account_id` 唯一索引阻止同一火山账号被多个 AK 重复统计；更新 AK/SK 后先置
     `identity_pending`，下一次同步必须返回同一个 AccountID，否则不写入快照。
+    凭证更新会递增 `credential_version`；同步任务拿锁后重新读取账户，并在带行锁的快照写入
+    事务中校验版本。若期间账户被编辑或删除，旧任务以 `ErrBossVolcanoAccountChanged` 失败，
+    不能写入用量、账单、同步时间或覆盖新凭证状态。
   - 看板统一按 T+1 口径展示：今天不纳入火山引擎汇总，选择「今天」时火山引擎为空并显示 T+1 提示。
     “完整统计到”由最近一次用量和账单都成功的同步时间推断：取两者中较早的北京时间日期再减一天，
-    只有不晚于这一天的快照才进入汇总。尚未在自然日结束后成功同步的日期会从汇总中隐藏并提示；
-    如果启用账户没有完整同步记录，`volcano_data_end_date` 为空。
-  - 上游响应会校验 `Fields`、`DataCount`、账单 `List`、`NextToken` 和数字字段；
+    只有不晚于这一天的快照才进入汇总。每个账户还保存用量/账单各自的覆盖起点；
+    顶部、每日趋势和启用账户明细统一使用所有启用账户共同完整的 `[complete_from, complete_through]`。
+    任一启用账户缺少覆盖起点或完整截止日时，这两个字段为空，顶部不展示可能误导的“完整”数字并提示。
+    停用账户不进入合计，单独查看时使用自己的覆盖区间。
+  - 上游响应会校验 `Fields`、`DataCount`、账单 `List`、`NextToken`、每页 `Total` 与累计原始行数、
+    重复游标、跨 31 天切片的 AccountID 一致性，以及返回日期必须属于当前请求切片；
     结构异常或解析失败时该次同步报错，不会用空数组覆盖已有快照。
   - 主节点每天北京时间 08:00 自动同步所有启用账户；节点在 08:00 后启动时，如果有启用账户
-    当天还没有完成用量和账单同步（或身份待验证），会补跑一次。手动同步入口仍保留，
-    同一账户的自动/手动同步用进程内锁串行。
+    当天还没有完成用量和账单同步（或身份待验证），会补跑一次。若主同步有失败账户，
+    北京时间 08:15 和 09:00 只重试这些失败账户，不重复请求已经成功的账户。手动同步入口仍保留，
+    同一进程内用账户锁串行；跨副本依靠 `credential_version` 条件写保证旧任务不能覆盖新状态。
 
 ## 已实现
 
@@ -73,7 +84,11 @@
 - 数据表 `boss_silicon_usage_daily`，唯一键 `(stat_date, channel_id, channel_model_id)`；
   `boss_silicon_sync_days` 记录每个成功覆盖的自然日及其同步时间、行数。
 - 数据表 `boss_volcano_accounts`、`boss_volcano_usage_daily`、`boss_volcano_bill_daily`；
-  火山日表唯一键 `(account_ref_id, stat_date)`。
+  火山日表唯一键 `(account_ref_id, stat_date)`。账户表还保存 `credential_version`、
+  `usage_coverage_start`、`bill_coverage_start`，用于并发版本校验和历史覆盖提示。
+- 旧版看板升级兼容：建唯一索引前先把重复/空 `account_id` 临时改为唯一占位值，
+  AutoMigrate 完成后再规范化为 NULL；旧账户和快照不删除，重复绑定中保留最早账户、
+  其余停用并提示管理员核对。
 - 火山 SK 用 `BOSS_DASHBOARD_ENCRYPT_KEY`（64 位 hex）加密落库；未设置时从 `CryptoSecret` 派生。
 - `scripts/boss-silinex-sync/`：独立同步器，环境变量保存账密，`--days=N`、`--dry-run`。
 - 火山每日同步由 new-api 主节点内置任务触发（`common.IsMasterNode`），不依赖 cron 或管理员

@@ -181,7 +181,13 @@ func UpdateBossVolcanoAccount(c *gin.Context) {
 		updates["enabled"] = *req.Enabled
 	}
 	if len(updates) > 0 {
-		if err := model.UpdateBossVolcanoAccount(id, updates); err != nil {
+		var err error
+		if credentialsChanged {
+			err = model.UpdateBossVolcanoAccountCredentials(id, updates)
+		} else {
+			err = model.UpdateBossVolcanoAccount(id, updates)
+		}
+		if err != nil {
 			common.ApiError(c, err)
 			return
 		}
@@ -252,11 +258,23 @@ func syncBossVolcanoAccount(ctx context.Context, account *model.BossVolcanoAccou
 	unlock := lockBossVolcanoAccountSync(account.Id)
 	defer unlock()
 
+	// 账户可能是在等锁期间被编辑或删除；必须在拿到锁之后重新读取，
+	// 后面的所有写入都携带 credentialVersion 做数据库条件更新。
+	fresh, err := model.GetBossVolcanoAccount(account.Id)
+	if err != nil {
+		return fmt.Errorf("火山账户不存在或已被删除")
+	}
+	account = fresh
+	credentialVersion := account.CredentialVersion
+	setSyncError := func(err error) {
+		_ = model.SetBossVolcanoSyncErrorForVersion(account.Id, credentialVersion, trimBossVolcanoSyncError(err))
+	}
+
 	startDate, endDate := bossVolcanoSyncRange()
 	secret, err := common.DecryptBossVolcanoSecret(account.SecretAccessKey)
 	if err != nil {
 		msg := "无法解密该账户的 Secret Access Key，请检查 BOSS_DASHBOARD_ENCRYPT_KEY 或重新填写 SK"
-		_ = model.SetBossVolcanoSyncError(account.Id, msg)
+		_ = model.SetBossVolcanoSyncErrorForVersion(account.Id, credentialVersion, msg)
 		return errors.New(msg)
 	}
 	client := newBossVolcanoClient(account.AccessKeyId, secret)
@@ -273,7 +291,7 @@ func syncBossVolcanoAccount(ctx context.Context, account *model.BossVolcanoAccou
 		errs = append(errs, fmt.Errorf("Token 用量：%w", usageErr))
 		identityVerified = false
 	} else if accountId != "" && account.AccountIdValue() == "" {
-		if err := model.BindBossVolcanoAccountIdentity(account.Id, accountId); err != nil {
+		if err := model.BindBossVolcanoAccountIdentity(account.Id, accountId, credentialVersion); err != nil {
 			usageErr = err
 			errs = append(errs, fmt.Errorf("确认火山账户身份：%w", err))
 			identityVerified = false
@@ -283,7 +301,7 @@ func syncBossVolcanoAccount(ctx context.Context, account *model.BossVolcanoAccou
 			identityVerified = true
 		}
 	} else if accountId != "" && account.IdentityPending {
-		if err := model.UpdateBossVolcanoAccount(account.Id, map[string]any{"identity_pending": false}); err != nil {
+		if err := model.ConfirmBossVolcanoAccountIdentity(account.Id, credentialVersion); err != nil {
 			usageErr = fmt.Errorf("更新火山账户身份验证状态：%w", err)
 			errs = append(errs, usageErr)
 			identityVerified = false
@@ -308,10 +326,13 @@ func syncBossVolcanoAccount(ctx context.Context, account *model.BossVolcanoAccou
 				RequestCount: d.RequestCount,
 			})
 		}
-		if err := model.ReplaceBossVolcanoUsage(account.Id, startDate, endDate, rows); err != nil {
+		if err := model.ReplaceBossVolcanoUsageForSync(account.Id, credentialVersion, startDate, endDate, rows); err != nil {
 			errs = append(errs, fmt.Errorf("保存 Token 用量：%w", err))
-		} else if err := model.SetBossVolcanoUsageSynced(account.Id, common.GetTimestamp()); err != nil {
-			errs = append(errs, fmt.Errorf("更新 Token 同步状态：%w", err))
+			if errors.Is(err, model.ErrBossVolcanoAccountChanged) {
+				joined := errors.Join(errs...)
+				setSyncError(joined)
+				return joined
+			}
 		}
 	}
 
@@ -320,7 +341,7 @@ func syncBossVolcanoAccount(ctx context.Context, account *model.BossVolcanoAccou
 			errs = append(errs, errors.New("火山账户身份尚未验证，本次未同步账单"))
 		}
 		joined := errors.Join(errs...)
-		_ = model.SetBossVolcanoSyncError(account.Id, trimBossVolcanoSyncError(joined))
+		setSyncError(joined)
 		return joined
 	}
 
@@ -333,19 +354,17 @@ func syncBossVolcanoAccount(ctx context.Context, account *model.BossVolcanoAccou
 			d := billDays[i]
 			rows = append(rows, model.BossVolcanoBillDaily{StatDate: d.StatDate, AmountMicros: d.AmountMicros})
 		}
-		if err := model.ReplaceBossVolcanoBill(account.Id, startDate, endDate, rows); err != nil {
+		if err := model.ReplaceBossVolcanoBillForSync(account.Id, credentialVersion, startDate, endDate, rows); err != nil {
 			errs = append(errs, fmt.Errorf("保存方舟金额：%w", err))
-		} else if err := model.SetBossVolcanoBillSynced(account.Id, common.GetTimestamp()); err != nil {
-			errs = append(errs, fmt.Errorf("更新金额同步状态：%w", err))
 		}
 	}
 
 	if len(errs) > 0 {
 		joined := errors.Join(errs...)
-		_ = model.SetBossVolcanoSyncError(account.Id, trimBossVolcanoSyncError(joined))
+		setSyncError(joined)
 		return joined
 	}
-	_ = model.SetBossVolcanoSyncError(account.Id, "")
+	_ = model.SetBossVolcanoSyncErrorForVersion(account.Id, credentialVersion, "")
 	return nil
 }
 
@@ -374,34 +393,45 @@ func SyncBossVolcanoAccount(c *gin.Context) {
 func SyncBossVolcanoAccounts(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Minute)
 	defer cancel()
-	successes, failures, err := syncEnabledBossVolcanoAccounts(ctx)
+	result, err := syncEnabledBossVolcanoAccounts(ctx, nil)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	if len(failures) > 0 {
-		common.ApiErrorMsg(c, strings.Join(failures, "\n"))
+	if len(result.failures) > 0 {
+		common.ApiErrorMsg(c, strings.Join(result.failures, "\n"))
 		return
 	}
-	common.ApiSuccess(c, gin.H{"successes": successes})
+	common.ApiSuccess(c, gin.H{"successes": result.successes})
 }
 
-func syncEnabledBossVolcanoAccounts(ctx context.Context) (int, []string, error) {
+type bossVolcanoSyncResult struct {
+	successes int
+	failedIDs []int
+	failures  []string
+}
+
+func syncEnabledBossVolcanoAccounts(ctx context.Context, onlyIDs map[int]struct{}) (bossVolcanoSyncResult, error) {
 	accounts, err := model.ListBossVolcanoAccounts()
 	if err != nil {
-		return 0, nil, err
+		return bossVolcanoSyncResult{}, err
 	}
-	failures := make([]string, 0)
-	successes := 0
+	result := bossVolcanoSyncResult{}
 	for i := range accounts {
 		if !accounts[i].Enabled {
 			continue
 		}
+		if onlyIDs != nil {
+			if _, ok := onlyIDs[accounts[i].Id]; !ok {
+				continue
+			}
+		}
 		if err := syncBossVolcanoAccount(ctx, &accounts[i]); err != nil {
-			failures = append(failures, accounts[i].Name+"："+err.Error())
+			result.failedIDs = append(result.failedIDs, accounts[i].Id)
+			result.failures = append(result.failures, accounts[i].Name+"："+err.Error())
 			continue
 		}
-		successes++
+		result.successes++
 	}
-	return successes, failures, nil
+	return result, nil
 }

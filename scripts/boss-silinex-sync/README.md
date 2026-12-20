@@ -58,6 +58,8 @@ node sync.mjs --days=30
 ## 常见问题
 
 - **401 / 返回 HTML**：登录会话失效或上游接口变了，脚本会直接失败，不会用空数据覆盖已有快照。
+- **上游字段异常**：`channel-statistics` 返回的任何数字字段缺失、为空或不是非负整数时，
+  整轮同步失败并写日志，不会把异常值当作 0 写入 new-api。
 - **找不到 Chromium**：执行 `npm run install-browser`，或设置 `BOSS_SILICON_CHROMIUM_PATH` 指向已安装的浏览器。
 - **new-api 入库失败**：确认 new-api 与同步器使用相同的 `BOSS_DASHBOARD_SYNC_TOKEN`，且 `NEW_API_BASE_URL` 指向实际服务。
 - **面板只显示“暂无数据”**：确认当前账号在面板里确实有对应日期的调用量；`observability` 页当前上游会报 `metricstore_not_exist`，同步器没有使用它。

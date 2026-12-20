@@ -265,6 +265,9 @@ func migrateDB() error {
 	if err := migrateTokenModelLimitsToText(); err != nil {
 		return err
 	}
+	if err := prepareBossVolcanoAccountIdentityMigration(DB); err != nil {
+		return err
+	}
 
 	err := DB.AutoMigrate(
 		&Channel{},
@@ -332,6 +335,9 @@ func migrateDB() error {
 		&ArkAssetAuditLog{},
 	)
 	if err != nil {
+		return err
+	}
+	if err := finishBossVolcanoAccountIdentityMigration(DB); err != nil {
 		return err
 	}
 	if common.UsingSQLite {
@@ -732,6 +738,9 @@ func migrateVideoR2VACapabilityRename() error {
 }
 
 func migrateDBFast() error {
+	if err := prepareBossVolcanoAccountIdentityMigration(DB); err != nil {
+		return err
+	}
 
 	var wg sync.WaitGroup
 
@@ -815,6 +824,9 @@ func migrateDBFast() error {
 		if err != nil {
 			return err
 		}
+	}
+	if err := finishBossVolcanoAccountIdentityMigration(DB); err != nil {
+		return err
 	}
 	if common.UsingSQLite {
 		if err := ensureSubscriptionPlanTableSQLite(); err != nil {

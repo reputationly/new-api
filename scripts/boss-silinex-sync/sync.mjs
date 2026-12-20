@@ -40,9 +40,21 @@ function dateStringDaysAgo(baseDateString, daysAgo) {
   return date.toISOString().slice(0, 10);
 }
 
-function toInt(value) {
+function toInt(value, field) {
+  if (value === null || value === undefined) {
+    throw new Error(`${field} 缺失`);
+  }
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    throw new Error(`${field} 不是数字：${String(value)}`);
+  }
+  if (typeof value === 'string' && value.trim() === '') {
+    throw new Error(`${field} 为空`);
+  }
   const n = Number(value);
-  return Number.isFinite(n) && n > 0 ? Math.trunc(n) : 0;
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < 0) {
+    throw new Error(`${field} 不是非负整数：${String(value)}`);
+  }
+  return n;
 }
 
 function toText(value) {
@@ -138,26 +150,37 @@ async function fetchDay(context, baseUrl, date) {
   if (!Array.isArray(payload.data)) {
     throw new Error(`硅基接口响应缺少 data 数组（${date}）`);
   }
-  return payload.data.map((row) => {
-    const inputTokens = toInt(row.inputTokens);
-    const outputTokens = toInt(row.outputTokens);
-    return {
-      channel_id: toInt(row.channelId),
-      channel_name: toText(row.channelName),
-      channel_model_id: toInt(row.channelModelId),
-      channel_model_name: toText(row.channelModelName),
-      channel_model_label: toText(row.channelModelLabel),
-      request_count: toInt(row.requestCount),
-      success_count: toInt(row.successCount),
-      failure_count: toInt(row.failureCount),
-      input_tokens: inputTokens,
-      cached_input_tokens: toInt(row.cachedInputTokens),
-      uncached_input_tokens: toInt(row.uncachedInputTokens),
-      output_tokens: outputTokens,
-      output_reasoning_tokens: toInt(row.outputReasoningTokens),
-      total_tokens: toInt(row.totalTokens) || inputTokens + outputTokens,
-    };
-  });
+  try {
+    return payload.data.map((row) => {
+      const inputTokens = toInt(row.inputTokens, 'inputTokens');
+      const outputTokens = toInt(row.outputTokens, 'outputTokens');
+      const totalTokens = toInt(row.totalTokens, 'totalTokens');
+      return {
+        channel_id: toInt(row.channelId, 'channelId'),
+        channel_name: toText(row.channelName),
+        channel_model_id: toInt(row.channelModelId, 'channelModelId'),
+        channel_model_name: toText(row.channelModelName),
+        channel_model_label: toText(row.channelModelLabel),
+        request_count: toInt(row.requestCount, 'requestCount'),
+        success_count: toInt(row.successCount, 'successCount'),
+        failure_count: toInt(row.failureCount, 'failureCount'),
+        input_tokens: inputTokens,
+        cached_input_tokens: toInt(row.cachedInputTokens, 'cachedInputTokens'),
+        uncached_input_tokens: toInt(
+          row.uncachedInputTokens,
+          'uncachedInputTokens',
+        ),
+        output_tokens: outputTokens,
+        output_reasoning_tokens: toInt(
+          row.outputReasoningTokens,
+          'outputReasoningTokens',
+        ),
+        total_tokens: totalTokens || inputTokens + outputTokens,
+      };
+    });
+  } catch (error) {
+    throw new Error(`硅基接口 ${date} 数据异常：${error.message}`);
+  }
 }
 
 function chunk(items, size) {

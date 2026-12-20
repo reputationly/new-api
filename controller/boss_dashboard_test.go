@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -73,8 +74,8 @@ func TestIngestBossSiliconUsageStoresAndReplaces(t *testing.T) {
 	db := setupBossDashboardTestDB(t)
 
 	payload := `{"days":[{"date":"2098-03-01","rows":[
-		{"channel_id":11,"channel_name":"ch-a","channel_model_id":1,"channel_model_name":"model-a","channel_model_label":"Model A","request_count":10,"success_count":9,"failure_count":1,"input_tokens":100,"cached_input_tokens":30,"uncached_input_tokens":70,"output_tokens":20,"total_tokens":120},
-		{"channel_id":12,"channel_name":"ch-b","channel_model_id":2,"channel_model_name":"model-b","channel_model_label":"Model B","request_count":5,"input_tokens":50,"output_tokens":10,"total_tokens":60}
+		{"channel_id":11,"channel_name":"ch-a","channel_model_id":1,"channel_model_name":"model-a","channel_model_label":"Model A","request_count":10,"success_count":9,"failure_count":1,"input_tokens":100,"cached_input_tokens":30,"uncached_input_tokens":70,"output_tokens":20,"output_reasoning_tokens":0,"total_tokens":120},
+		{"channel_id":12,"channel_name":"ch-b","channel_model_id":2,"channel_model_name":"model-b","channel_model_label":"Model B","request_count":5,"success_count":5,"failure_count":0,"input_tokens":50,"cached_input_tokens":0,"uncached_input_tokens":50,"output_tokens":10,"output_reasoning_tokens":0,"total_tokens":60}
 	]}]}`
 	rec := callBossDashboardHandler(t, http.MethodPost, IngestBossSiliconUsage, "/", payload)
 	require.Equal(t, http.StatusOK, rec.Code)
@@ -89,9 +90,20 @@ func TestIngestBossSiliconUsageStoresAndReplaces(t *testing.T) {
 	require.Equal(t, int64(30), rows[0].CachedInputTokens)
 	require.NotZero(t, rows[0].SyncedAt)
 
+	// 缺少 rows 或显式 null 不能被当成“零消耗”，必须拒绝并保留旧快照。
+	for _, invalid := range []string{
+		`{"days":[{"date":"2098-03-01"}]}`,
+		`{"days":[{"date":"2098-03-01","rows":null}]}`,
+	} {
+		rec = callBossDashboardHandler(t, http.MethodPost, IngestBossSiliconUsage, "/", invalid)
+		require.Equal(t, false, mustJSONSuccess(t, rec.Body.String()))
+		require.NoError(t, db.Where("stat_date = ?", "2098-03-01").Find(&rows).Error)
+		require.Len(t, rows, 2)
+	}
+
 	// 再传更少的一行：应整日替换，旧行不能保留。
 	replacement := `{"days":[{"date":"2098-03-01","rows":[
-		{"channel_id":11,"channel_name":"ch-a","channel_model_id":1,"channel_model_name":"model-a","channel_model_label":"Model A","request_count":1,"input_tokens":5,"output_tokens":2,"total_tokens":7}
+		{"channel_id":11,"channel_name":"ch-a","channel_model_id":1,"channel_model_name":"model-a","channel_model_label":"Model A","request_count":1,"success_count":1,"failure_count":0,"input_tokens":5,"cached_input_tokens":0,"uncached_input_tokens":5,"output_tokens":2,"output_reasoning_tokens":0,"total_tokens":7}
 	]}]}`
 	rec = callBossDashboardHandler(t, http.MethodPost, IngestBossSiliconUsage, "/", replacement)
 	require.Equal(t, true, mustJSONSuccess(t, rec.Body.String()))
@@ -114,6 +126,8 @@ func TestIngestBossSiliconUsageRejectsInvalidPayload(t *testing.T) {
 		`{}`,
 		`{"days":[{"date":"not-a-date","rows":[]}]}`,
 		`{"days":[{"date":"2098-04-01","rows":[{"channel_id":1,"total_tokens":-1}]}]}`,
+		`{"days":[{"date":"2098-04-01","rows":[{"channel_id":1,"channel_model_id":1,"request_count":1,"success_count":1,"failure_count":0,"input_tokens":5,"cached_input_tokens":0,"uncached_input_tokens":5,"output_tokens":2,"output_reasoning_tokens":0,"total_tokens":"bad"}]}]}`,
+		`{"days":[{"date":"2098-04-01","rows":[{"channel_id":1,"channel_model_id":1,"request_count":1,"success_count":1,"failure_count":0,"input_tokens":5,"cached_input_tokens":0,"uncached_input_tokens":5,"output_tokens":2,"total_tokens":7}]}]}`,
 		`{"days":[{"date":"2098-04-01","rows":[]},{"date":"2098-04-01","rows":[]}]}`,
 	}
 	for _, c := range cases {
@@ -163,12 +177,13 @@ func TestGetBossDashboardOverviewCombinesSources(t *testing.T) {
 				EndDate   string `json:"end_date"`
 				Days      int    `json:"days"`
 			} `json:"range"`
-			NewAPI             *model.BossNewAPIUsage    `json:"new_api"`
-			Silicon            *model.BossSiliconUsage   `json:"silicon"`
-			Volcano            *model.BossVolcanoSummary `json:"volcano"`
-			Today              string                    `json:"today"`
-			VolcanoDataEndDate string                    `json:"volcano_data_end_date"`
-			Totals             struct {
+			NewAPI               *model.BossNewAPIUsage    `json:"new_api"`
+			Silicon              *model.BossSiliconUsage   `json:"silicon"`
+			Volcano              *model.BossVolcanoSummary `json:"volcano"`
+			Today                string                    `json:"today"`
+			VolcanoDataStartDate string                    `json:"volcano_data_start_date"`
+			VolcanoDataEndDate   string                    `json:"volcano_data_end_date"`
+			Totals               struct {
 				TotalTokens  int64 `json:"total_tokens"`
 				RequestCount int64 `json:"request_count"`
 				AmountMicros int64 `json:"amount_micros"`
@@ -224,10 +239,11 @@ func TestGetBossDashboardOverviewDefersVolcanoDataForToday(t *testing.T) {
 				StartDate string `json:"start_date"`
 				EndDate   string `json:"end_date"`
 			} `json:"range"`
-			Volcano            *model.BossVolcanoSummary `json:"volcano"`
-			Today              string                    `json:"today"`
-			VolcanoDataEndDate string                    `json:"volcano_data_end_date"`
-			Totals             struct {
+			Volcano              *model.BossVolcanoSummary `json:"volcano"`
+			Today                string                    `json:"today"`
+			VolcanoDataStartDate string                    `json:"volcano_data_start_date"`
+			VolcanoDataEndDate   string                    `json:"volcano_data_end_date"`
+			Totals               struct {
 				TotalTokens int64 `json:"total_tokens"`
 			} `json:"totals"`
 		}
@@ -239,10 +255,11 @@ func TestGetBossDashboardOverviewDefersVolcanoDataForToday(t *testing.T) {
 					StartDate string `json:"start_date"`
 					EndDate   string `json:"end_date"`
 				} `json:"range"`
-				Volcano            *model.BossVolcanoSummary `json:"volcano"`
-				Today              string                    `json:"today"`
-				VolcanoDataEndDate string                    `json:"volcano_data_end_date"`
-				Totals             struct {
+				Volcano              *model.BossVolcanoSummary `json:"volcano"`
+				Today                string                    `json:"today"`
+				VolcanoDataStartDate string                    `json:"volcano_data_start_date"`
+				VolcanoDataEndDate   string                    `json:"volcano_data_end_date"`
+				Totals               struct {
 					TotalTokens int64 `json:"total_tokens"`
 				} `json:"totals"`
 			}
@@ -289,8 +306,10 @@ func TestGetBossDashboardOverviewHidesNotYetCompletedVolcanoDay(t *testing.T) {
 	old := now.AddDate(0, 0, -1)
 	partial := time.Date(old.Year(), old.Month(), old.Day(), 15, 0, 0, 0, loc).Unix()
 	require.NoError(t, model.UpdateBossVolcanoAccount(account.Id, map[string]any{
-		"usage_synced_at": partial,
-		"bill_synced_at":  partial,
+		"usage_synced_at":      partial,
+		"bill_synced_at":       partial,
+		"usage_coverage_start": dayBefore,
+		"bill_coverage_start":  dayBefore,
 	}))
 
 	rec := callBossDashboardHandler(t, http.MethodGet, GetBossDashboardOverview,
@@ -298,10 +317,11 @@ func TestGetBossDashboardOverviewHidesNotYetCompletedVolcanoDay(t *testing.T) {
 	var resp struct {
 		Success bool `json:"success"`
 		Data    struct {
-			Volcano            *model.BossVolcanoSummary `json:"volcano"`
-			Today              string                    `json:"today"`
-			VolcanoDataEndDate string                    `json:"volcano_data_end_date"`
-			Totals             struct {
+			Volcano              *model.BossVolcanoSummary `json:"volcano"`
+			Today                string                    `json:"today"`
+			VolcanoDataStartDate string                    `json:"volcano_data_start_date"`
+			VolcanoDataEndDate   string                    `json:"volcano_data_end_date"`
+			Totals               struct {
 				TotalTokens  int64 `json:"total_tokens"`
 				AmountMicros int64 `json:"amount_micros"`
 			} `json:"totals"`
@@ -310,6 +330,7 @@ func TestGetBossDashboardOverviewHidesNotYetCompletedVolcanoDay(t *testing.T) {
 	require.NoError(t, common.UnmarshalJsonStr(rec.Body.String(), &resp))
 	require.True(t, resp.Success)
 	require.Equal(t, today, resp.Data.Today)
+	require.Equal(t, dayBefore, resp.Data.VolcanoDataStartDate)
 	require.Equal(t, dayBefore, resp.Data.VolcanoDataEndDate)
 	require.Equal(t, int64(50), resp.Data.Volcano.TotalTokens)
 	require.Equal(t, int64(1_000_000), resp.Data.Volcano.AmountMicros)
@@ -396,8 +417,10 @@ func setBossVolcanoTestSyncedAt(t *testing.T, id int, date string) {
 	require.NoError(t, err)
 	ts := day.Add(8 * time.Hour).Unix()
 	require.NoError(t, model.UpdateBossVolcanoAccount(id, map[string]any{
-		"usage_synced_at": ts,
-		"bill_synced_at":  ts,
+		"usage_synced_at":      ts,
+		"bill_synced_at":       ts,
+		"usage_coverage_start": gorm.Expr("CASE WHEN COALESCE(usage_coverage_start, '') = '' THEN ? ELSE usage_coverage_start END", "2000-01-01"),
+		"bill_coverage_start":  gorm.Expr("CASE WHEN COALESCE(bill_coverage_start, '') = '' THEN ? ELSE bill_coverage_start END", "2000-01-01"),
 	}))
 }
 
@@ -592,6 +615,9 @@ func TestSyncBossVolcanoAccountRejectsDuplicateOfficialAccount(t *testing.T) {
 	require.Zero(t, secondUsage)
 	require.Zero(t, secondBill)
 
+	// 第二个启用账户没有完成同步：按共同完整区间口径，顶部此时应为空；
+	// 停用它后确认第一账户的数据只出现一次，没有被重复账户翻倍。
+	require.NoError(t, model.UpdateBossVolcanoAccount(second.Id, map[string]any{"enabled": false}))
 	summary, err := model.GetBossVolcanoSummary(yesterday, yesterday)
 	require.NoError(t, err)
 	require.Equal(t, int64(100), summary.TotalTokens, "同账户第二个 AK 不能把总量翻倍")
@@ -684,6 +710,94 @@ func TestSyncBossVolcanoAccountMalformedResponsePreservesSnapshots(t *testing.T)
 	require.NoError(t, err)
 	require.Equal(t, int64(200), summary.TotalTokens)
 	require.Equal(t, int64(2_000_000), summary.AmountMicros)
+}
+
+func TestSyncBossVolcanoAccountDoesNotWriteAfterCredentialChange(t *testing.T) {
+	db := setupBossDashboardTestDB(t)
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	yesterday := time.Now().In(loc).AddDate(0, 0, -1).Format("2006-01-02")
+	_, endDate := bossVolcanoSyncRange()
+
+	started := make(chan struct{}, 1)
+	release := make(chan struct{})
+	blockFirst := true
+	billCalls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if blockFirst {
+			blockFirst = false
+			started <- struct{}{}
+			<-release
+		}
+		switch r.URL.Query().Get("Action") {
+		case "GetInferenceUsage":
+			payload := readBossVolcRequestPayload(t, r)
+			data := [][]any{}
+			if payload["EndTime"] == endDate {
+				data = [][]any{{"2100777", yesterday, "10", "10", "20", "1"}}
+			}
+			writeBossVolcTestResponse(t, w, map[string]any{
+				"Fields": []map[string]any{
+					{"Name": "AccountID"}, {"Name": "Day"}, {"Name": "InputTokens"},
+					{"Name": "OutputTokens"}, {"Name": "TotalTokens"}, {"Name": "ReqCnt"},
+				},
+				"DataCount": len(data), "Data": data,
+			})
+		case "ListBillDetail":
+			billCalls++
+			writeBossVolcTestResponse(t, w, map[string]any{"Total": 0, "NextToken": "", "List": []map[string]any{}})
+		}
+	}))
+	defer srv.Close()
+
+	prevFactory := newBossVolcanoClient
+	newBossVolcanoClient = func(accessKeyId, secretAccessKey string) *bossdashboard.VolcClient {
+		client := bossdashboard.NewVolcClient(accessKeyId, secretAccessKey)
+		client.HTTPClient = srv.Client()
+		client.ArkEndpoint = srv.URL
+		client.BillingEndpoint = srv.URL
+		return client
+	}
+	t.Cleanup(func() { newBossVolcanoClient = prevFactory })
+
+	encrypted, err := common.EncryptBossVolcanoSecret("SK-old")
+	require.NoError(t, err)
+	account := &model.BossVolcanoAccount{
+		Name: "volc-test-race", AccountId: ptrString("2100777"),
+		AccessKeyId: "AK-old", SecretAccessKey: encrypted, Enabled: true,
+	}
+	require.NoError(t, db.Create(account).Error)
+	require.NoError(t, model.ReplaceBossVolcanoUsage(account.Id, yesterday, yesterday, []model.BossVolcanoUsageDaily{
+		{StatDate: yesterday, TotalTokens: 77},
+	}))
+
+	done := make(chan error, 1)
+	go func() { done <- syncBossVolcanoAccount(context.Background(), account) }()
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("等待旧凭证同步请求超时")
+	}
+
+	rec := callBossDashboardHandlerWithParams(t, http.MethodPut, UpdateBossVolcanoAccount, "/",
+		`{"access_key_id":"AK-new","secret_access_key":"SK-new"}`,
+		gin.Params{{Key: "id", Value: strconv.Itoa(account.Id)}})
+	require.Contains(t, rec.Body.String(), `"success":true`, rec.Body.String())
+	close(release)
+	require.ErrorIs(t, <-done, model.ErrBossVolcanoAccountChanged)
+
+	var reloaded model.BossVolcanoAccount
+	require.NoError(t, db.First(&reloaded, account.Id).Error)
+	require.True(t, reloaded.IdentityPending)
+	require.Equal(t, int64(1), reloaded.CredentialVersion)
+	require.Equal(t, "AK-new", reloaded.AccessKeyId)
+	require.Zero(t, reloaded.UsageSyncedAt)
+	require.Zero(t, reloaded.BillSyncedAt)
+	require.Zero(t, billCalls, "凭证版本已变化时不应继续请求账单")
+
+	var rows []model.BossVolcanoUsageDaily
+	require.NoError(t, db.Where("account_ref_id = ?", account.Id).Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, int64(77), rows[0].TotalTokens, "旧同步任务不能覆盖凭证变更后的快照")
 }
 
 func TestSyncBossVolcanoAccountCredentialChangeRequiresSameIdentity(t *testing.T) {
