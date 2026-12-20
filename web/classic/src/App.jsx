@@ -75,6 +75,7 @@ import SetupCheck from './components/layout/SetupCheck';
 
 const Home = lazy(() => import('./pages/Home'));
 const Dashboard = lazy(() => import('./pages/Dashboard'));
+const BossDashboard = lazy(() => import('./pages/BossDashboard'));
 const ArkAssets = lazy(() => import('./pages/ArkAssets'));
 const ArkCredentials = lazy(() => import('./pages/ArkCredentials'));
 const ArkAssetsAdmin = lazy(() => import('./pages/ArkAssetsAdmin'));
@@ -481,6 +482,20 @@ function App() {
               <Log />
             </PrivateRoute>
           }
+        />
+        <Route
+          path='/console/global-dashboard'
+          element={
+            <AdminRoute>
+              <Suspense fallback={<Loading></Loading>} key={location.pathname}>
+                <BossDashboard />
+              </Suspense>
+            </AdminRoute>
+          }
+        />
+        <Route
+          path='/console/boss-dashboard'
+          element={<Navigate to='/console/global-dashboard' replace />}
         />
         <Route
           path='/console'

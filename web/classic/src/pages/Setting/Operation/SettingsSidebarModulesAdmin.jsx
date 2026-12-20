@@ -212,6 +212,11 @@ export default function SettingsSidebarModulesAdmin(props) {
       title: t('管理员区域'),
       description: t('系统管理功能'),
       modules: [
+        {
+          key: 'bossDashboard',
+          title: t('全局看板'),
+          description: t('管理员专属的全局 Token 消耗汇总'),
+        },
         { key: 'channel', title: t('渠道管理'), description: t('API渠道配置') },
         {
           key: 'group',

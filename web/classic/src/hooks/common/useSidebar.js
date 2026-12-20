@@ -53,6 +53,7 @@ export const DEFAULT_ADMIN_CONFIG = {
   },
   admin: {
     enabled: true,
+    bossDashboard: true,
     channel: true,
     group: true,
     models: true,

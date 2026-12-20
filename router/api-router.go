@@ -559,6 +559,28 @@ func SetApiRouter(router *gin.Engine) {
 		dataRoute.GET("/groups", middleware.AdminAuth(), controller.GetGroupQuotaDates)
 		dataRoute.GET("/self", middleware.UserAuth(), controller.GetUserQuotaDates)
 
+		bossDashboardRoute := apiRouter.Group("/boss-dashboard")
+		bossDashboardRoute.Use(middleware.AdminAuth())
+		{
+			bossDashboardRoute.GET("/overview", controller.GetBossDashboardOverview)
+			bossDashboardRoute.GET("/config", controller.GetBossDashboardConfig)
+			bossDashboardRoute.PUT("/config", controller.UpdateBossDashboardConfig)
+		}
+		bossVolcanoRoute := apiRouter.Group("/boss-dashboard/volcano")
+		bossVolcanoRoute.Use(middleware.AdminAuth())
+		{
+			bossVolcanoRoute.GET("/accounts", controller.ListBossVolcanoAccounts)
+			bossVolcanoRoute.POST("/accounts", controller.CreateBossVolcanoAccount)
+			bossVolcanoRoute.PUT("/accounts/:id", controller.UpdateBossVolcanoAccount)
+			bossVolcanoRoute.DELETE("/accounts/:id", controller.DeleteBossVolcanoAccount)
+			bossVolcanoRoute.POST("/accounts/:id/sync", controller.SyncBossVolcanoAccount)
+			bossVolcanoRoute.POST("/sync", controller.SyncBossVolcanoAccounts)
+		}
+		// 硅基面板同步器只能写每日快照，不能读看板或改配置；使用独立的
+		// BOSS_DASHBOARD_SYNC_TOKEN，不走管理员会话。
+		apiRouter.POST("/boss-dashboard/silicon/ingest",
+			middleware.BossDashboardSyncAuth(), controller.IngestBossSiliconUsage)
+
 		logRoute.Use(middleware.CORS(), middleware.CriticalRateLimit())
 		{
 			logRoute.GET("/token", middleware.TokenAuthReadOnly(), controller.GetLogByKey)
