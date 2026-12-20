@@ -1,7 +1,9 @@
 package model
 
 import (
+	"fmt"
 	"sort"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -11,20 +13,29 @@ import (
 // AccessKeyId 明文保存（AK 本身不是密钥，页面也只会显示掩码）；
 // SecretAccessKey 只保存 common.EncryptBossVolcanoSecret 的密文。
 type BossVolcanoAccount struct {
-	Id              int    `json:"id" gorm:"primaryKey"`
-	Name            string `json:"name" gorm:"type:varchar(100);not null"`
-	AccountId       string `json:"account_id" gorm:"type:varchar(64);not null;default:''"`
-	AccessKeyId     string `json:"-" gorm:"type:varchar(128);not null"`
-	SecretAccessKey string `json:"-" gorm:"type:text;not null"`
-	Enabled         bool   `json:"enabled" gorm:"not null"`
-	UsageSyncedAt   int64  `json:"usage_synced_at"`
-	BillSyncedAt    int64  `json:"bill_synced_at"`
-	LastSyncError   string `json:"last_sync_error" gorm:"type:text"`
-	CreatedAt       int64  `json:"created_at" gorm:"autoCreateTime"`
-	UpdatedAt       int64  `json:"updated_at" gorm:"autoUpdateTime"`
+	Id              int     `json:"id" gorm:"primaryKey"`
+	Name            string  `json:"name" gorm:"type:varchar(100);not null"`
+	AccountId       *string `json:"account_id,omitempty" gorm:"type:varchar(64);uniqueIndex"`
+	AccessKeyId     string  `json:"-" gorm:"type:varchar(128);not null"`
+	SecretAccessKey string  `json:"-" gorm:"type:text;not null"`
+	Enabled         bool    `json:"enabled" gorm:"not null"`
+	IdentityPending bool    `json:"identity_pending" gorm:"not null;default:false"`
+	UsageSyncedAt   int64   `json:"usage_synced_at"`
+	BillSyncedAt    int64   `json:"bill_synced_at"`
+	LastSyncError   string  `json:"last_sync_error" gorm:"type:text"`
+	CreatedAt       int64   `json:"created_at" gorm:"autoCreateTime"`
+	UpdatedAt       int64   `json:"updated_at" gorm:"autoUpdateTime"`
 }
 
 func (BossVolcanoAccount) TableName() string { return "boss_volcano_accounts" }
+
+// AccountIdValue 返回已确认的官方 AccountID；未确认时为空。
+func (a *BossVolcanoAccount) AccountIdValue() string {
+	if a == nil || a.AccountId == nil {
+		return ""
+	}
+	return *a.AccountId
+}
 
 type BossVolcanoUsageDaily struct {
 	Id           int    `json:"id" gorm:"primaryKey"`
@@ -79,6 +90,27 @@ func SetBossVolcanoBillSynced(id int, ts int64) error {
 
 func SetBossVolcanoSyncError(id int, message string) error {
 	return UpdateBossVolcanoAccount(id, map[string]any{"last_sync_error": message})
+}
+
+// BindBossVolcanoAccountIdentity 用上游返回的官方 AccountID 绑定账户。
+// account_id 列有唯一索引，保证同一火山账号不会被两个看板账户重复统计。
+func BindBossVolcanoAccountIdentity(id int, accountId string) error {
+	var existing int64
+	if err := DB.Model(&BossVolcanoAccount{}).
+		Where("account_id = ? AND id <> ?", accountId, id).
+		Count(&existing).Error; err != nil {
+		return err
+	}
+	if existing > 0 {
+		return fmt.Errorf("该火山官方账号（AccountID %s）已绑定到其他账户", accountId)
+	}
+	if err := DB.Model(&BossVolcanoAccount{}).Where("id = ?", id).Updates(map[string]any{
+		"account_id":       accountId,
+		"identity_pending": false,
+	}).Error; err != nil {
+		return fmt.Errorf("绑定火山官方 AccountID 失败（该账号可能已被其他账户占用）：%w", err)
+	}
+	return nil
 }
 
 // DeleteBossVolcanoAccount 把账户的日快照一并清掉，避免删除后历史统计还挂在汇总里。
@@ -151,30 +183,33 @@ func ReplaceBossVolcanoBill(accountRefId int, startDate, endDate string, rows []
 }
 
 type BossVolcanoAccountSummary struct {
-	Id            int    `json:"id"`
-	Name          string `json:"name"`
-	AccountId     string `json:"account_id"`
-	Enabled       bool   `json:"enabled"`
-	UsageSyncedAt int64  `json:"usage_synced_at"`
-	BillSyncedAt  int64  `json:"bill_synced_at"`
-	LastSyncError string `json:"last_sync_error"`
-	RequestCount  int64  `json:"request_count"`
-	InputTokens   int64  `json:"input_tokens"`
-	OutputTokens  int64  `json:"output_tokens"`
-	TotalTokens   int64  `json:"total_tokens"`
-	AmountMicros  int64  `json:"amount_micros"`
+	Id              int    `json:"id"`
+	Name            string `json:"name"`
+	AccountId       string `json:"account_id"`
+	Enabled         bool   `json:"enabled"`
+	IdentityPending bool   `json:"identity_pending"`
+	UsageSyncedAt   int64  `json:"usage_synced_at"`
+	BillSyncedAt    int64  `json:"bill_synced_at"`
+	CompleteThrough string `json:"complete_through"`
+	LastSyncError   string `json:"last_sync_error"`
+	RequestCount    int64  `json:"request_count"`
+	InputTokens     int64  `json:"input_tokens"`
+	OutputTokens    int64  `json:"output_tokens"`
+	TotalTokens     int64  `json:"total_tokens"`
+	AmountMicros    int64  `json:"amount_micros"`
 }
 
 type BossVolcanoSummary struct {
-	Accounts      []BossVolcanoAccountSummary `json:"accounts"`
-	RequestCount  int64                       `json:"request_count"`
-	InputTokens   int64                       `json:"input_tokens"`
-	OutputTokens  int64                       `json:"output_tokens"`
-	TotalTokens   int64                       `json:"total_tokens"`
-	AmountMicros  int64                       `json:"amount_micros"`
-	UsageSyncedAt int64                       `json:"usage_synced_at"`
-	BillSyncedAt  int64                       `json:"bill_synced_at"`
-	Daily         []BossVolcanoDailySummary   `json:"daily"`
+	Accounts        []BossVolcanoAccountSummary `json:"accounts"`
+	RequestCount    int64                       `json:"request_count"`
+	InputTokens     int64                       `json:"input_tokens"`
+	OutputTokens    int64                       `json:"output_tokens"`
+	TotalTokens     int64                       `json:"total_tokens"`
+	AmountMicros    int64                       `json:"amount_micros"`
+	UsageSyncedAt   int64                       `json:"usage_synced_at"`
+	BillSyncedAt    int64                       `json:"bill_synced_at"`
+	CompleteThrough string                      `json:"complete_through"`
+	Daily           []BossVolcanoDailySummary   `json:"daily"`
 }
 
 type BossVolcanoDailySummary struct {
@@ -209,6 +244,25 @@ type bossVolcanoBillDayAgg struct {
 	AmountMicros int64
 }
 
+// bossVolcanoCompleteThrough 根据用量和账单最近一次成功同步的时间，
+// 计算截至哪一天的数据可以视为完整：
+//   - 两端都必须成功同步过；
+//   - 只有已经结束的自然日才算完整，因此是“两个同步时间中较早那天”的前一天。
+//
+// 这样 19 日下午同步到的 19 日半日数据不会被 20 日早上当作“昨天完整数据”展示。
+func bossVolcanoCompleteThrough(account *BossVolcanoAccount) string {
+	if account == nil || account.UsageSyncedAt <= 0 || account.BillSyncedAt <= 0 {
+		return ""
+	}
+	usageDay := time.Unix(account.UsageSyncedAt, 0).In(bossDashboardLocation)
+	billDay := time.Unix(account.BillSyncedAt, 0).In(bossDashboardLocation)
+	syncDay := usageDay
+	if billDay.Before(syncDay) {
+		syncDay = billDay
+	}
+	return syncDay.AddDate(0, 0, -1).Format("2006-01-02")
+}
+
 // GetBossVolcanoSummary 汇总看板时间窗内的火山账户官方数据。
 // 账户禁用后仍保留在 accounts 列表（管理员需要看到它），但不进入顶部合计。
 func GetBossVolcanoSummary(startDate, endDate string) (*BossVolcanoSummary, error) {
@@ -217,6 +271,28 @@ func GetBossVolcanoSummary(startDate, endDate string) (*BossVolcanoSummary, erro
 		return nil, err
 	}
 	out := &BossVolcanoSummary{Accounts: make([]BossVolcanoAccountSummary, 0, len(accounts))}
+	cutoffByAccount := make(map[int]string, len(accounts))
+	enabledCutoff := ""
+	enabledIncomplete := false
+	enabledCount := 0
+	for i := range accounts {
+		cutoff := bossVolcanoCompleteThrough(&accounts[i])
+		cutoffByAccount[accounts[i].Id] = cutoff
+		if !accounts[i].Enabled {
+			continue
+		}
+		enabledCount++
+		if cutoff == "" {
+			enabledIncomplete = true
+			continue
+		}
+		if enabledCutoff == "" || cutoff < enabledCutoff {
+			enabledCutoff = cutoff
+		}
+	}
+	if enabledCount > 0 && !enabledIncomplete {
+		out.CompleteThrough = enabledCutoff
+	}
 
 	var usageRows []bossVolcanoUsageDayAgg
 	if err := DB.Model(&BossVolcanoUsageDaily{}).
@@ -252,6 +328,10 @@ func GetBossVolcanoSummary(startDate, endDate string) (*BossVolcanoSummary, erro
 		return row
 	}
 	for _, row := range usageRows {
+		cutoff := cutoffByAccount[row.AccountRefId]
+		if cutoff == "" || row.StatDate > cutoff {
+			continue
+		}
 		agg := usageByAccount[row.AccountRefId]
 		agg.AccountRefId = row.AccountRefId
 		agg.RequestCount += row.RequestCount
@@ -269,6 +349,10 @@ func GetBossVolcanoSummary(startDate, endDate string) (*BossVolcanoSummary, erro
 		day.TotalTokens += row.TotalTokens
 	}
 	for _, row := range billRows {
+		cutoff := cutoffByAccount[row.AccountRefId]
+		if cutoff == "" || row.StatDate > cutoff {
+			continue
+		}
 		billByAccount[row.AccountRefId] += row.AmountMicros
 		if !enabledByAccount[row.AccountRefId] {
 			continue
@@ -290,18 +374,20 @@ func GetBossVolcanoSummary(startDate, endDate string) (*BossVolcanoSummary, erro
 		account := &accounts[i]
 		usage := usageByAccount[account.Id]
 		row := BossVolcanoAccountSummary{
-			Id:            account.Id,
-			Name:          account.Name,
-			AccountId:     account.AccountId,
-			Enabled:       account.Enabled,
-			UsageSyncedAt: account.UsageSyncedAt,
-			BillSyncedAt:  account.BillSyncedAt,
-			LastSyncError: account.LastSyncError,
-			RequestCount:  usage.RequestCount,
-			InputTokens:   usage.InputTokens,
-			OutputTokens:  usage.OutputTokens,
-			TotalTokens:   usage.TotalTokens,
-			AmountMicros:  billByAccount[account.Id],
+			Id:              account.Id,
+			Name:            account.Name,
+			AccountId:       account.AccountIdValue(),
+			Enabled:         account.Enabled,
+			IdentityPending: account.IdentityPending,
+			UsageSyncedAt:   account.UsageSyncedAt,
+			BillSyncedAt:    account.BillSyncedAt,
+			CompleteThrough: cutoffByAccount[account.Id],
+			LastSyncError:   account.LastSyncError,
+			RequestCount:    usage.RequestCount,
+			InputTokens:     usage.InputTokens,
+			OutputTokens:    usage.OutputTokens,
+			TotalTokens:     usage.TotalTokens,
+			AmountMicros:    billByAccount[account.Id],
 		}
 		out.Accounts = append(out.Accounts, row)
 		if account.UsageSyncedAt > out.UsageSyncedAt {

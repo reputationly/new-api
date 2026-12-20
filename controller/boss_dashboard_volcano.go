@@ -19,6 +19,7 @@ type bossVolcanoAccountView struct {
 	Name              string `json:"name"`
 	AccountId         string `json:"account_id"`
 	Enabled           bool   `json:"enabled"`
+	IdentityPending   bool   `json:"identity_pending"`
 	AccessKeyIdMasked string `json:"access_key_id_masked"`
 	HasSecret         bool   `json:"has_secret"`
 	UsageSyncedAt     int64  `json:"usage_synced_at"`
@@ -41,8 +42,9 @@ func bossVolcanoAccountToView(account *model.BossVolcanoAccount) bossVolcanoAcco
 	return bossVolcanoAccountView{
 		Id:                account.Id,
 		Name:              account.Name,
-		AccountId:         account.AccountId,
+		AccountId:         account.AccountIdValue(),
 		Enabled:           account.Enabled,
+		IdentityPending:   account.IdentityPending,
 		AccessKeyIdMasked: maskBossSecret(account.AccessKeyId),
 		HasSecret:         account.SecretAccessKey != "",
 		UsageSyncedAt:     account.UsageSyncedAt,
@@ -66,7 +68,6 @@ func ListBossVolcanoAccounts(c *gin.Context) {
 
 type bossVolcanoAccountCreateRequest struct {
 	Name            string `json:"name"`
-	AccountId       string `json:"account_id"`
 	AccessKeyId     string `json:"access_key_id"`
 	SecretAccessKey string `json:"secret_access_key"`
 	Enabled         *bool  `json:"enabled"`
@@ -79,7 +80,6 @@ func CreateBossVolcanoAccount(c *gin.Context) {
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
-	req.AccountId = strings.TrimSpace(req.AccountId)
 	req.AccessKeyId = strings.TrimSpace(req.AccessKeyId)
 	req.SecretAccessKey = strings.TrimSpace(req.SecretAccessKey)
 	if req.Name == "" {
@@ -101,7 +101,6 @@ func CreateBossVolcanoAccount(c *gin.Context) {
 	}
 	account := &model.BossVolcanoAccount{
 		Name:            req.Name,
-		AccountId:       req.AccountId,
 		AccessKeyId:     req.AccessKeyId,
 		SecretAccessKey: encrypted,
 		Enabled:         enabled,
@@ -110,13 +109,12 @@ func CreateBossVolcanoAccount(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	model.RecordLog(c.GetInt("id"), model.LogTypeManage, fmt.Sprintf("新增火山账户 %s（账号 ID：%s）", account.Name, account.AccountId))
+	model.RecordLog(c.GetInt("id"), model.LogTypeManage, fmt.Sprintf("新增火山账户 %s", account.Name))
 	common.ApiSuccess(c, bossVolcanoAccountToView(account))
 }
 
 type bossVolcanoAccountUpdateRequest struct {
 	Name            *string `json:"name"`
-	AccountId       *string `json:"account_id"`
 	AccessKeyId     *string `json:"access_key_id"`
 	SecretAccessKey *string `json:"secret_access_key"`
 	Enabled         *bool   `json:"enabled"`
@@ -155,13 +153,12 @@ func UpdateBossVolcanoAccount(c *gin.Context) {
 		}
 		updates["name"] = name
 	}
-	if req.AccountId != nil {
-		updates["account_id"] = strings.TrimSpace(*req.AccountId)
-	}
+	credentialsChanged := false
 	if req.AccessKeyId != nil {
 		ak := strings.TrimSpace(*req.AccessKeyId)
-		if ak != "" {
+		if ak != "" && ak != account.AccessKeyId {
 			updates["access_key_id"] = ak
+			credentialsChanged = true
 		}
 	}
 	if req.SecretAccessKey != nil {
@@ -173,7 +170,11 @@ func UpdateBossVolcanoAccount(c *gin.Context) {
 				return
 			}
 			updates["secret_access_key"] = encrypted
+			credentialsChanged = true
 		}
+	}
+	if credentialsChanged {
+		updates["identity_pending"] = true
 	}
 	if req.Enabled != nil {
 		updates["enabled"] = *req.Enabled
@@ -233,8 +234,10 @@ func trimBossVolcanoSyncError(err error) string {
 }
 
 // syncBossVolcanoAccount 拉取一个火山账户最近 92 天的方舟用量和方舟账单。
-// 两边独立成功/失败：用量成功就落用量，金额失败只写错误信息，不能用空数据
-// 覆盖之前已拿到的金额。
+// 账户身份来自上游返回的官方 AccountID，而不是用户手填值；本地凭证一旦更新，
+// 必须先通过用量接口重新确认归属，确认前不会写入任何快照。
+// 身份确认后，两边仍独立成功/失败：用量成功就落用量，金额失败只写错误信息，
+// 不能用空数据覆盖之前已拿到的金额。
 func syncBossVolcanoAccount(ctx context.Context, account *model.BossVolcanoAccount) error {
 	startDate, endDate := bossVolcanoSyncRange()
 	secret, err := common.DecryptBossVolcanoSecret(account.SecretAccessKey)
@@ -246,10 +249,41 @@ func syncBossVolcanoAccount(ctx context.Context, account *model.BossVolcanoAccou
 	client := newBossVolcanoClient(account.AccessKeyId, secret)
 	var errs []error
 
+	identityVerified := account.AccountIdValue() != "" && !account.IdentityPending
 	usageDays, accountId, usageErr := client.GetInferenceUsage(ctx, startDate, endDate)
 	if usageErr != nil {
 		errs = append(errs, fmt.Errorf("Token 用量：%w", usageErr))
-	} else {
+	} else if accountId != "" && account.AccountIdValue() != "" && accountId != account.AccountIdValue() {
+		usageErr = fmt.Errorf(
+			"当前凭证返回的火山 AccountID 为 %s，与原绑定账号 %s 不一致；为保护历史快照本次未写入，请确认凭证或删除账户后重新添加",
+			accountId, account.AccountIdValue())
+		errs = append(errs, fmt.Errorf("Token 用量：%w", usageErr))
+		identityVerified = false
+	} else if accountId != "" && account.AccountIdValue() == "" {
+		if err := model.BindBossVolcanoAccountIdentity(account.Id, accountId); err != nil {
+			usageErr = err
+			errs = append(errs, fmt.Errorf("确认火山账户身份：%w", err))
+			identityVerified = false
+		} else {
+			account.AccountId = &accountId
+			account.IdentityPending = false
+			identityVerified = true
+		}
+	} else if accountId != "" && account.IdentityPending {
+		if err := model.UpdateBossVolcanoAccount(account.Id, map[string]any{"identity_pending": false}); err != nil {
+			usageErr = fmt.Errorf("更新火山账户身份验证状态：%w", err)
+			errs = append(errs, usageErr)
+			identityVerified = false
+		} else {
+			account.IdentityPending = false
+			identityVerified = true
+		}
+	} else if accountId == "" && !identityVerified {
+		usageErr = errors.New("无法确认火山账户身份：返回的用量数据没有 AccountID；为保护历史快照本次未写入")
+		errs = append(errs, usageErr)
+	}
+
+	if usageErr == nil {
 		rows := make([]model.BossVolcanoUsageDaily, 0, len(usageDays))
 		for i := range usageDays {
 			d := usageDays[i]
@@ -266,10 +300,15 @@ func syncBossVolcanoAccount(ctx context.Context, account *model.BossVolcanoAccou
 		} else if err := model.SetBossVolcanoUsageSynced(account.Id, common.GetTimestamp()); err != nil {
 			errs = append(errs, fmt.Errorf("更新 Token 同步状态：%w", err))
 		}
-		if account.AccountId == "" && accountId != "" {
-			_ = model.UpdateBossVolcanoAccount(account.Id, map[string]any{"account_id": accountId})
-			account.AccountId = accountId
+	}
+
+	if !identityVerified {
+		if usageErr != nil {
+			errs = append(errs, errors.New("火山账户身份尚未验证，本次未同步账单"))
 		}
+		joined := errors.Join(errs...)
+		_ = model.SetBossVolcanoSyncError(account.Id, trimBossVolcanoSyncError(joined))
+		return joined
 	}
 
 	billDays, billErr := client.GetArkBillDetail(ctx, startDate, endDate)

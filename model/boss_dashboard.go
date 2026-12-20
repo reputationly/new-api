@@ -47,6 +47,7 @@ type BossUsageDaily struct {
 	OutputTokens int64  `json:"output_tokens"`
 	TotalTokens  int64  `json:"total_tokens"`
 	Quota        int64  `json:"quota"`
+	Synced       *bool  `json:"synced,omitempty"`
 }
 
 // BossNewAPIUsage 是 new-api 侧汇总。All 是未扣火山渠道的全量；
@@ -252,6 +253,16 @@ type BossSiliconUsageDaily struct {
 
 func (BossSiliconUsageDaily) TableName() string { return "boss_silicon_usage_daily" }
 
+// BossSiliconSyncDay 记录硅基同步器成功覆盖过的自然日；即使某天真实零消耗、
+// 没有任何 usage 行，也会留下一条同步记录，用来区分「零消耗」和「未同步」。
+type BossSiliconSyncDay struct {
+	StatDate string `json:"stat_date" gorm:"type:varchar(10);primaryKey"`
+	SyncedAt int64  `json:"synced_at"`
+	RowCount int    `json:"row_count"`
+}
+
+func (BossSiliconSyncDay) TableName() string { return "boss_silicon_sync_days" }
+
 type BossSiliconUsageTotals struct {
 	RequestCount          int64 `json:"request_count"`
 	SuccessCount          int64 `json:"success_count"`
@@ -286,6 +297,8 @@ type BossSiliconUsage struct {
 	Models       []BossSiliconModelUsage `json:"models"`
 	Daily        []BossUsageDaily        `json:"daily"`
 	LastSyncedAt int64                   `json:"last_synced_at"`
+	SyncedDays   int                     `json:"synced_days"`
+	UnsyncedDays int                     `json:"unsynced_days"`
 }
 
 func siliconRowTotals(row *BossSiliconUsageDaily) BossSiliconUsageTotals {
@@ -320,6 +333,18 @@ func GetBossSiliconUsage(startDate, endDate string) (*BossSiliconUsage, error) {
 	if err != nil {
 		return nil, err
 	}
+	var syncDays []BossSiliconSyncDay
+	if err := DB.Where("stat_date >= ? AND stat_date <= ?", startDate, endDate).
+		Find(&syncDays).Error; err != nil {
+		return nil, err
+	}
+	syncDaySet := make(map[string]struct{}, len(syncDays))
+	for i := range syncDays {
+		syncDaySet[syncDays[i].StatDate] = struct{}{}
+		if syncDays[i].SyncedAt > out.LastSyncedAt {
+			out.LastSyncedAt = syncDays[i].SyncedAt
+		}
+	}
 
 	models := make(map[string]*BossSiliconModelUsage)
 	byDay := make(map[string]*BossUsageDaily)
@@ -327,10 +352,6 @@ func GetBossSiliconUsage(startDate, endDate string) (*BossSiliconUsage, error) {
 		row := &rows[i]
 		totals := siliconRowTotals(row)
 		out.BossSiliconUsageTotals.add(totals)
-		if row.SyncedAt > out.LastSyncedAt {
-			out.LastSyncedAt = row.SyncedAt
-		}
-
 		name := siliconModelName(row)
 		model := models[name]
 		if model == nil {
@@ -367,6 +388,13 @@ func GetBossSiliconUsage(startDate, endDate string) (*BossSiliconUsage, error) {
 			if got := byDay[day]; got != nil {
 				d = got
 			}
+			_, synced := syncDaySet[day]
+			if synced {
+				out.SyncedDays++
+			} else {
+				out.UnsyncedDays++
+			}
+			d.Synced = &synced
 			out.Daily = append(out.Daily, *d)
 		}
 	}
@@ -387,7 +415,17 @@ func ReplaceBossSiliconUsageDays(days []BossSiliconUsageDayInput) error {
 			if err := tx.Where("stat_date = ?", day.Date).Delete(&BossSiliconUsageDaily{}).Error; err != nil {
 				return err
 			}
+			if err := tx.Where("stat_date = ?", day.Date).Delete(&BossSiliconSyncDay{}).Error; err != nil {
+				return err
+			}
 			if len(day.Rows) == 0 {
+				if err := tx.Create(&BossSiliconSyncDay{
+					StatDate: day.Date,
+					SyncedAt: now,
+					RowCount: 0,
+				}).Error; err != nil {
+					return err
+				}
 				continue
 			}
 			rows := make([]BossSiliconUsageDaily, 0, len(day.Rows))
@@ -405,6 +443,13 @@ func ReplaceBossSiliconUsageDays(days []BossSiliconUsageDayInput) error {
 				rows = append(rows, row)
 			}
 			if err := tx.CreateInBatches(&rows, 200).Error; err != nil {
+				return err
+			}
+			if err := tx.Create(&BossSiliconSyncDay{
+				StatDate: day.Date,
+				SyncedAt: now,
+				RowCount: len(rows),
+			}).Error; err != nil {
 				return err
 			}
 		}

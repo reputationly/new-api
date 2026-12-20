@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"sort"
@@ -157,7 +158,7 @@ type arkInferenceResult struct {
 		Type string `json:"Type"`
 	} `json:"Fields"`
 	Data      [][]any `json:"Data"`
-	DataCount int     `json:"DataCount"`
+	DataCount *int    `json:"DataCount"`
 }
 
 func (c *VolcClient) getInferenceUsageChunk(ctx context.Context, startDate, endDate string) ([]ArkUsageDay, string, error) {
@@ -171,10 +172,25 @@ func (c *VolcClient) getInferenceUsageChunk(ctx context.Context, startDate, endD
 	if err != nil {
 		return nil, "", err
 	}
+	if result.DataCount == nil {
+		return nil, "", fmt.Errorf("GetInferenceUsage 返回结构缺少 DataCount")
+	}
+	if *result.DataCount < 0 {
+		return nil, "", fmt.Errorf("GetInferenceUsage 返回的 DataCount 为负数：%d", *result.DataCount)
+	}
 
 	fieldIndex := make(map[string]int, len(result.Fields))
 	for i, field := range result.Fields {
 		fieldIndex[field.Name] = i
+	}
+	for _, name := range []string{"AccountID", "Day", "InputTokens", "OutputTokens", "TotalTokens", "ReqCnt"} {
+		if _, ok := fieldIndex[name]; !ok {
+			return nil, "", fmt.Errorf("GetInferenceUsage 返回结构缺少字段 %s", name)
+		}
+	}
+	if len(result.Data) != *result.DataCount {
+		return nil, "", fmt.Errorf("GetInferenceUsage 返回的 Data 行数 %d 与 DataCount %d 不一致",
+			len(result.Data), *result.DataCount)
 	}
 	valueAt := func(row []any, name string) any {
 		idx, ok := fieldIndex[name]
@@ -187,26 +203,59 @@ func (c *VolcClient) getInferenceUsageChunk(ctx context.Context, startDate, endD
 	byDate := make(map[string]ArkUsageDay)
 	accountID := ""
 	for _, row := range result.Data {
+		if len(row) < len(result.Fields) {
+			return nil, "", fmt.Errorf("GetInferenceUsage 返回行字段不足：%d < %d", len(row), len(result.Fields))
+		}
 		day := anyToString(valueAt(row, "Day"))
 		if day == "" {
 			return nil, "", fmt.Errorf("GetInferenceUsage 返回行缺少 Day")
 		}
-		input := anyToInt64(valueAt(row, "InputTokens"))
-		output := anyToInt64(valueAt(row, "OutputTokens"))
-		total := anyToInt64(valueAt(row, "TotalTokens"))
+		if _, err := time.Parse("2006-01-02", day); err != nil {
+			return nil, "", fmt.Errorf("GetInferenceUsage 返回的 Day 格式异常：%q", day)
+		}
+		parseNumber := func(name string) (int64, error) {
+			value := valueAt(row, name)
+			n, err := anyToInt64(value)
+			if err != nil {
+				return 0, fmt.Errorf("%s=%v：%w", name, value, err)
+			}
+			return n, nil
+		}
+		input, err := parseNumber("InputTokens")
+		if err != nil {
+			return nil, "", fmt.Errorf("GetInferenceUsage 返回数值异常：%w", err)
+		}
+		output, err := parseNumber("OutputTokens")
+		if err != nil {
+			return nil, "", fmt.Errorf("GetInferenceUsage 返回数值异常：%w", err)
+		}
+		total, err := parseNumber("TotalTokens")
+		if err != nil {
+			return nil, "", fmt.Errorf("GetInferenceUsage 返回数值异常：%w", err)
+		}
 		if total == 0 {
 			total = input + output
+		}
+		reqCount, err := parseNumber("ReqCnt")
+		if err != nil {
+			return nil, "", fmt.Errorf("GetInferenceUsage 返回数值异常：%w", err)
 		}
 		cur := byDate[day]
 		cur.StatDate = day
 		cur.InputTokens += input
 		cur.OutputTokens += output
 		cur.TotalTokens += total
-		cur.RequestCount += anyToInt64(valueAt(row, "ReqCnt"))
+		cur.RequestCount += reqCount
 		byDate[day] = cur
 
+		rowAccountID := anyToString(valueAt(row, "AccountID"))
+		if rowAccountID == "" {
+			return nil, "", fmt.Errorf("GetInferenceUsage 返回行缺少 AccountID")
+		}
 		if accountID == "" {
-			accountID = anyToString(valueAt(row, "AccountID"))
+			accountID = rowAccountID
+		} else if accountID != rowAccountID {
+			return nil, "", fmt.Errorf("GetInferenceUsage 返回了多个 AccountID（%s、%s）", accountID, rowAccountID)
 		}
 	}
 	out := make([]ArkUsageDay, 0, len(byDate))
@@ -274,6 +323,9 @@ func (c *VolcClient) GetArkBillDetail(ctx context.Context, startDate, endDate st
 			if err != nil {
 				return nil, fmt.Errorf("查询火山方舟账单 %s：%w", period, err)
 			}
+			if result.List == nil {
+				return nil, fmt.Errorf("火山账单 %s 的返回结构缺少 List", period)
+			}
 			for i := range result.List {
 				row := &result.List[i]
 				product := ptrString(row.Product)
@@ -304,6 +356,9 @@ func (c *VolcClient) GetArkBillDetail(ctx context.Context, startDate, endDate st
 				byDate[date] += amount
 			}
 
+			if result.NextToken == nil {
+				return nil, fmt.Errorf("火山账单 %s 的返回结构缺少 NextToken", period)
+			}
 			nextToken = ptrString(result.NextToken)
 			if nextToken == "" {
 				break
@@ -360,27 +415,35 @@ func anyToString(v any) string {
 	}
 }
 
-func anyToInt64(v any) int64 {
+func anyToInt64(v any) (int64, error) {
 	switch x := v.(type) {
 	case nil:
-		return 0
+		return 0, fmt.Errorf("值为空")
 	case json.Number:
-		n, _ := x.Int64()
-		return n
+		n, err := x.Int64()
+		if err != nil {
+			return 0, fmt.Errorf("无法解析数字 %q：%w", x.String(), err)
+		}
+		return n, nil
 	case string:
-		n, _ := strconv.ParseInt(x, 10, 64)
-		return n
+		n, err := strconv.ParseInt(strings.TrimSpace(x), 10, 64)
+		if err != nil {
+			return 0, fmt.Errorf("无法解析数字 %q：%w", x, err)
+		}
+		return n, nil
 	case float64:
-		return int64(x)
+		if math.IsNaN(x) || math.IsInf(x, 0) || math.Trunc(x) != x {
+			return 0, fmt.Errorf("不是有效整数：%v", x)
+		}
+		return int64(x), nil
 	case float32:
-		return int64(x)
+		return anyToInt64(float64(x))
 	case int:
-		return int64(x)
+		return int64(x), nil
 	case int64:
-		return x
+		return x, nil
 	default:
-		n, _ := strconv.ParseInt(fmt.Sprint(x), 10, 64)
-		return n
+		return 0, fmt.Errorf("不支持的数字类型 %T", v)
 	}
 }
 

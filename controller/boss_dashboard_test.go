@@ -44,6 +44,7 @@ func setupBossDashboardTestDB(t *testing.T) *gorm.DB {
 		&model.Option{},
 		&model.Channel{},
 		&model.BossSiliconUsageDaily{},
+		&model.BossSiliconSyncDay{},
 		&model.BossVolcanoAccount{},
 		&model.BossVolcanoUsageDaily{},
 		&model.BossVolcanoBillDaily{},
@@ -144,6 +145,7 @@ func TestGetBossDashboardOverviewCombinesSources(t *testing.T) {
 	require.NoError(t, model.ReplaceBossVolcanoBill(volcanoAccount.Id, "2024-05-01", "2024-05-02", []model.BossVolcanoBillDaily{
 		{StatDate: "2024-05-01", AmountMicros: 5_000_000},
 	}))
+	setBossVolcanoTestSyncedAt(t, volcanoAccount.Id, "2024-05-03")
 
 	setting := operation_setting.GetBossDashboardSetting()
 	old := append([]int(nil), setting.VolcanoChannelIDs...)
@@ -213,6 +215,7 @@ func TestGetBossDashboardOverviewDefersVolcanoDataForToday(t *testing.T) {
 		{StatDate: yesterday, AmountMicros: 1_000_000},
 		{StatDate: today, AmountMicros: 9_000_000},
 	}))
+	setBossVolcanoTestSyncedAt(t, account.Id, today)
 
 	parse := func(body string) struct {
 		Success bool
@@ -264,6 +267,56 @@ func TestGetBossDashboardOverviewDefersVolcanoDataForToday(t *testing.T) {
 	require.Equal(t, int64(1_000_000), withYesterday.Data.Volcano.AmountMicros)
 }
 
+func TestGetBossDashboardOverviewHidesNotYetCompletedVolcanoDay(t *testing.T) {
+	db := setupBossDashboardTestDB(t)
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	now := time.Now().In(loc)
+	today := now.Format("2006-01-02")
+	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+	dayBefore := now.AddDate(0, 0, -2).Format("2006-01-02")
+
+	account := &model.BossVolcanoAccount{Name: "volcano-incomplete", AccessKeyId: "ak", SecretAccessKey: "enc", Enabled: true}
+	require.NoError(t, db.Create(account).Error)
+	require.NoError(t, model.ReplaceBossVolcanoUsage(account.Id, dayBefore, yesterday, []model.BossVolcanoUsageDaily{
+		{StatDate: dayBefore, InputTokens: 30, OutputTokens: 20, TotalTokens: 50, RequestCount: 1},
+		{StatDate: yesterday, InputTokens: 60, OutputTokens: 40, TotalTokens: 100, RequestCount: 2},
+	}))
+	require.NoError(t, model.ReplaceBossVolcanoBill(account.Id, dayBefore, yesterday, []model.BossVolcanoBillDaily{
+		{StatDate: dayBefore, AmountMicros: 1_000_000},
+		{StatDate: yesterday, AmountMicros: 2_000_000},
+	}))
+	// 昨天 15:00 的同步只拿到了当时尚未结束的用量，不能被视为“昨天完整数据”。
+	old := now.AddDate(0, 0, -1)
+	partial := time.Date(old.Year(), old.Month(), old.Day(), 15, 0, 0, 0, loc).Unix()
+	require.NoError(t, model.UpdateBossVolcanoAccount(account.Id, map[string]any{
+		"usage_synced_at": partial,
+		"bill_synced_at":  partial,
+	}))
+
+	rec := callBossDashboardHandler(t, http.MethodGet, GetBossDashboardOverview,
+		"/api/boss-dashboard/overview?start_date="+dayBefore+"&end_date="+yesterday, "")
+	var resp struct {
+		Success bool `json:"success"`
+		Data    struct {
+			Volcano            *model.BossVolcanoSummary `json:"volcano"`
+			Today              string                    `json:"today"`
+			VolcanoDataEndDate string                    `json:"volcano_data_end_date"`
+			Totals             struct {
+				TotalTokens  int64 `json:"total_tokens"`
+				AmountMicros int64 `json:"amount_micros"`
+			} `json:"totals"`
+		} `json:"data"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(rec.Body.String(), &resp))
+	require.True(t, resp.Success)
+	require.Equal(t, today, resp.Data.Today)
+	require.Equal(t, dayBefore, resp.Data.VolcanoDataEndDate)
+	require.Equal(t, int64(50), resp.Data.Volcano.TotalTokens)
+	require.Equal(t, int64(1_000_000), resp.Data.Volcano.AmountMicros)
+	require.Equal(t, int64(50), resp.Data.Totals.TotalTokens)
+	require.Equal(t, int64(1_000_000), resp.Data.Totals.AmountMicros)
+}
+
 func TestUpdateBossDashboardConfigPersistsVolcanoChannels(t *testing.T) {
 	setupBossDashboardTestDB(t)
 	prevOptionMap := common.OptionMap
@@ -286,7 +339,7 @@ func TestUpdateBossDashboardConfigPersistsVolcanoChannels(t *testing.T) {
 
 func TestBossVolcanoAccountEncryptsSecretAndCanDisable(t *testing.T) {
 	db := setupBossDashboardTestDB(t)
-	create := `{"name":"火山测试","account_id":"2100001","access_key_id":"AKLT1234567890ABCD","secret_access_key":"SK-DO-NOT-EXPOSE","enabled":true}`
+	create := `{"name":"火山测试","access_key_id":"AKLT1234567890ABCD","secret_access_key":"SK-DO-NOT-EXPOSE","enabled":true}`
 	rec := callBossDashboardHandler(t, http.MethodPost, CreateBossVolcanoAccount, "/", create)
 	var created map[string]any
 	require.NoError(t, common.UnmarshalJsonStr(rec.Body.String(), &created))
@@ -298,6 +351,7 @@ func TestBossVolcanoAccountEncryptsSecretAndCanDisable(t *testing.T) {
 
 	var account model.BossVolcanoAccount
 	require.NoError(t, db.First(&account, id).Error)
+	require.Empty(t, account.AccountIdValue(), "官方 AccountID 必须由同步结果回填，不能由请求手填")
 	require.NotEqual(t, "SK-DO-NOT-EXPOSE", account.SecretAccessKey)
 	require.True(t, common.IsBossVolcanoCipher(account.SecretAccessKey))
 	plain, err := common.DecryptBossVolcanoSecret(account.SecretAccessKey)
@@ -335,6 +389,18 @@ func mustDecryptBossVolcanoSecret(t *testing.T, encrypted string) string {
 	return plain
 }
 
+func setBossVolcanoTestSyncedAt(t *testing.T, id int, date string) {
+	t.Helper()
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	day, err := time.ParseInLocation("2006-01-02", date, loc)
+	require.NoError(t, err)
+	ts := day.Add(8 * time.Hour).Unix()
+	require.NoError(t, model.UpdateBossVolcanoAccount(id, map[string]any{
+		"usage_synced_at": ts,
+		"bill_synced_at":  ts,
+	}))
+}
+
 func writeBossVolcTestResponse(t *testing.T, w http.ResponseWriter, result any) {
 	t.Helper()
 	payload, err := common.Marshal(map[string]any{
@@ -344,6 +410,15 @@ func writeBossVolcTestResponse(t *testing.T, w http.ResponseWriter, result any) 
 	require.NoError(t, err)
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(payload)
+}
+
+func readBossVolcRequestPayload(t *testing.T, r *http.Request) map[string]any {
+	t.Helper()
+	body, err := io.ReadAll(r.Body)
+	require.NoError(t, err)
+	var payload map[string]any
+	require.NoError(t, common.Unmarshal(body, &payload))
+	return payload
 }
 
 func TestSyncBossVolcanoAccountStoresUsageAndBill(t *testing.T) {
@@ -368,7 +443,7 @@ func TestSyncBossVolcanoAccountStoresUsageAndBill(t *testing.T) {
 			if payload["EndTime"] == endDate {
 				data = [][]any{{"2100099", endDate, 100, "50", 150, 2}}
 			}
-			writeBossVolcTestResponse(t, w, map[string]any{"Fields": fields, "Data": data})
+			writeBossVolcTestResponse(t, w, map[string]any{"Fields": fields, "Data": data, "DataCount": len(data)})
 		case "ListBillDetail":
 			list := []map[string]any{}
 			if payload["BillPeriod"] == currentPeriod {
@@ -376,7 +451,7 @@ func TestSyncBossVolcanoAccountStoresUsageAndBill(t *testing.T) {
 					{"ExpenseDate": endDate, "Product": "ark_bd", "PayableAmount": "1.2345", "Currency": "CNY"},
 				}
 			}
-			writeBossVolcTestResponse(t, w, map[string]any{"Total": len(list), "Limit": 300, "List": list})
+			writeBossVolcTestResponse(t, w, map[string]any{"Total": len(list), "Limit": 300, "NextToken": "", "List": list})
 		default:
 			t.Errorf("unexpected Volcengine Action: %s", action)
 			writeBossVolcTestResponse(t, w, map[string]any{})
@@ -414,7 +489,8 @@ func TestSyncBossVolcanoAccountStoresUsageAndBill(t *testing.T) {
 
 	var reloaded model.BossVolcanoAccount
 	require.NoError(t, db.First(&reloaded, account.Id).Error)
-	require.Equal(t, "2100099", reloaded.AccountId)
+	require.Equal(t, "2100099", reloaded.AccountIdValue())
+	require.False(t, reloaded.IdentityPending)
 	require.NotZero(t, reloaded.UsageSyncedAt)
 	require.NotZero(t, reloaded.BillSyncedAt)
 	require.Empty(t, reloaded.LastSyncError)
@@ -431,4 +507,285 @@ func TestSyncBossVolcanoAccountStoresUsageAndBill(t *testing.T) {
 	require.NoError(t, db.Where("account_ref_id = ?", account.Id).Find(&bills).Error)
 	require.Len(t, bills, 1)
 	require.Equal(t, int64(1_234_500), bills[0].AmountMicros)
+}
+
+func TestSyncBossVolcanoAccountRejectsDuplicateOfficialAccount(t *testing.T) {
+	db := setupBossDashboardTestDB(t)
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	yesterday := time.Now().In(loc).AddDate(0, 0, -1).Format("2006-01-02")
+	_, endDate := bossVolcanoSyncRange()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		payload := readBossVolcRequestPayload(t, r)
+		switch r.URL.Query().Get("Action") {
+		case "GetInferenceUsage":
+			data := [][]any{}
+			if payload["EndTime"] == endDate {
+				data = [][]any{{"2100777", yesterday, "100", "0", "100", "1"}}
+			}
+			writeBossVolcTestResponse(t, w, map[string]any{
+				"Fields": []map[string]any{
+					{"Name": "AccountID"}, {"Name": "Day"}, {"Name": "InputTokens"},
+					{"Name": "OutputTokens"}, {"Name": "TotalTokens"}, {"Name": "ReqCnt"},
+				},
+				"DataCount": len(data),
+				"Data":      data,
+			})
+		case "ListBillDetail":
+			list := []map[string]any{}
+			if payload["BillPeriod"] == yesterday[:7] {
+				list = []map[string]any{
+					{"ExpenseDate": yesterday, "Product": "ark_bd", "PayableAmount": "1", "Currency": "CNY"},
+				}
+			}
+			writeBossVolcTestResponse(t, w, map[string]any{
+				"Total": len(list), "NextToken": "", "List": list,
+			})
+		default:
+			t.Errorf("unexpected Volcengine Action: %s", r.URL.Query().Get("Action"))
+		}
+	}))
+	defer srv.Close()
+
+	prevFactory := newBossVolcanoClient
+	newBossVolcanoClient = func(accessKeyId, secretAccessKey string) *bossdashboard.VolcClient {
+		client := bossdashboard.NewVolcClient(accessKeyId, secretAccessKey)
+		client.HTTPClient = srv.Client()
+		client.ArkEndpoint = srv.URL
+		client.BillingEndpoint = srv.URL
+		return client
+	}
+	t.Cleanup(func() { newBossVolcanoClient = prevFactory })
+
+	createAccount := func(name, ak string) *model.BossVolcanoAccount {
+		encrypted, err := common.EncryptBossVolcanoSecret("SK-test")
+		require.NoError(t, err)
+		account := &model.BossVolcanoAccount{
+			Name: name, AccessKeyId: ak, SecretAccessKey: encrypted, Enabled: true,
+		}
+		require.NoError(t, db.Create(account).Error)
+		return account
+	}
+	first := createAccount("volc-test-duplicate-a", "AK-a")
+	second := createAccount("volc-test-duplicate-b", "AK-b")
+	sync := func(id int) *httptest.ResponseRecorder {
+		return callBossDashboardHandlerWithParams(t, http.MethodPost, SyncBossVolcanoAccount, "/", "",
+			gin.Params{{Key: "id", Value: strconv.Itoa(id)}})
+	}
+
+	rec := sync(first.Id)
+	require.Contains(t, rec.Body.String(), `"success":true`, rec.Body.String())
+	var firstReloaded, secondReloaded model.BossVolcanoAccount
+	require.NoError(t, db.First(&firstReloaded, first.Id).Error)
+	require.Equal(t, "2100777", firstReloaded.AccountIdValue())
+
+	rec = sync(second.Id)
+	require.Contains(t, rec.Body.String(), `"success":false`, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "已绑定到其他账户")
+	require.NoError(t, db.First(&secondReloaded, second.Id).Error)
+	require.Empty(t, secondReloaded.AccountIdValue())
+	require.Contains(t, secondReloaded.LastSyncError, "已绑定到其他账户")
+
+	var secondUsage, secondBill int64
+	require.NoError(t, db.Model(&model.BossVolcanoUsageDaily{}).Where("account_ref_id = ?", second.Id).Count(&secondUsage).Error)
+	require.NoError(t, db.Model(&model.BossVolcanoBillDaily{}).Where("account_ref_id = ?", second.Id).Count(&secondBill).Error)
+	require.Zero(t, secondUsage)
+	require.Zero(t, secondBill)
+
+	summary, err := model.GetBossVolcanoSummary(yesterday, yesterday)
+	require.NoError(t, err)
+	require.Equal(t, int64(100), summary.TotalTokens, "同账户第二个 AK 不能把总量翻倍")
+	require.Equal(t, int64(1_000_000), summary.AmountMicros)
+}
+
+func TestSyncBossVolcanoAccountMalformedResponsePreservesSnapshots(t *testing.T) {
+	db := setupBossDashboardTestDB(t)
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	yesterday := time.Now().In(loc).AddDate(0, 0, -1).Format("2006-01-02")
+	_, endDate := bossVolcanoSyncRange()
+	malformed := false
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if malformed {
+			writeBossVolcTestResponse(t, w, map[string]any{})
+			return
+		}
+		switch r.URL.Query().Get("Action") {
+		case "GetInferenceUsage":
+			payload := readBossVolcRequestPayload(t, r)
+			data := [][]any{}
+			if payload["EndTime"] == endDate {
+				data = [][]any{{"2100888", yesterday, "120", "80", "200", "2"}}
+			}
+			writeBossVolcTestResponse(t, w, map[string]any{
+				"Fields": []map[string]any{
+					{"Name": "AccountID"}, {"Name": "Day"}, {"Name": "InputTokens"},
+					{"Name": "OutputTokens"}, {"Name": "TotalTokens"}, {"Name": "ReqCnt"},
+				},
+				"DataCount": len(data),
+				"Data":      data,
+			})
+		case "ListBillDetail":
+			payload := readBossVolcRequestPayload(t, r)
+			list := []map[string]any{}
+			if payload["BillPeriod"] == yesterday[:7] {
+				list = []map[string]any{
+					{"ExpenseDate": yesterday, "Product": "ark_bd", "PayableAmount": "2", "Currency": "CNY"},
+				}
+			}
+			writeBossVolcTestResponse(t, w, map[string]any{
+				"Total": len(list), "NextToken": "", "List": list,
+			})
+		}
+	}))
+	defer srv.Close()
+
+	prevFactory := newBossVolcanoClient
+	newBossVolcanoClient = func(accessKeyId, secretAccessKey string) *bossdashboard.VolcClient {
+		client := bossdashboard.NewVolcClient(accessKeyId, secretAccessKey)
+		client.HTTPClient = srv.Client()
+		client.ArkEndpoint = srv.URL
+		client.BillingEndpoint = srv.URL
+		return client
+	}
+	t.Cleanup(func() { newBossVolcanoClient = prevFactory })
+
+	encrypted, err := common.EncryptBossVolcanoSecret("SK-test")
+	require.NoError(t, err)
+	account := &model.BossVolcanoAccount{
+		Name: "volc-test-malformed", AccessKeyId: "AK-test", SecretAccessKey: encrypted, Enabled: true,
+	}
+	require.NoError(t, db.Create(account).Error)
+	sync := func() *httptest.ResponseRecorder {
+		return callBossDashboardHandlerWithParams(t, http.MethodPost, SyncBossVolcanoAccount, "/", "",
+			gin.Params{{Key: "id", Value: strconv.Itoa(account.Id)}})
+	}
+
+	rec := sync()
+	require.Contains(t, rec.Body.String(), `"success":true`, rec.Body.String())
+	malformed = true
+	rec = sync()
+	require.Contains(t, rec.Body.String(), `"success":false`, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "DataCount")
+
+	var usage []model.BossVolcanoUsageDaily
+	var bills []model.BossVolcanoBillDaily
+	require.NoError(t, db.Where("account_ref_id = ?", account.Id).Find(&usage).Error)
+	require.NoError(t, db.Where("account_ref_id = ?", account.Id).Find(&bills).Error)
+	require.Len(t, usage, 1)
+	require.Equal(t, int64(200), usage[0].TotalTokens)
+	require.Len(t, bills, 1)
+	require.Equal(t, int64(2_000_000), bills[0].AmountMicros)
+
+	var reloaded model.BossVolcanoAccount
+	require.NoError(t, db.First(&reloaded, account.Id).Error)
+	require.Contains(t, reloaded.LastSyncError, "DataCount")
+	summary, err := model.GetBossVolcanoSummary(yesterday, yesterday)
+	require.NoError(t, err)
+	require.Equal(t, int64(200), summary.TotalTokens)
+	require.Equal(t, int64(2_000_000), summary.AmountMicros)
+}
+
+func TestSyncBossVolcanoAccountCredentialChangeRequiresSameIdentity(t *testing.T) {
+	db := setupBossDashboardTestDB(t)
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	yesterday := time.Now().In(loc).AddDate(0, 0, -1).Format("2006-01-02")
+	_, endDate := bossVolcanoSyncRange()
+	officialAccountID := "2100002"
+	billCalls := 0
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Query().Get("Action") {
+		case "GetInferenceUsage":
+			payload := readBossVolcRequestPayload(t, r)
+			data := [][]any{}
+			if payload["EndTime"] == endDate {
+				data = [][]any{{officialAccountID, yesterday, "0", "0", "500", "1"}}
+			}
+			writeBossVolcTestResponse(t, w, map[string]any{
+				"Fields": []map[string]any{
+					{"Name": "AccountID"}, {"Name": "Day"}, {"Name": "InputTokens"},
+					{"Name": "OutputTokens"}, {"Name": "TotalTokens"}, {"Name": "ReqCnt"},
+				},
+				"DataCount": len(data),
+				"Data":      data,
+			})
+		case "ListBillDetail":
+			billCalls++
+			payload := readBossVolcRequestPayload(t, r)
+			list := []map[string]any{}
+			if payload["BillPeriod"] == yesterday[:7] {
+				list = []map[string]any{
+					{"ExpenseDate": yesterday, "Product": "ark_bd", "PayableAmount": "1", "Currency": "CNY"},
+				}
+			}
+			writeBossVolcTestResponse(t, w, map[string]any{
+				"Total": len(list), "NextToken": "", "List": list,
+			})
+		}
+	}))
+	defer srv.Close()
+
+	prevFactory := newBossVolcanoClient
+	newBossVolcanoClient = func(accessKeyId, secretAccessKey string) *bossdashboard.VolcClient {
+		client := bossdashboard.NewVolcClient(accessKeyId, secretAccessKey)
+		client.HTTPClient = srv.Client()
+		client.ArkEndpoint = srv.URL
+		client.BillingEndpoint = srv.URL
+		return client
+	}
+	t.Cleanup(func() { newBossVolcanoClient = prevFactory })
+
+	oldEncrypted, err := common.EncryptBossVolcanoSecret("SK-old")
+	require.NoError(t, err)
+	account := &model.BossVolcanoAccount{
+		Name: "volc-test-rebind", AccountId: ptrString("2100001"),
+		AccessKeyId: "AK-old", SecretAccessKey: oldEncrypted, Enabled: true,
+	}
+	require.NoError(t, db.Create(account).Error)
+	require.NoError(t, model.ReplaceBossVolcanoUsage(account.Id, yesterday, yesterday, []model.BossVolcanoUsageDaily{
+		{StatDate: yesterday, TotalTokens: 50, RequestCount: 1},
+	}))
+	require.NoError(t, model.ReplaceBossVolcanoBill(account.Id, yesterday, yesterday, []model.BossVolcanoBillDaily{
+		{StatDate: yesterday, AmountMicros: 500_000},
+	}))
+
+	rec := callBossDashboardHandlerWithParams(t, http.MethodPut, UpdateBossVolcanoAccount, "/",
+		`{"access_key_id":"AK-new","secret_access_key":"SK-new"}`,
+		gin.Params{{Key: "id", Value: strconv.Itoa(account.Id)}})
+	require.Contains(t, rec.Body.String(), `"success":true`, rec.Body.String())
+	var reloaded model.BossVolcanoAccount
+	require.NoError(t, db.First(&reloaded, account.Id).Error)
+	require.True(t, reloaded.IdentityPending)
+
+	sync := func() *httptest.ResponseRecorder {
+		return callBossDashboardHandlerWithParams(t, http.MethodPost, SyncBossVolcanoAccount, "/", "",
+			gin.Params{{Key: "id", Value: strconv.Itoa(account.Id)}})
+	}
+	rec = sync()
+	require.Contains(t, rec.Body.String(), `"success":false`, rec.Body.String())
+	require.Contains(t, rec.Body.String(), "不一致")
+	require.Zero(t, billCalls, "身份不一致时不应继续请求账单，避免把另一个账号的账单写进来")
+
+	var usage []model.BossVolcanoUsageDaily
+	var bills []model.BossVolcanoBillDaily
+	require.NoError(t, db.Where("account_ref_id = ?", account.Id).Find(&usage).Error)
+	require.NoError(t, db.Where("account_ref_id = ?", account.Id).Find(&bills).Error)
+	require.Len(t, usage, 1)
+	require.Equal(t, int64(50), usage[0].TotalTokens)
+	require.Len(t, bills, 1)
+	require.Equal(t, int64(500_000), bills[0].AmountMicros)
+	require.NoError(t, db.First(&reloaded, account.Id).Error)
+	require.True(t, reloaded.IdentityPending)
+
+	// 换回原账号的凭证：唯一身份匹配后允许写入，并解除待验证状态。
+	officialAccountID = "2100001"
+	rec = sync()
+	require.Contains(t, rec.Body.String(), `"success":true`, rec.Body.String())
+	require.NoError(t, db.First(&reloaded, account.Id).Error)
+	require.False(t, reloaded.IdentityPending)
+	require.Empty(t, reloaded.LastSyncError)
+	require.NoError(t, db.Where("account_ref_id = ?", account.Id).Find(&usage).Error)
+	require.Len(t, usage, 1)
+	require.Equal(t, int64(500), usage[0].TotalTokens)
 }
