@@ -178,7 +178,7 @@ func TestEarliestFundConsumeHour(t *testing.T) {
 	insertFundConsumeTestLog(t, &Log{UserId: 1, CreatedAt: hour + 50, Type: LogTypeError, Quota: 1}) // 非消费/退款不计
 	insertFundConsumeTestLog(t, &Log{UserId: 1, CreatedAt: hour - 3600 + 50, Type: LogTypeConsume, Quota: 1})
 
-	got, err := earliestFundConsumeHour(floorToHour(common.GetTimestamp()))
+	got, err := earliestConsumeLogHour(floorToHour(common.GetTimestamp()))
 	require.NoError(t, err)
 	require.Equal(t, hour-3600, got)
 }

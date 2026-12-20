@@ -82,6 +82,8 @@ func TestMain(m *testing.M) {
 		&GroupStatsMeta{},
 		&FundConsumeHourly{},
 		&FundConsumeMeta{},
+		&PlanFulfillmentHourly{},
+		&PlanFulfillmentMeta{},
 	); err != nil {
 		panic("failed to migrate: " + err.Error())
 	}
@@ -100,6 +102,8 @@ func truncateTables(t *testing.T) {
 		DB.Exec("DELETE FROM group_stats_meta")
 		DB.Exec("DELETE FROM fund_consume_hourly")
 		DB.Exec("DELETE FROM fund_consume_meta")
+		DB.Exec("DELETE FROM plan_fulfillment_hourly")
+		DB.Exec("DELETE FROM plan_fulfillment_meta")
 		DB.Exec("DELETE FROM channels")
 		DB.Exec("DELETE FROM top_ups")
 		DB.Exec("DELETE FROM subscription_orders")

@@ -63,6 +63,8 @@ func TestMain(m *testing.M) {
 		&model.ChannelModelCost{},
 		&model.FundConsumeHourly{},
 		&model.FundConsumeMeta{},
+		&model.PlanFulfillmentHourly{},
+		&model.PlanFulfillmentMeta{},
 	); err != nil {
 		panic("failed to migrate: " + err.Error())
 	}
@@ -92,6 +94,8 @@ func truncate(t *testing.T) {
 		model.DB.Exec("DELETE FROM fund_entries")
 		model.DB.Exec("DELETE FROM fund_consume_hourly")
 		model.DB.Exec("DELETE FROM fund_consume_meta")
+		model.DB.Exec("DELETE FROM plan_fulfillment_hourly")
+		model.DB.Exec("DELETE FROM plan_fulfillment_meta")
 		model.DB.Exec("DELETE FROM subscription_orders")
 		model.DB.Exec("DELETE FROM channel_model_costs")
 	})

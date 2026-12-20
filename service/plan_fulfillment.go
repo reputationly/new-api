@@ -89,11 +89,6 @@ func ratio(num, den int64) *float64 {
 	return &v
 }
 
-func numberOf(other map[string]interface{}, key string) (float64, bool) {
-	v, ok := other[key].(float64)
-	return v, ok
-}
-
 // BuildPlanFulfillmentReport 汇总 [start, end] 内各套餐的履约情况。
 func BuildPlanFulfillmentReport(start, end int64) (*PlanFulfillmentReport, error) {
 	acc := map[int]*planAccum{}
@@ -116,86 +111,21 @@ func BuildPlanFulfillmentReport(start, end int64) (*PlanFulfillmentReport, error
 		a.revenueFen += r.RevenueFen
 	}
 
-	// 退款 / 差额日志只有订阅 id，先按订阅 id 暂存，扫完再批量反查套餐
-	bySub := map[int]*planAccum{}
-	err = model.ScanPlanRelatedLogs(start, end, func(logs []*model.Log) error {
-		for _, l := range logs {
-			var other map[string]interface{}
-			if err := common.UnmarshalJsonStr(l.Other, &other); err != nil || other == nil {
-				continue
-			}
-			sign := 1.0
-			if l.Type == model.LogTypeRefund {
-				sign = -1
-			}
-			quota := float64(l.Quota)
-
-			if bs := other["billing_source"]; bs == BillingSourceEntitlement || bs == BillingSourceSubscription {
-				var a *planAccum
-				if pid, ok := numberOf(other, "entitlement_plan_id"); ok && pid > 0 {
-					a = get(int(pid))
-				} else if pid, ok := numberOf(other, "subscription_plan_id"); ok && pid > 0 {
-					a = get(int(pid))
-				} else if sid, ok := numberOf(other, "subscription_id"); ok && sid > 0 {
-					a = bySub[int(sid)]
-					if a == nil {
-						a = &planAccum{}
-						bySub[int(sid)] = a
-					}
-				} else {
-					continue // 归不到任何套餐：老日志或字段缺失，宁可不算也不瞎算
-				}
-				a.valueQuota += sign * quota
-				cost, hasCost := numberOf(other, "cost_quota")
-				if hasCost {
-					a.costQuota += sign * cost
-				} else {
-					a.uncostedQuota += sign * quota
-				}
-				if l.Type == model.LogTypeConsume {
-					a.callCount++
-					if !hasCost {
-						a.uncostedCalls++
-					}
-				}
-				continue
-			}
-
-			// 超额只数消费：它是按余额扣的钱，退款在资金侧已有净额，这里只看「发生了几次」
-			if fb, ok := other["entitlement_fallback"].(map[string]interface{}); ok && l.Type == model.LogTypeConsume {
-				if pid, ok := numberOf(fb, "plan_id"); ok && pid > 0 {
-					a := get(int(pid))
-					a.overageCount++
-					a.overageQuota += quota
-				}
-			}
-		}
-		return nil
-	})
+	// 日志侧汇总走按「套餐 × 小时」预聚合（见 model/plan_fulfillment_hourly.go）。
+	// 边界零头与未覆盖区间会自动退回 logs，口径与原来的直扫完全一致。
+	usage, err := model.GetPlanFulfillmentLogStats(start, end)
 	if err != nil {
 		return nil, err
 	}
-	if len(bySub) > 0 {
-		subIds := make([]int, 0, len(bySub))
-		for id := range bySub {
-			subIds = append(subIds, id)
-		}
-		planOf, err := model.SubscriptionPlanIds(subIds)
-		if err != nil {
-			return nil, err
-		}
-		for sid, part := range bySub {
-			pid, ok := planOf[sid]
-			if !ok {
-				continue
-			}
-			a := get(pid)
-			a.valueQuota += part.valueQuota
-			a.costQuota += part.costQuota
-			a.uncostedQuota += part.uncostedQuota
-			a.callCount += part.callCount
-			a.uncostedCalls += part.uncostedCalls
-		}
+	for planId, s := range usage {
+		a := get(planId)
+		a.callCount += s.CallCount
+		a.uncostedCalls += s.UncostedCalls
+		a.valueQuota += s.ValueQuota
+		a.costQuota += s.CostQuota
+		a.uncostedQuota += s.UncostedQuota
+		a.overageCount += s.OverageCount
+		a.overageQuota += s.OverageQuota
 	}
 
 	expired, err := model.GetPlanExpiredPoints(start, end, common.GetTimestamp())

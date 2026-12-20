@@ -67,7 +67,7 @@ func GetPlanExpiredPoints(start, end, now int64) ([]PlanExpiredPointsRow, error)
 func ScanPlanRelatedLogs(start, end int64, fn func(logs []*Log) error) error {
 	var batch []*Log
 	return LOG_DB.Model(&Log{}).
-		Select("id, type, quota, other").
+		Select("id, created_at, type, quota, other").
 		Where("created_at >= ? AND created_at <= ? AND type IN ?", start, end,
 			[]int{LogTypeConsume, LogTypeRefund}).
 		Where("(other LIKE ? OR other LIKE ? OR other LIKE ?)",

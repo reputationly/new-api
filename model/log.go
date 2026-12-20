@@ -976,6 +976,8 @@ const (
 	// LogBillingOverage 超额：模型被套餐覆盖，却因次数用尽或算力点不足按余额计费。
 	// 用户投诉「买了套餐怎么还扣钱」时，让他自己筛这一项看。
 	LogBillingOverage = "overage"
+	// LogBillingSubscription 老式订阅额度（不动钱包）。
+	LogBillingSubscription = "subscription"
 
 	// other 里的匹配串。筛选与履约率报表共用：各写一份的话一边改了另一边就漏数。
 	logOtherEntitlementPattern = `%"billing_source":"entitlement"%`

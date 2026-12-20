@@ -114,7 +114,7 @@ func fundConsumeStatsRollupOnce() {
 		// 首次部署：从最早的消费日志开始回填，而不是只回填最近 N 天。
 		// 自洽校验的时间范围是「基线至今」，基线固定在 2026-09-24，会一直往前走；
 		// 只回填一个固定天数的话，过一阵子基线就会落到覆盖区之外，又退回整段扫 logs。
-		from, err = earliestFundConsumeHour(currentHour)
+		from, err = earliestConsumeLogHour(currentHour)
 		if err != nil {
 			// 不能把查询失败当成「没有日志」：那样 first_rolled_hour 会被写成最近时间，
 			// 之后只从 last+3600 往前推，更早的历史永远不再回填（结果仍对，但会一直慢）。
@@ -166,9 +166,9 @@ func fundConsumeStatsRollupOnce() {
 	}
 }
 
-// earliestFundConsumeHour 取最早一条消费/退款日志所在的小时。没有日志时退化为上一小时。
+// earliestConsumeLogHour 取最早一条消费/退款日志所在的小时。没有日志时退化为上一小时。
 // 查询出错必须把 error 交回调用方，不能当成「没有日志」推进 meta。
-func earliestFundConsumeHour(currentHour int64) (int64, error) {
+func earliestConsumeLogHour(currentHour int64) (int64, error) {
 	var minTs int64
 	if err := LOG_DB.Table("logs").
 		Where("logs.type IN ?", []int{LogTypeConsume, LogTypeRefund}).

@@ -292,6 +292,8 @@ func migrateDB() error {
 		&GroupStatsMeta{},
 		&FundConsumeHourly{},
 		&FundConsumeMeta{},
+		&PlanFulfillmentHourly{},
+		&PlanFulfillmentMeta{},
 		&Task{},
 		&Model{},
 		&Vendor{},
