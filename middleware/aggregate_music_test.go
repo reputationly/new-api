@@ -172,7 +172,7 @@ func TestMusic3SkipsEnhancementWithoutCaption(t *testing.T) {
 	require.Equal(t, "[Verse]\n雨落在霓虹上", body["prompt"])
 }
 
-// 声明成音乐,但引擎族既不是 Music3 也不是 ACE-Step:一个字都不改。
+// 声明成音乐,但引擎族既不是 vLLM-Omni 音乐引擎也不是 ACE-Step:一个字都不改。
 // 落到视频那条路会把顶层 prompt 当成提示词改写 —— 比不增强糟得多。
 func TestMusicAggregateWithUnknownEngineLeavesBodyUntouched(t *testing.T) {
 	withMusic3Engine(t, "suno-v5")
@@ -182,7 +182,7 @@ func TestMusicAggregateWithUnknownEngineLeavesBodyUntouched(t *testing.T) {
 		"model":"music3-enhanced","prompt":"a warm acoustic pop song",
 		"metadata":{"task_type":"t2m","instructions":"ignored"}
 	}`)
-	require.Nil(t, got, "引擎族既不是 Music3 也不是 ACE-Step 时不该发起增强")
+	require.Nil(t, got, "引擎族既不是 vLLM-Omni 音乐引擎也不是 ACE-Step 时不该发起增强")
 	require.Equal(t, "a warm acoustic pop song", body["prompt"], "歌词/描述被改动了")
 	md, _ := body["metadata"].(map[string]any)
 	require.Equal(t, "ignored", md["instructions"], "描述被改动了")
@@ -518,5 +518,58 @@ func TestAceMusicOfficialRouteInstrumentalStillEnhances(t *testing.T) {
 		`{"model":"music3-enhanced","prompt":"calm piano","is_instrumental":true}`)
 	require.NotNil(t, got, "ACE-Music 支持纯器乐,增强应该照常跑")
 	require.Equal(t, "NEW CAPTION", body["prompt"], "增强写回描述位")
-	require.NotContains(t, body, "lyrics", "器乐请求没有歌词,不该凭空造一个")
+	require.Equal(t, common.MusicInstrumentalLyrics, got.Lyrics, "增强必须看到最终发给引擎的器乐标记")
+	require.Equal(t, common.MusicInstrumentalLyrics, body["lyrics"], "官方 body 的歌词位应改成最终有效歌词")
+	require.Contains(t, strings.ToLower(got.TaskContext), "instrumental")
+}
+
+// ACE-Music 带 is_instrumental=true 时,客户端附带的歌词会被丢弃并换成 [Instrumental]。
+// 增强上下文和预算也必须用最终有效歌词,不能继续把用户歌词当唱词上下文。
+func TestAceMusicOfficialRouteInstrumentalDropsProvidedLyricsFromEnhancement(t *testing.T) {
+	withMusic3Engine(t, "ace-music")
+	withAggregateConfig(t, musicAggConfig)
+
+	body, got := expandMusicAt(t, "/v1/music_generation",
+		`{"model":"music3-enhanced","prompt":"calm piano","lyrics":"[Verse] I will sing these words","is_instrumental":true}`)
+	require.NotNil(t, got, "ACE-Music 支持纯器乐,增强应该照常跑")
+	require.Equal(t, "NEW CAPTION", body["prompt"])
+	require.Equal(t, common.MusicInstrumentalLyrics, got.Lyrics)
+	require.Equal(t, common.MusicInstrumentalLyrics, body["lyrics"])
+	require.NotContains(t, got.TaskContext, "I will sing these words")
+	require.Contains(t, strings.ToLower(got.TaskContext), "instrumental")
+}
+
+// 空歌词的 ACE-Music 请求最终会把 [Instrumental] 填进歌词位。增强后预算必须
+// 一并算上这 14 个字符,否则中间层放行的描述会在适配器处 400(此时增强已经计费)。
+func TestAceMusicInstrumentalBudgetCountsMarker(t *testing.T) {
+	withMusic3Engine(t, "ace-music")
+	withAggregateConfig(t, musicAggConfig)
+
+	orig := enhancePrompt
+	t.Cleanup(func() { enhancePrompt = orig })
+	enhancePrompt = func(_ context.Context, _ *common.AggregateModel, _ string,
+		in service.EnhanceInput) *service.EnhanceResult {
+		return &service.EnhanceResult{
+			OriginalPrompt: in.Prompt,
+			EnhancedPrompt: strings.Repeat("a", common.Music3CaptionBudget(common.MusicInstrumentalLyrics)+1),
+		}
+	}
+
+	agg := common.GetAggregateModel("music3-enhanced")
+	require.NotNil(t, agg)
+	rec := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(rec)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/music_generation", strings.NewReader(`{
+		"model":"music3-enhanced","prompt":"calm piano","is_instrumental":true
+	}`))
+	require.NoError(t, applyExpansionForTest(c, "music3-enhanced", "my-music", agg))
+
+	body := readBodyMap(t, c)
+	require.Equal(t, "calm piano", body["prompt"], "超预算的描述不该被写回")
+	require.Equal(t, common.MusicInstrumentalLyrics, body["lyrics"])
+	exp := GetAggregateExpansion(c)
+	require.NotNil(t, exp)
+	require.NotNil(t, exp.Enhance)
+	require.True(t, exp.Enhance.Degraded, "含 [Instrumental] 的联合预算超限必须显式降级")
+	require.Contains(t, exp.Enhance.DegradeReason, "上限")
 }

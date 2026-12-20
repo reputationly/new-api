@@ -250,7 +250,7 @@ func buildMusicTaskBody(modelName, prompt, lyrics string, instrumental *bool, ex
 		} else {
 			unusableInstrumental := instrumental != nil && *instrumental
 			if unusableInstrumental || lyrics == "" {
-				lyrics = "[Instrumental]"
+				lyrics = common.MusicInstrumentalLyrics
 			}
 			body["prompt"] = lyrics
 		}

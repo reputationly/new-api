@@ -343,7 +343,7 @@ export const PLAYGROUND_MODEL_LEVEL_FIELDS = {
       label: '引擎族',
       type: 'select',
       options: MUSIC_ENGINE_OPTIONS_INLINE,
-      help: '玩法默认引擎是 ACE-Step，同一玩法挂了别的引擎的模型时必须在这里声明。MiniMax-Music3 也是文生音乐，不声明就会走 ACE-Step 分支：拿到 lyrics/thinking 这些它不认的键，而它必需的 instructions 一个都不下发，引擎直接 400。YuE2（GPUStack 内置，部署名常写 music2）相反：它与 ACE-Step 共用同一扇音乐门（不报错），但参数面是「风格描述 + 歌词 + cot 曲式规划 + abc 乐谱」，没有时长/BPM/调式/贴合度这些位 —— 声明成 YuE2 后体验区才会把这些假开关藏掉、露出 cot 与乐谱两个真正的控件，并且音乐重绘会被就地拒（它没有局部重绘）。属模型能力，与 tab 无关。',
+      help: '玩法默认引擎是 ACE-Step，同一玩法挂了别的引擎的模型时必须在这里声明。MiniMax-Music3 也是文生音乐，不声明就会走 ACE-Step 分支：拿到 lyrics/thinking 这些它不认的键，而它必需的 instructions 一个都不下发，引擎直接 400。ACE-Music 与 MiniMax-Music3 同属 vLLM-Omni 音乐族（描述 → instructions、歌词 → 顶层 prompt、走 tts），唯一区别是 ACE-Music 支持纯器乐（歌词位写 [Instrumental]），因此也要声明为 ace-music。YuE2（GPUStack 内置，部署名常写 music2）相反：它与 ACE-Step 共用同一扇音乐门（不报错），但参数面是「风格描述 + 歌词 + cot 曲式规划 + abc 乐谱」，没有时长/BPM/调式/贴合度这些位 —— 声明成 YuE2 后体验区才会把这些假开关藏掉、露出 cot 与乐谱两个真正的控件，并且音乐重绘会被就地拒（它没有局部重绘）。属模型能力，与 tab 无关。',
     },
   ],
 };

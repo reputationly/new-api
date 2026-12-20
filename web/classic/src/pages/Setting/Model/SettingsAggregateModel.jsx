@@ -213,7 +213,7 @@ const SettingsAggregateModel = ({ options, refresh }) => {
             <br />
             <Text type='secondary' size='small'>
               {t(
-                'type 目前有 image / video / music 三种。music 只支持 MiniMax-Music3，且它的字段语义与视频相反：顶层 prompt 是**歌词**、metadata.instructions 才是曲风描述——所以增强改写的是 instructions，歌词一个字都不动。音乐聚合的 prompt_enhance.mode 用 text（三节结构化 caption 是纯文本，没有画幅也没有 H3 的编译事实），默认预算 30 秒。请把它 generate 的那个模型在「音乐模型配置」里声明 engine=minimax-music3，否则运行时只能按模型名猜。',
+                'type 目前有 image / video / music 三种。music 支持 MiniMax-Music3、ACE-Music 与 ACE-Step：前两者的字段语义与视频相反，顶层 prompt 是**歌词**、metadata.instructions 才是曲风描述，所以增强改写的是 instructions，歌词一个字都不动；其中 Music3 不支持纯器乐，ACE-Music 支持纯器乐（歌词位写 [Instrumental]）。ACE-Step 则相反：顶层 prompt 是描述、metadata.lyrics 是歌词。音乐聚合的 prompt_enhance.mode 用 text（三节结构化 caption 是纯文本，没有画幅也没有 H3 的编译事实），默认预算 30 秒。请把它 generate 的那个模型在「音乐模型配置」里声明对应 engine（minimax-music3 / ace-music / acestep），否则运行时只能按模型名猜。',
               )}
             </Text>
           </div>

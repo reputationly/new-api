@@ -95,6 +95,7 @@ func TestMusic3EnhanceTemplateUsesOfficialSubLabels(t *testing.T) {
 func TestDefaultEnhanceTemplatePicksMusicByEngineFamily(t *testing.T) {
 	withMusicEngineConfig(t, `{"models":{
 		"my-music":{"engine":"minimax-music3"},
+		"ace-music":{"engine":"ace-music"},
 		"ace":{"engine":"acestep"},
 		"music3-sold-as-ace":{"engine":"acestep"}
 	}}`)
@@ -102,6 +103,9 @@ func TestDefaultEnhanceTemplatePicksMusicByEngineFamily(t *testing.T) {
 	// 1) 声明了 Music3,哪怕对外名里没有 music3
 	if got := DefaultEnhanceTemplate("my-music"); got != defaultMusic3EnhanceTemplate {
 		t.Error("声明为 minimax-music3 的模型没有拿到音乐模板")
+	}
+	if got := DefaultEnhanceTemplate("ace-music"); got != defaultMusic3EnhanceTemplate {
+		t.Error("声明为 ace-music 的模型没有拿到音乐模板")
 	}
 	// 2) 没声明,按名字兜底(出厂配置靠这条)
 	if got := DefaultEnhanceTemplate("minimax-music3"); got != defaultMusic3EnhanceTemplate {

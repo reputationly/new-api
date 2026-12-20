@@ -278,7 +278,18 @@ func TestAceMusicAllowsInstrumental(t *testing.T) {
 	instrumental := true
 	body, msg := buildMusicTaskBody("ace-music-flash", "a calm piano solo", "", &instrumental, nil)
 	require.Empty(t, msg)
-	require.Equal(t, "[Instrumental]", body["prompt"])
+	require.Equal(t, common.MusicInstrumentalLyrics, body["prompt"])
+}
+
+// ACE-Music 的 is_instrumental=true 优先于客户端附带的歌词:引擎最终只会收到
+// [Instrumental] 标记,不能把被丢弃的歌词当作有效歌词。
+func TestAceMusicInstrumentalOverridesProvidedLyrics(t *testing.T) {
+	withAceMusicEngineConfig(t)
+	instrumental := true
+	body, msg := buildMusicTaskBody("ace-music-flash", "a calm piano solo", "[Verse] ignored words", &instrumental, nil)
+	require.Empty(t, msg)
+	require.Equal(t, common.MusicInstrumentalLyrics, body["prompt"])
+	require.Equal(t, "a calm piano solo", body["metadata"].(map[string]any)["instructions"])
 }
 
 // 没写歌词（又没带 is_instrumental）对 ACE-Music 也是纯器乐，不能落成空 prompt：

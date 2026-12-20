@@ -75,6 +75,19 @@ func TestDryRunAllowsMusicPointedAtAceStep(t *testing.T) {
 	}
 }
 
+func TestDryRunAllowsMusicPointedAtAceMusic(t *testing.T) {
+	withFakeModels(t, map[string]fakeModel{
+		"my-music": {groups: []string{"default"}},
+		"enh":      {groups: []string{"default"}},
+	})
+	withMusicEngineConfig(t, `{"models":{"my-music":{"engine":"ace-music"}}}`)
+
+	res := DryRunAggregateModel(musicAggregate(), nil)
+	if ch := checkByKey(res, "generate"); ch != nil && ch.Level == AggregateCheckError {
+		t.Fatalf("ACE-Music 已是受支持的引擎族,不该报 error: %s", ch.Message)
+	}
+}
+
 // 指到两个引擎族以外的模型(比如 Suno 那类)仍然要拦:我们不知道它的字段语义,
 // 增强写错字段是"钱花了、描述没动、不报错"。
 func TestDryRunRejectsMusicPointedAtUnknownEngine(t *testing.T) {

@@ -472,14 +472,14 @@ func applyAggregateExpansion(c *gin.Context, publicName, realModel string, agg *
 			case isAceStepAggregate(agg):
 				exp.Enhance = enhanceAceStepAggregate(c, agg, body)
 			default:
-				// 声明成音乐聚合,但生成段的引擎族既不是 Music3 也不是 ACE-Step。
+				// 声明成音乐聚合,但生成段的引擎族既不是 vLLM-Omni 音乐引擎也不是 ACE-Step。
 				// **这时宁可一个字都不改**:落到下面视频那条路会把顶层 prompt
 				// 当成提示词改写 —— Music3 那里它是歌词、ACE-Step 那里它是描述,
 				// 两种都可能"静默毁数据",比不增强糟得多。
 				// 配置校验(DryRunAggregateModel)已经对这种情况报了 error,这里只是
 				// 让"配置没改就跑"不产生副作用。
 				common.SysLog(fmt.Sprintf(
-					"aggregate enhance: 聚合模型 %s 声明为音乐,但生成段 %q 既不是 Music3 也不是 ACE-Step,已跳过提示词增强",
+					"aggregate enhance: 聚合模型 %s 声明为音乐,但生成段 %q 既不是 vLLM-Omni 音乐引擎(MiniMax-Music3 / ACE-Music)也不是 ACE-Step,已跳过提示词增强",
 					agg.Name, strings.TrimSpace(agg.Generate.Model)))
 			}
 		} else if prompt, _ := body["prompt"].(string); strings.TrimSpace(prompt) != "" {
@@ -668,17 +668,19 @@ func enhanceMusic3Aggregate(c *gin.Context, agg *common.AggregateModel, body map
 			// 请求花一次增强的钱。
 			return nil
 		}
-		// 与兼容层**同一个口径**(见 buildMusicTaskBody):没有歌词、或带了
-		// is_instrumental=true,都会被 400。这里必须用同一组条件,否则会出现
-		// "先跑增强计费、再在兼容层 400" —— 正是这一轮要修的。
+		// 与兼容层**同一个口径**(见 buildMusicTaskBody):Music3 没有歌词、或带了
+		// is_instrumental=true,都会被 400;ACE-Music 则用 [Instrumental] 表示纯器乐。
+		// 增强上下文和联合预算必须看最终真正交给引擎的歌词：带 is_instrumental=true
+		// 时用户即使附了歌词也会被忽略，不能把它当唱词送给改写模型，也不能少算
+		// [Instrumental] 的字符预算。
 		instrumental, _ := body["is_instrumental"].(bool)
-		if strings.TrimSpace(lyrics) == "" || instrumental {
-			// 这只对 Music3 成立。ACE-Music 支持纯器乐(input 写 [Instrumental]),
-			// 不能把它也当成"注定被拒"而跳过增强 —— 那会让 ACE 的器乐请求
-			// 拿不到已经在别的 t2m 请求上生效的提示词增强。
-			if service.IsMusic3GeneratingModel(agg.Generate.Model) {
+		if service.IsMusic3GeneratingModel(agg.Generate.Model) {
+			if strings.TrimSpace(lyrics) == "" || instrumental {
 				return nil
 			}
+		} else if instrumental || strings.TrimSpace(lyrics) == "" {
+			lyrics = common.MusicInstrumentalLyrics
+			body[lyricField] = lyrics
 		}
 	} else {
 		var ok bool
@@ -727,9 +729,10 @@ func enhanceMusic3Aggregate(c *gin.Context, agg *common.AggregateModel, body map
 		md["instructions"] = res.EnhancedPrompt
 		body["metadata"] = md
 	}
-	// 歌词一字不动。这条在当前代码里恒真(上面只写描述位)—— 留着是因为它守的是
-	// **静默毁数据**类错误:哪天有人在这条路上补一句 body[lyricField]=...，或者运营在
-	// overrides 里塞了歌词位，用户拿到的是被改过的词,而且没有任何报错。
+	// 除上面把 ACE-Music 的纯器乐歌词规范成 [Instrumental] 之外,歌词一字不动。
+	// 这条在当前代码里恒真(上面只写描述位)—— 留着是因为它守的是 **静默毁数据**类错误:
+	// 哪天有人在这条路上补一句 body[lyricField]=...，或者运营在 overrides 里塞了歌词位，
+	// 用户拿到的是被改过的词,而且没有任何报错。
 	// 歌词位随入口形状不同:内部形状是 prompt,官方形状是 lyrics。
 	if cur, _ := body[lyricField].(string); cur != lyrics {
 		body[lyricField] = lyrics

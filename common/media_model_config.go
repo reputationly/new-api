@@ -869,6 +869,10 @@ const MusicEngineMinimaxMusic3 = "minimax-music3"
 // IsVllmOmniMusicFamily 判,单看 Music3 的地方(器乐闸)仍用 IsMusic3GeneratingModel。
 const MusicEngineAceMusic = "ace-music"
 
+// MusicInstrumentalLyrics 是 ACE-Music 在歌词位(顶层 prompt)表示纯器乐的占位标记。
+// 兼容层、聚合增强的预算校验和引擎输入必须使用同一个值。
+const MusicInstrumentalLyrics = "[Instrumental]"
+
 // IsVllmOmniMusicFamily 引擎族是不是 vLLM-Omni 音乐引擎(MiniMax-Music3 / ACE-Music)。
 func IsVllmOmniMusicFamily(family string) bool {
 	return family == MusicEngineMinimaxMusic3 || family == MusicEngineAceMusic
