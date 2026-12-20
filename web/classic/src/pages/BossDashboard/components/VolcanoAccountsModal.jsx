@@ -40,7 +40,8 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
   const { t } = useTranslation();
   const [accounts, setAccounts] = useState([]);
   const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [listError, setListError] = useState('');
+  const [actionError, setActionError] = useState('');
   const [editing, setEditing] = useState(null);
   const [form, setForm] = useState(EMPTY_FORM);
   const [saving, setSaving] = useState(false);
@@ -49,7 +50,7 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
 
   const loadAccounts = useCallback(async () => {
     setLoading(true);
-    setError('');
+    setListError('');
     try {
       const res = await API.get('/api/boss-dashboard/volcano/accounts');
       if (!res.data?.success) {
@@ -57,7 +58,7 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
       }
       setAccounts(res.data.data.accounts || []);
     } catch (err) {
-      setError(err?.message || t('加载火山账户失败'));
+      setListError(err?.message || t('加载火山账户失败'));
     } finally {
       setLoading(false);
     }
@@ -69,14 +70,15 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
       return;
     }
     setEditing(null);
-    setError('');
+    setListError('');
+    setActionError('');
     loadAccounts();
   }, [visible, loadAccounts]);
 
   const openCreate = () => {
     setForm(EMPTY_FORM);
     setEditing('new');
-    setError('');
+    setActionError('');
   };
 
   const openEdit = (account) => {
@@ -87,7 +89,7 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
       enabled: account.enabled !== false,
     });
     setEditing(account);
-    setError('');
+    setActionError('');
   };
 
   const updateForm = (key, value) => {
@@ -106,6 +108,7 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
       showError(t('AccessKey ID 和 Secret Access Key 都不能为空'));
       return;
     }
+    setActionError('');
     setSaving(true);
     try {
       let res;
@@ -136,11 +139,11 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
       }
       showSuccess(t('已保存'));
       setEditing(null);
-      setError('');
+      setActionError('');
       await loadAccounts();
       await onChanged();
     } catch (err) {
-      setError(err?.message || t('保存失败'));
+      setActionError(err?.message || t('保存失败'));
     } finally {
       setSaving(false);
     }
@@ -166,7 +169,9 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
           await loadAccounts();
           await onChanged();
         } catch (err) {
-          showError(err?.message || t('删除失败'));
+          const message = err?.message || t('删除失败');
+          setActionError(message);
+          showError(message);
         }
       },
     });
@@ -174,7 +179,7 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
 
   const syncOne = async (account) => {
     setSyncingId(account.id);
-    setError('');
+    setActionError('');
     try {
       const res = await API.post(
         `/api/boss-dashboard/volcano/accounts/${account.id}/sync`,
@@ -186,7 +191,7 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
       await loadAccounts();
       await onChanged();
     } catch (err) {
-      setError(err?.message || t('同步失败'));
+      setActionError(err?.message || t('同步失败'));
       await loadAccounts();
       await onChanged();
     } finally {
@@ -196,7 +201,7 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
 
   const syncAll = async () => {
     setSyncingAll(true);
-    setError('');
+    setActionError('');
     try {
       const res = await API.post('/api/boss-dashboard/volcano/sync');
       if (!res.data?.success) {
@@ -204,7 +209,7 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
       }
       showSuccess(t('火山账户同步完成'));
     } catch (err) {
-      setError(err?.message || t('同步失败'));
+      setActionError(err?.message || t('同步失败'));
     } finally {
       setSyncingAll(false);
       await loadAccounts();
@@ -324,12 +329,20 @@ export default function VolcanoAccountsModal({ visible, onClose, onChanged }) {
         )}
       </Text>
 
-      {error && (
+      {listError && (
         <Banner
           type='danger'
           closeIcon={null}
           className='!mt-3'
-          description={error}
+          description={listError}
+        />
+      )}
+      {actionError && (
+        <Banner
+          type='danger'
+          closeIcon={null}
+          className='!mt-3'
+          description={actionError}
         />
       )}
 

@@ -141,6 +141,9 @@ func bossInListExpr(ids []int, column string, valueExpr string) string {
 // GetBossNewAPIUsage 从 logs 实时聚合 new-api 消耗，并在同一次 SQL 里算出
 // 管理员指定火山渠道的小计。必须一次查询同时拿全量与火山小计：分两次查在
 // 高流量下会有新日志落到两次查询之间，减出来可能是负数。
+//
+// request_count 这里等于 LogTypeConsume 日志行数：异步任务的差额结算可能再追加
+// 一条消费日志，所以它不等同于真实请求次数。前端按“消费记录数”口径展示。
 func GetBossNewAPIUsage(start, endExclusive int64, volcanoChannelIDs []int) (*BossNewAPIUsage, error) {
 	ids := normalizeBossChannelIDs(volcanoChannelIDs)
 

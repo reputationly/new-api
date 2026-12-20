@@ -81,3 +81,19 @@ func TestBossVolcanoAccountsNeedCatchUp(t *testing.T) {
 		require.True(t, bossVolcanoAccountsNeedCatchUp([]model.BossVolcanoAccount{pending}, eight))
 	})
 }
+
+func TestFutureBossVolcanoRetryTimes(t *testing.T) {
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	caseAt := func(now time.Time) []string {
+		out := make([]string, 0)
+		for _, target := range futureBossVolcanoRetryTimes(now) {
+			out = append(out, target.In(loc).Format("15:04"))
+		}
+		return out
+	}
+	require.Equal(t, []string{"08:15", "09:00"}, caseAt(time.Date(2026, 12, 20, 8, 0, 0, 0, loc)))
+	require.Equal(t, []string{"09:00"}, caseAt(time.Date(2026, 12, 20, 8, 20, 0, 0, loc)))
+	require.Empty(t, caseAt(time.Date(2026, 12, 20, 9, 1, 0, 0, loc)))
+	// 换成 UTC 的同一时刻，仍然按北京时间计算。
+	require.Equal(t, []string{"08:15", "09:00"}, caseAt(time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)))
+}

@@ -53,6 +53,49 @@ func bossVolcanoAccountsNeedCatchUp(accounts []model.BossVolcanoAccount, now tim
 	return false
 }
 
+// futureBossVolcanoRetryTimes 返回今天剩余的定时重试时间（08:15、09:00）。
+// 已经过去的时间不再补跑；主同步本身已经刚刚执行过一次。
+func futureBossVolcanoRetryTimes(now time.Time) []time.Time {
+	today := now.In(bossVolcanoDailySyncLocation)
+	candidates := []struct {
+		hour   int
+		minute int
+	}{{8, 15}, {9, 0}}
+	out := make([]time.Time, 0, len(candidates))
+	for _, candidate := range candidates {
+		target := time.Date(today.Year(), today.Month(), today.Day(),
+			candidate.hour, candidate.minute, 0, 0, bossVolcanoDailySyncLocation)
+		if target.After(now) {
+			out = append(out, target)
+		}
+	}
+	return out
+}
+
+func retryBossVolcanoDailySyncFailures(failedIDs []int) {
+	if len(failedIDs) == 0 {
+		return
+	}
+	pending := append([]int(nil), failedIDs...)
+	for _, target := range futureBossVolcanoRetryTimes(time.Now()) {
+		time.Sleep(time.Until(target))
+		if len(pending) == 0 {
+			return
+		}
+		onlyIDs := make(map[int]struct{}, len(pending))
+		for _, id := range pending {
+			onlyIDs[id] = struct{}{}
+		}
+		reason := target.In(bossVolcanoDailySyncLocation).Format("15:04") + " 重试"
+		result, err := runBossVolcanoDailySync(reason, onlyIDs)
+		if err != nil {
+			common.SysError(fmt.Sprintf("全局看板火山每日重试（%s）提前结束：%v", reason, err))
+			return
+		}
+		pending = result.failedIDs
+	}
+}
+
 // StartBossVolcanoDailySyncTask 启动火山引擎每日同步（仅主节点）。
 //
 // 正常在每天北京时间 08:00 同步所有启用账户；主节点在 08:00 后重启时，
@@ -70,39 +113,46 @@ func StartBossVolcanoDailySyncTask() {
 			if err != nil {
 				common.SysError("全局看板：火山每日同步启动补跑检查失败：" + err.Error())
 			} else if bossVolcanoAccountsNeedCatchUp(accounts, time.Now()) {
-				runBossVolcanoDailySync("启动补跑")
+				result, runErr := runBossVolcanoDailySync("启动补跑", nil)
+				if runErr == nil {
+					retryBossVolcanoDailySyncFailures(result.failedIDs)
+				}
 			}
 
 			for {
 				time.Sleep(nextBossVolcanoDailySyncDelay(time.Now()))
-				runBossVolcanoDailySync("08:00")
+				result, runErr := runBossVolcanoDailySync("08:00", nil)
+				if runErr == nil {
+					retryBossVolcanoDailySyncFailures(result.failedIDs)
+				}
 			}
 		}()
 	})
 }
 
-func runBossVolcanoDailySync(reason string) {
+func runBossVolcanoDailySync(reason string, onlyIDs map[int]struct{}) (bossVolcanoSyncResult, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 
-	successes, failures, err := syncEnabledBossVolcanoAccounts(ctx)
+	result, err := syncEnabledBossVolcanoAccounts(ctx, onlyIDs)
 	if err != nil {
 		common.SysError(fmt.Sprintf("全局看板火山每日同步（%s）加载账户失败：%v", reason, err))
-		return
+		return result, err
 	}
-	if len(failures) > 0 {
-		message := strings.Join(failures, "；")
+	if len(result.failures) > 0 {
+		message := strings.Join(result.failures, "；")
 		if len(message) > 2000 {
 			message = message[:2000] + "…"
 		}
 		common.SysError(fmt.Sprintf(
 			"全局看板火山每日同步（%s）：成功 %d，失败 %d：%s",
-			reason, successes, len(failures), message))
-		return
+			reason, result.successes, len(result.failures), message))
+		return result, nil
 	}
-	if successes == 0 {
+	if result.successes == 0 {
 		common.SysLog(fmt.Sprintf("全局看板火山每日同步（%s）：没有启用账户，跳过", reason))
-		return
+		return result, nil
 	}
-	common.SysLog(fmt.Sprintf("全局看板火山每日同步（%s）完成：成功 %d 个账户", reason, successes))
+	common.SysLog(fmt.Sprintf("全局看板火山每日同步（%s）完成：成功 %d 个账户", reason, result.successes))
+	return result, nil
 }

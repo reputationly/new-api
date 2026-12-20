@@ -118,6 +118,10 @@ func (c *VolcClient) GetInferenceUsage(ctx context.Context, startDate, endDate s
 			return nil, "", fmt.Errorf("查询火山方舟用量 %s ~ %s：%w",
 				chunkStart.Format("2006-01-02"), chunkEnd.Format("2006-01-02"), err)
 		}
+		if aid != "" && accountID != "" && aid != accountID {
+			return nil, "", fmt.Errorf("查询火山方舟用量 %s ~ %s：返回的 AccountID %s 与其他切片 %s 不一致",
+				chunkStart.Format("2006-01-02"), chunkEnd.Format("2006-01-02"), aid, accountID)
+		}
 		if accountID == "" {
 			accountID = aid
 		}
@@ -213,6 +217,10 @@ func (c *VolcClient) getInferenceUsageChunk(ctx context.Context, startDate, endD
 		if _, err := time.Parse("2006-01-02", day); err != nil {
 			return nil, "", fmt.Errorf("GetInferenceUsage 返回的 Day 格式异常：%q", day)
 		}
+		if day < startDate || day > endDate {
+			return nil, "", fmt.Errorf("GetInferenceUsage 返回的 Day %s 不在本次请求范围 %s ~ %s 内",
+				day, startDate, endDate)
+		}
 		parseNumber := func(name string) (int64, error) {
 			value := valueAt(row, name)
 			n, err := anyToInt64(value)
@@ -307,6 +315,9 @@ func (c *VolcClient) GetArkBillDetail(ctx context.Context, startDate, endDate st
 	for !month.After(lastMonth) {
 		period := month.Format("2006-01")
 		nextToken := ""
+		seenNextTokens := make(map[string]struct{})
+		monthRows := 0
+		totalCount := 0
 		for page := 0; page < volcBillMaxPages; page++ {
 			payload := map[string]any{
 				"BillPeriod":    period,
@@ -326,6 +337,15 @@ func (c *VolcClient) GetArkBillDetail(ctx context.Context, startDate, endDate st
 			if result.List == nil {
 				return nil, fmt.Errorf("火山账单 %s 的返回结构缺少 List", period)
 			}
+			if result.Total == nil {
+				return nil, fmt.Errorf("火山账单 %s 的返回结构缺少 Total", period)
+			}
+			if page == 0 {
+				totalCount = *result.Total
+			} else if *result.Total != totalCount {
+				return nil, fmt.Errorf("火山账单 %s 分页返回的 Total 前后不一致", period)
+			}
+			monthRows += len(result.List)
 			for i := range result.List {
 				row := &result.List[i]
 				product := ptrString(row.Product)
@@ -361,8 +381,16 @@ func (c *VolcClient) GetArkBillDetail(ctx context.Context, startDate, endDate st
 			}
 			nextToken = ptrString(result.NextToken)
 			if nextToken == "" {
+				if monthRows != totalCount {
+					return nil, fmt.Errorf("火山账单 %s 返回行数 %d 与 Total %d 不一致",
+						period, monthRows, totalCount)
+				}
 				break
 			}
+			if _, seen := seenNextTokens[nextToken]; seen {
+				return nil, fmt.Errorf("火山账单 %s 分页游标重复：%q", period, nextToken)
+			}
+			seenNextTokens[nextToken] = struct{}{}
 			if page == volcBillMaxPages-1 {
 				return nil, fmt.Errorf("火山账单 %s 超过最大分页数 %d", period, volcBillMaxPages)
 			}

@@ -167,7 +167,7 @@ func TestGetInferenceUsageRejectsIncompleteResponse(t *testing.T) {
 			result: map[string]any{
 				"Fields":    inferenceUsageFields(),
 				"DataCount": 1,
-				"Data":      [][]any{{"2100001", "2025-01-02", "not-a-number", "20", "120", "1"}},
+				"Data":      [][]any{{"2100001", "2025-01-01", "not-a-number", "20", "120", "1"}},
 			},
 			want: "InputTokens",
 		},
@@ -177,11 +177,20 @@ func TestGetInferenceUsageRejectsIncompleteResponse(t *testing.T) {
 				"Fields":    inferenceUsageFields(),
 				"DataCount": 2,
 				"Data": [][]any{
-					{"2100001", "2025-01-02", "1", "1", "2", "1"},
-					{"2100002", "2025-01-02", "1", "1", "2", "1"},
+					{"2100001", "2025-01-01", "1", "1", "2", "1"},
+					{"2100002", "2025-01-01", "1", "1", "2", "1"},
 				},
 			},
 			want: "多个 AccountID",
+		},
+		{
+			name: "day outside requested chunk",
+			result: map[string]any{
+				"Fields":    inferenceUsageFields(),
+				"DataCount": 1,
+				"Data":      [][]any{{"2100001", "2025-01-02", "1", "1", "2", "1"}},
+			},
+			want: "不在本次请求范围",
 		},
 	}
 	for _, tc := range cases {
@@ -198,6 +207,36 @@ func TestGetInferenceUsageRejectsIncompleteResponse(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+func TestGetInferenceUsageRejectsCrossChunkAccountIDMismatch(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		body, err := io.ReadAll(r.Body)
+		require.NoError(t, err)
+		var payload map[string]any
+		require.NoError(t, common.Unmarshal(body, &payload))
+		accountID := "123"
+		day := "2025-01-02"
+		if payload["StartTime"] == "2025-02-01" {
+			accountID = "456"
+			day = "2025-02-02"
+		}
+		writeVolcTestResponse(t, w, map[string]any{
+			"Fields":    inferenceUsageFields(),
+			"DataCount": 1,
+			"Data":      [][]any{{accountID, day, "1", "1", "2", "1"}},
+		})
+	}))
+	defer srv.Close()
+	client := NewVolcClient("test-ak", "test-secret")
+	client.HTTPClient = srv.Client()
+	client.ArkEndpoint = srv.URL
+
+	_, _, err := client.GetInferenceUsage(context.Background(), "2025-01-01", "2025-02-05")
+	require.ErrorContains(t, err, "AccountID")
+	require.Equal(t, 2, calls)
 }
 
 func TestGetArkBillDetailPaginatesAndFiltersProducts(t *testing.T) {
@@ -323,6 +362,11 @@ func TestGetArkBillDetailRejectsIncompleteResponse(t *testing.T) {
 			result: map[string]any{"Total": 1, "List": []map[string]any{validRow}},
 			want:   "缺少 NextToken",
 		},
+		{
+			name:   "total mismatch",
+			result: map[string]any{"Total": 3, "NextToken": "", "List": []map[string]any{}},
+			want:   "Total",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -338,6 +382,27 @@ func TestGetArkBillDetailRejectsIncompleteResponse(t *testing.T) {
 			require.ErrorContains(t, err, tc.want)
 		})
 	}
+}
+
+func TestGetArkBillDetailRejectsRepeatedNextToken(t *testing.T) {
+	calls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		writeVolcTestResponse(t, w, map[string]any{
+			"Total": 2, "NextToken": "same-token",
+			"List": []map[string]any{
+				{"ExpenseDate": "2025-06-01", "Product": "ark_bd", "PayableAmount": "1", "Currency": "CNY"},
+			},
+		})
+	}))
+	defer srv.Close()
+	client := NewVolcClient("test-ak", "test-secret")
+	client.HTTPClient = srv.Client()
+	client.BillingEndpoint = srv.URL
+
+	_, err := client.GetArkBillDetail(context.Background(), "2025-06-01", "2025-06-01")
+	require.ErrorContains(t, err, "游标重复")
+	require.Equal(t, 2, calls)
 }
 
 func TestVolcAPIErrorIsReturnedWithoutLeakingCredential(t *testing.T) {

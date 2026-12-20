@@ -205,6 +205,7 @@ function BossDashboard() {
   const serverToday = data?.today || '';
   const rangeStartDate = data?.range?.start_date || '';
   const rangeEndDate = data?.range?.end_date || '';
+  const volcanoDataStartDate = data?.volcano_data_start_date || '';
   const volcanoDataEndDate = data?.volcano_data_end_date || '';
   const yesterday = serverToday ? shiftDateString(serverToday, -1) : '';
   const todayOnly =
@@ -214,33 +215,36 @@ function BossDashboard() {
   const volcanoTodayDeferred = Boolean(
     serverToday && rangeEndDate >= serverToday,
   );
-  const volcanoCoverageGap = Boolean(
+  const volcanoStartGap = Boolean(
+    enabledVolcanoAccountCount > 0 &&
+      rangeStartDate &&
+      (!volcanoDataStartDate || rangeStartDate < volcanoDataStartDate),
+  );
+  const volcanoEndGap = Boolean(
     enabledVolcanoAccountCount > 0 &&
       rangeEndDate &&
-      rangeEndDate > (volcanoDataEndDate || ''),
+      (!volcanoDataEndDate || rangeEndDate > volcanoDataEndDate),
   );
+  const volcanoCoverageGap = volcanoStartGap || volcanoEndGap;
   const volcanoBannerText = !volcanoCoverageGap
     ? ''
     : todayOnly
       ? t('火山引擎数据为 T+1，今日数据尚未产出，因此今天的火山引擎结果为空。')
-      : volcanoTodayDeferred && volcanoDataEndDate === yesterday
+      : volcanoTodayDeferred &&
+          !volcanoStartGap &&
+          volcanoDataEndDate === yesterday
         ? t(
             '火山引擎数据为 T+1，今日尚未出账；当前范围内火山引擎统计截至 {{date}}。',
             { date: volcanoDataEndDate },
           )
-        : !volcanoDataEndDate
+        : volcanoDataStartDate && volcanoDataEndDate
           ? t(
-              '火山引擎数据尚未完整同步到所选范围，当前还没有可确认的完整数据。请到「火山账户」执行同步。',
+              '火山引擎数据在所选范围内未完整覆盖，已完整统计 {{start}} 至 {{end}}；未覆盖日期未计入合计。请到「火山账户」执行同步。',
+              { start: volcanoDataStartDate, end: volcanoDataEndDate },
             )
-          : volcanoTodayDeferred
-            ? t(
-                '火山引擎数据尚未完整同步到所选范围，当前仅统计截至 {{date}} 的数据；今天按 T+1 不纳入。请到「火山账户」执行同步。',
-                { date: volcanoDataEndDate },
-              )
-            : t(
-                '火山引擎数据尚未完整同步到所选范围，当前仅统计截至 {{date}} 的数据。请到「火山账户」执行同步。',
-                { date: volcanoDataEndDate },
-              );
+          : t(
+              '火山引擎数据尚未完整同步，当前还没有可确认的完整数据。请到「火山账户」执行同步。',
+            );
   const siliconUnsyncedDays = (silicon?.daily || []).filter(
     (row) => row.synced === false,
   ).length;
@@ -355,7 +359,7 @@ function BossDashboard() {
         render: (value) => formatCompact(value),
       },
       {
-        title: t('MaaS平台调用'),
+        title: t('MaaS平台消费记录'),
         dataIndex: 'newApiRequests',
         width: 140,
         render: (value) => formatNumber(value),
@@ -621,9 +625,14 @@ function BossDashboard() {
               rawValue={totals?.total_tokens}
             />
             <StatCard
-              label={t('总调用次数')}
+              label={t('总调用/消费记录数')}
               value={formatNumber(totals?.request_count)}
               rawValue={totals?.request_count}
+              extra={
+                <Text type='tertiary'>
+                  {t('MaaS平台按消费日志条数统计，含任务差额记录')}
+                </Text>
+              }
             />
             <StatCard
               label={t('MaaS平台（已排除火山）Token')}
@@ -729,7 +738,7 @@ function BossDashboard() {
                   render: (v, row) => (row.pending ? '—' : formatNumber(v)),
                 },
                 {
-                  title: t('调用次数'),
+                  title: t('调用/消费记录数'),
                   dataIndex: 'requests',
                   width: 130,
                   render: (v, row) => (row.pending ? '—' : formatNumber(v)),
@@ -769,7 +778,7 @@ function BossDashboard() {
               </div>
               <div className='flex flex-wrap gap-2 mb-3'>
                 <Tag color='blue'>
-                  {t('请求数')}{' '}
+                  {t('消费记录数')}{' '}
                   {formatNumber(newAPI?.non_volcano?.request_count)}
                 </Tag>
                 <Tag color='green'>

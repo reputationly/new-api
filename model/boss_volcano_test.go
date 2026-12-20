@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func bossVolcanoTestStringPtr(value string) *string { return &value }
@@ -16,8 +17,10 @@ func setBossVolcanoTestSyncedAt(t *testing.T, id int, date string) {
 	require.NoError(t, err)
 	ts := day.Add(8 * time.Hour).Unix()
 	require.NoError(t, UpdateBossVolcanoAccount(id, map[string]any{
-		"usage_synced_at": ts,
-		"bill_synced_at":  ts,
+		"usage_synced_at":      ts,
+		"bill_synced_at":       ts,
+		"usage_coverage_start": gorm.Expr("CASE WHEN COALESCE(usage_coverage_start, '') = '' THEN ? ELSE usage_coverage_start END", "2000-01-01"),
+		"bill_coverage_start":  gorm.Expr("CASE WHEN COALESCE(bill_coverage_start, '') = '' THEN ? ELSE bill_coverage_start END", "2000-01-01"),
 	}))
 }
 
@@ -146,6 +149,67 @@ func TestBossVolcanoSummaryHidesUnfinishedDays(t *testing.T) {
 	require.Len(t, got.Daily, 2)
 }
 
+func TestBossVolcanoSummaryUsesCommonCoverageAcrossEnabledAccounts(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&BossVolcanoAccount{}, &BossVolcanoUsageDaily{}, &BossVolcanoBillDaily{}))
+	accountA := BossVolcanoAccount{
+		Name: "volc-test-common-a", AccessKeyId: "ak", SecretAccessKey: "enc", Enabled: true,
+		UsageCoverageStart: "2098-10-01", BillCoverageStart: "2098-10-01",
+	}
+	accountB := BossVolcanoAccount{
+		Name: "volc-test-common-b", AccessKeyId: "ak", SecretAccessKey: "enc", Enabled: true,
+		UsageCoverageStart: "2098-10-01", BillCoverageStart: "2098-10-01",
+	}
+	require.NoError(t, DB.Create(&accountA).Error)
+	require.NoError(t, DB.Create(&accountB).Error)
+	t.Cleanup(func() {
+		_ = DeleteBossVolcanoAccount(accountA.Id)
+		_ = DeleteBossVolcanoAccount(accountB.Id)
+	})
+	for _, id := range []int{accountA.Id, accountB.Id} {
+		require.NoError(t, ReplaceBossVolcanoUsage(id, "2098-10-01", "2098-10-02", []BossVolcanoUsageDaily{
+			{StatDate: "2098-10-01", TotalTokens: 50},
+			{StatDate: "2098-10-02", TotalTokens: 100},
+		}))
+		require.NoError(t, ReplaceBossVolcanoBill(id, "2098-10-01", "2098-10-02", []BossVolcanoBillDaily{
+			{StatDate: "2098-10-01", AmountMicros: 100},
+			{StatDate: "2098-10-02", AmountMicros: 500},
+		}))
+	}
+	setAccounts := func(billDate string) {
+		setBossVolcanoTestSyncedAt(t, accountA.Id, "2098-10-03")
+		setBossVolcanoTestSyncedAt(t, accountB.Id, billDate)
+	}
+	setAccounts("2098-10-02")
+
+	// B 只完整到 10-01，A 完整到 10-02：顶部、每日和每个启用账户
+	// 都只能使用共同完整区间，不能让 10-02 的 A 进入合计。
+	got, err := GetBossVolcanoSummary("2098-10-01", "2098-10-02")
+	require.NoError(t, err)
+	require.Equal(t, "2098-10-01", got.CompleteFrom)
+	require.Equal(t, "2098-10-01", got.CompleteThrough)
+	require.Equal(t, int64(100), got.TotalTokens)
+	require.Equal(t, int64(200), got.AmountMicros)
+	require.Len(t, got.Daily, 1)
+	require.Equal(t, "2098-10-01", got.Daily[0].Date)
+	require.Equal(t, int64(100), got.Daily[0].TotalTokens)
+	require.Equal(t, int64(50), got.Accounts[0].TotalTokens)
+	require.Equal(t, int64(50), got.Accounts[1].TotalTokens)
+
+	// 查询首次覆盖之前的历史日期时，覆盖起点仍然可见，不能被当成已同步。
+	early, err := GetBossVolcanoSummary("2098-01-01", "2098-01-02")
+	require.NoError(t, err)
+	require.Equal(t, "2098-10-01", early.CompleteFrom)
+	require.Zero(t, early.TotalTokens)
+	require.Empty(t, early.Daily)
+
+	setAccounts("2098-10-03")
+	got, err = GetBossVolcanoSummary("2098-10-01", "2098-10-02")
+	require.NoError(t, err)
+	require.Equal(t, "2098-10-02", got.CompleteThrough)
+	require.Equal(t, int64(300), got.TotalTokens)
+	require.Len(t, got.Daily, 2)
+}
+
 func TestBossVolcanoIdentityIsUnique(t *testing.T) {
 	require.NoError(t, DB.AutoMigrate(&BossVolcanoAccount{}))
 	first := BossVolcanoAccount{Name: "volc-test-identity-a", AccessKeyId: "ak", SecretAccessKey: "enc", Enabled: true}
@@ -156,11 +220,59 @@ func TestBossVolcanoIdentityIsUnique(t *testing.T) {
 		DB.Where("id IN ?", []int{first.Id, second.Id}).Delete(&BossVolcanoAccount{})
 	})
 
-	require.NoError(t, BindBossVolcanoAccountIdentity(first.Id, "210099"))
+	require.NoError(t, BindBossVolcanoAccountIdentity(first.Id, "210099", first.CredentialVersion))
 	var bound BossVolcanoAccount
 	require.NoError(t, DB.First(&bound, first.Id).Error)
 	require.Equal(t, "210099", bound.AccountIdValue())
-	require.ErrorContains(t, BindBossVolcanoAccountIdentity(second.Id, "210099"), "已绑定")
+	require.ErrorContains(t, BindBossVolcanoAccountIdentity(second.Id, "210099", second.CredentialVersion), "已绑定")
 	require.Error(t, DB.Model(&BossVolcanoAccount{}).Where("id = ?", second.Id).Update("account_id", "210099").Error,
 		"数据库唯一索引必须兜住并发绑定")
+}
+
+func TestBossVolcanoSyncWritesRequireMatchingCredentialVersion(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&BossVolcanoAccount{}, &BossVolcanoUsageDaily{}, &BossVolcanoBillDaily{}))
+	account := BossVolcanoAccount{Name: "volc-test-version", AccessKeyId: "ak-old", SecretAccessKey: "enc", Enabled: true}
+	require.NoError(t, DB.Create(&account).Error)
+	t.Cleanup(func() {
+		_ = DeleteBossVolcanoAccount(account.Id)
+	})
+
+	require.NoError(t, ReplaceBossVolcanoUsage(account.Id, "2098-09-01", "2098-09-01", []BossVolcanoUsageDaily{
+		{StatDate: "2098-09-01", TotalTokens: 5},
+	}))
+	require.NoError(t, UpdateBossVolcanoAccountCredentials(account.Id, map[string]any{
+		"access_key_id":    "ak-new",
+		"identity_pending": true,
+	}))
+	var updated BossVolcanoAccount
+	require.NoError(t, DB.First(&updated, account.Id).Error)
+	require.Equal(t, int64(1), updated.CredentialVersion)
+
+	// 旧凭证任务在编辑之后才写入：版本已经变化，必须失败且不改变旧快照。
+	err := ReplaceBossVolcanoUsageForSync(account.Id, account.CredentialVersion, "2098-09-01", "2098-09-01",
+		[]BossVolcanoUsageDaily{{StatDate: "2098-09-01", TotalTokens: 999}})
+	require.ErrorIs(t, err, ErrBossVolcanoAccountChanged)
+	var rows []BossVolcanoUsageDaily
+	require.NoError(t, DB.Where("account_ref_id = ?", account.Id).Find(&rows).Error)
+	require.Len(t, rows, 1)
+	require.Equal(t, int64(5), rows[0].TotalTokens)
+
+	require.NoError(t, ReplaceBossVolcanoUsageForSync(account.Id, updated.CredentialVersion, "2098-09-01", "2098-09-01",
+		[]BossVolcanoUsageDaily{{StatDate: "2098-09-01", TotalTokens: 10}}))
+	require.NoError(t, ReplaceBossVolcanoBillForSync(account.Id, updated.CredentialVersion, "2098-09-01", "2098-09-01",
+		[]BossVolcanoBillDaily{{StatDate: "2098-09-01", AmountMicros: 100}}))
+	require.NoError(t, DB.First(&updated, account.Id).Error)
+	require.Equal(t, "2098-09-01", updated.UsageCoverageStart)
+	require.Equal(t, "2098-09-01", updated.BillCoverageStart)
+	require.NotZero(t, updated.UsageSyncedAt)
+	require.NotZero(t, updated.BillSyncedAt)
+
+	// 删除后旧任务也不能重新写入孤儿快照。
+	require.NoError(t, DeleteBossVolcanoAccount(account.Id))
+	err = ReplaceBossVolcanoUsageForSync(account.Id, updated.CredentialVersion, "2098-09-01", "2098-09-01",
+		[]BossVolcanoUsageDaily{{StatDate: "2098-09-01", TotalTokens: 20}})
+	require.ErrorIs(t, err, ErrBossVolcanoAccountChanged)
+	var count int64
+	require.NoError(t, DB.Model(&BossVolcanoUsageDaily{}).Where("account_ref_id = ?", account.Id).Count(&count).Error)
+	require.Zero(t, count)
 }
