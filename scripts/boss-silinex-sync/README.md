@@ -1,4 +1,4 @@
-# 硅基（光谷）看板同步器
+# 910B硅基流动看板同步器
 
 把 `https://sp.sr.silinex.work/tokens-plateform/` 的「调用统计」按天同步到 new-api 的 boss 看板。
 
@@ -38,13 +38,22 @@ node sync.mjs --days=30
 
 ## 定时运行
 
-建议每小时跑一次（当天数据会随上游汇总更新）：
+按约定每小时跑一次（当天数据会随上游汇总更新）。仓库已提供可直接使用的
+`run-sync.sh` 和 `boss-silinex-sync.cron`：
 
-```cron
-0 * * * * cd /path/to/new-api/scripts/boss-silinex-sync && /usr/bin/env bash -c 'set -a; . /etc/new-api/boss-silinex-sync.env; set +a; node sync.mjs' >> /var/log/boss-silinex-sync.log 2>&1
-```
+1. 在目标机器把环境变量写到 `/etc/new-api/boss-silinex-sync.env`（`chmod 600`）；
+   路径不同时用 `BOSS_SILINE_SYNC_ENV_FILE` 指定。
+2. 把 `boss-silinex-sync.cron` 里那一行加入 `crontab -e`，并把 `/path/to/new-api`
+   换成实际部署目录。
+3. cron 使用精简的 `PATH`；如果 `node` 不在默认路径里，在 env 文件里补上
+   `PATH=...` 或把 `run-sync.sh` 里的 `node` 换成绝对路径。
 
-`boss-silinex-sync.env` 放在仓库外并限制权限（例如 `chmod 600`），里面包含上面的环境变量。不要把真实账号密码或同步密钥写进本目录的 README、脚本或 git 提交。
+`boss-silinex-sync.cron` 的默认周期是 `0 * * * *`（每小时一次）。同步器自己按
+`Asia/Shanghai` 切日，cron 所在机器时区不影响统计日期。若一次同步可能超过 1 小时，
+可按文件里的说明用 `flock -n` 避免重叠执行。
+
+`boss-silinex-sync.env` 放在仓库外并限制权限，里面包含上面的环境变量。不要把真实账号密码
+或同步密钥写进本目录的 README、脚本或 git 提交。
 
 ## 常见问题
 

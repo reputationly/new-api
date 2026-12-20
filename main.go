@@ -199,6 +199,10 @@ func main() {
 
 	go controller.AutomaticallyTestChannels()
 
+	// 全局看板：每天北京时间 08:00 同步所有启用的火山引擎账户（仅主节点，
+	// 主节点在 08:00 后重启且当天还有账户未同步时会补跑一次）。
+	controller.StartBossVolcanoDailySyncTask()
+
 	// Codex credential auto-refresh check every 10 minutes, refresh when expires within 1 day
 	service.StartCodexCredentialAutoRefreshTask()
 
