@@ -124,4 +124,25 @@ describe('GroupTable 的 onChange 契约', () => {
       ].sort(),
     );
   });
+
+  it('新增线路默认不勾选用户可选', async () => {
+    const seen = [];
+    render(
+      <GroupTable
+        groupRatio='{}'
+        userUsableGroups='{}'
+        groupDescription='{}'
+        groupEnabled='[]'
+        onChange={(v) => seen.push(v)}
+      />,
+    );
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole('button', { name: /添加线路/ }));
+    await waitFor(() => expect(seen.length).toBeGreaterThan(0));
+    const last = seen[seen.length - 1];
+
+    expect(JSON.parse(last.GroupRatio)).toEqual({ group_1: 1 });
+    expect(JSON.parse(last.UserUsableGroups)).toEqual({});
+  });
 });

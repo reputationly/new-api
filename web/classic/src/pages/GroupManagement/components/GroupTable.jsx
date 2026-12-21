@@ -170,7 +170,8 @@ export default function GroupTable({
           _id: uid(),
           name: newName,
           ratio: 1,
-          selectable: true,
+          // 新线路先不公开：渠道、价格和权限确认后再手动勾选「用户可选」。
+          selectable: false,
           description: '',
         },
       ];
