@@ -51,6 +51,12 @@ describe('审核分组/渠道配置的旧值归一化', () => {
     });
   });
 
+  it('新界面显式添加的分组即使还没填字段也要保留', () => {
+    const got = normalizeScopes({ vip: {} }, { keepEmpty: true });
+    expect(Object.keys(got)).toEqual(['vip']);
+    expect(got.vip.input_text_mode).toBe('');
+  });
+
   it('改名策略时同时更新输入、媒体、产物三个策略引用', () => {
     const scopes = {
       vip: {

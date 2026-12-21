@@ -365,6 +365,9 @@ type TaskPrivateData struct {
 	// PersistRetryCount 上游已完成但成品落 OBS 失败的重试次数（轮询阶段递增，
 	// 超限才判失败退款，避免瞬时 OBS 抖动丢弃已渲染成品）。见 task_polling.go。
 	PersistRetryCount int `json:"persist_retry_count,omitempty"`
+	// ModerationDeferCount 本轮轮询预算不足导致产物审核延期的累计轮数；
+	// 与 PersistRetryCount 分开计数，超限后失败退款，避免一直被推迟。
+	ModerationDeferCount int `json:"moderation_defer_count,omitempty"`
 	// Cancelled 标记该任务是被用户主动取消的（异步图片的 DELETE 端点，见
 	// docs/image-async-task-design.md §5.5）。任务表本身没有 CANCELLED 状态——
 	// 加第八态要动状态机、ToOpenAIVideo 映射和前端所有状态展示，收益不抵改动面。
@@ -977,14 +980,15 @@ func (Task *Task) Insert() error {
 }
 
 type taskSnapshot struct {
-	Status            TaskStatus
-	Progress          string
-	StartTime         int64
-	FinishTime        int64
-	FailReason        string
-	ResultURL         string
-	PersistRetryCount int
-	Data              json.RawMessage
+	Status               TaskStatus
+	Progress             string
+	StartTime            int64
+	FinishTime           int64
+	FailReason           string
+	ResultURL            string
+	PersistRetryCount    int
+	ModerationDeferCount int
+	Data                 json.RawMessage
 }
 
 func (s taskSnapshot) Equal(other taskSnapshot) bool {
@@ -995,19 +999,21 @@ func (s taskSnapshot) Equal(other taskSnapshot) bool {
 		s.FailReason == other.FailReason &&
 		s.ResultURL == other.ResultURL &&
 		s.PersistRetryCount == other.PersistRetryCount &&
+		s.ModerationDeferCount == other.ModerationDeferCount &&
 		bytes.Equal(s.Data, other.Data)
 }
 
 func (t *Task) Snapshot() taskSnapshot {
 	return taskSnapshot{
-		Status:            t.Status,
-		Progress:          t.Progress,
-		StartTime:         t.StartTime,
-		FinishTime:        t.FinishTime,
-		FailReason:        t.FailReason,
-		ResultURL:         t.PrivateData.ResultURL,
-		PersistRetryCount: t.PrivateData.PersistRetryCount,
-		Data:              t.Data,
+		Status:               t.Status,
+		Progress:             t.Progress,
+		StartTime:            t.StartTime,
+		FinishTime:           t.FinishTime,
+		FailReason:           t.FailReason,
+		ResultURL:            t.PrivateData.ResultURL,
+		PersistRetryCount:    t.PrivateData.PersistRetryCount,
+		ModerationDeferCount: t.PrivateData.ModerationDeferCount,
+		Data:                 t.Data,
 	}
 }
 

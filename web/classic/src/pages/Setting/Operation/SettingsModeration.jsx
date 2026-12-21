@@ -31,7 +31,7 @@ import { useTranslation } from 'react-i18next';
 
 // 内容审核设置。见 docs/content-moderation-design.md §8。
 //
-// 与屏蔽词、审核策略、分组/渠道覆盖同处「审核管理 → 审核配置」。关键词层（L0）
+// 与屏蔽词、审核策略、分组覆盖同处「审核管理 → 审核配置」。关键词层（L0）
 // 同时受这里的开关与旧敏感词总闸约束，分开放会让人以为它们互不相干。
 
 /** 新增节点的默认值。取值依据见各字段的 extraText。 */
@@ -404,7 +404,7 @@ export default function SettingsModeration(props) {
           getFormApi={(formAPI) => (refForm.current = formAPI)}
           style={{ marginBottom: 15 }}
         >
-          <Form.Section text={t('内容审核')}>
+          <Form.Section text={t('全局默认与审核节点')}>
             <Banner
               type='info'
               description={t(
@@ -518,6 +518,17 @@ export default function SettingsModeration(props) {
               />
             )}
 
+            <Typography.Title heading={5} style={{ marginTop: 8 }}>
+              {t('全局默认')}
+            </Typography.Title>
+            <Typography.Text
+              type='tertiary'
+              style={{ display: 'block', marginBottom: 12 }}
+            >
+              {t(
+                '以下模式、模型范围与失败处理适用于所有分组；需要例外的分组在下方「分组覆盖（可选）」里单独设置。',
+              )}
+            </Typography.Text>
             <Row gutter={16}>
               <Col xs={24} sm={12} md={8} lg={8} xl={8}>
                 <Form.Select
@@ -627,7 +638,7 @@ export default function SettingsModeration(props) {
                   field={'moderation.fail_open'}
                   label={t('审核服务不可用时放行')}
                   extraText={t(
-                    '开启：审核节点挂掉或升级时请求照常放行（记录里仍标记为未审核）。关闭：拦截模式下会全站拒绝。不适用于 OBS 产物：产物审核异常时删除 OBS 对象，有上游 URL / base64 时改走原样交付，否则失败退款。',
+                    '开启：审核节点故障时按放行处理（记录仍标记为未审核）；关闭：没有非 OBS 回退路径的请求才会失败。产物侧另有边界：审核异常时会删除 OBS 对象；若上游原始响应有 URL / base64，仍会退回这份未经审核的结果并照常交付，不因关闭此开关而被拒绝。',
                   )}
                   size='default'
                   checkedText='｜'
@@ -694,7 +705,7 @@ export default function SettingsModeration(props) {
               <Banner
                 type='warning'
                 description={t(
-                  '已开启「服务不可用时放行」：审核节点挂掉或升级期间，请求不会被拒绝。文本侧仍有关键词层兜底，但图片/视频侧没有任何兜底（关键词扫不了图），这段时间上传的媒体完全不经审核。放行次数可在上方运行态查看。',
+                  '已开启「服务不可用时放行」：审核节点故障时按放行处理；产物审核异常时会删掉 OBS 对象，若有上游 URL / base64 还会退回未经审核的原样结果。文本侧仍有关键词层兜底，但图片/视频侧没有兜底（关键词扫不了图）。放行次数可在上方运行态查看。',
                 )}
                 style={{ marginBottom: 16 }}
               />
@@ -703,7 +714,7 @@ export default function SettingsModeration(props) {
               <Banner
                 type='danger'
                 description={t(
-                  '已关闭「服务不可用时放行」：审核节点全部不可用时，拦截模式下所有请求都会被拒绝（503）。计划内维护（如 GPUStack 升级）前请先停用下方的审核节点，而不是依赖这个开关。',
+                  '已关闭「服务不可用时放行」：无法完成审核且没有非 OBS 回退路径的请求会被拒绝（503 / 任务失败退款）。但产物只要能退回上游 URL 或 base64，仍会删掉 OBS 对象后原样交付（未经审核）——这不受本开关阻止。计划内维护前请先停用下方的审核节点，而不是依赖这个开关。',
                 )}
                 style={{ marginBottom: 16 }}
               />
@@ -816,8 +827,8 @@ export default function SettingsModeration(props) {
             </Row>
 
             {/* ── 审核节点（L1 文本 / L2 图片·视频） ───────────────── */}
-            <Typography.Title heading={6} style={{ marginTop: 24 }}>
-              {t('审核节点（L1 文本 / L2 图片·视频）')}
+            <Typography.Title heading={5} style={{ marginTop: 24 }}>
+              {t('审核节点')}
             </Typography.Title>
             <Typography.Text
               type='tertiary'

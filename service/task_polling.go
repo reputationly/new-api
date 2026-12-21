@@ -441,6 +441,10 @@ func outputModerationAllowed() bool {
 // 轮询间隔 15s，20 轮 ≈ 5 分钟：足够扛过 OBS 瞬时抖动/管理员开启存储，超限判失败退款。
 const maxPersistRetries = 20
 
+// maxOutputModerationDeferrals 产物审核预算不足导致延期的最大轮数。
+// 每轮都重新下载/落盘，必须有上限，避免高负载下同一任务被无限推迟且永远不退款。
+const maxOutputModerationDeferrals = 20
+
 func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *model.Channel, taskId string, taskM map[string]*model.Task) error {
 	baseURL := constant.ChannelBaseURLs[ch.Type]
 	if ch.GetBaseURL() != "" {
@@ -659,11 +663,25 @@ func updateVideoSingleTask(ctx context.Context, adaptor TaskPollingAdaptor, ch *
 			task.Progress = taskcommon.ProgressInProgress
 			task.FinishTime = 0
 			shouldSettle = false
-			deferredPersist = true
 			deleteOBSResultRefs(ctx, deferredRef)
-			logger.LogWarn(ctx, fmt.Sprintf(
-				"moderation: 本轮产物审核预算已用尽，任务 %s 的 OBS 产物延到下一轮审核，不结算不交付；已清除结果引用",
-				task.TaskID))
+			task.PrivateData.ModerationDeferCount++
+			if task.PrivateData.ModerationDeferCount > maxOutputModerationDeferrals {
+				task.Status = model.TaskStatusFailure
+				task.Progress = taskcommon.ProgressComplete
+				task.FinishTime = now
+				task.FailReason = "产物审核因本轮预算持续不足多次延期，未能交付，请稍后重试"
+				if quota != 0 {
+					shouldRefund = true
+				}
+				logger.LogWarn(ctx, fmt.Sprintf(
+					"moderation: 任务 %s 的产物审核延期超过 %d 轮，失败退款",
+					task.TaskID, maxOutputModerationDeferrals))
+			} else {
+				deferredPersist = true
+				logger.LogWarn(ctx, fmt.Sprintf(
+					"moderation: 本轮产物审核预算已用尽，任务 %s 的 OBS 产物延到下一轮审核（%d/%d），不结算不交付；已清除结果引用",
+					task.TaskID, task.PrivateData.ModerationDeferCount, maxOutputModerationDeferrals))
+			}
 		} else if needsOBSModeration {
 			started := time.Now()
 			modResult := ModerateTaskOutputFunc(ctx, task, task.PrivateData.ResultURL, taskResult.Url)

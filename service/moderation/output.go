@@ -349,6 +349,11 @@ func ModerateOBSImageOutput(ctx context.Context, req *Request, obsKey string) Ou
 	if req == nil || strings.TrimSpace(obsKey) == "" {
 		return pass
 	}
+	// 审核未启用/模型范围外时，调用方本不该走到这里；函数自己也要先确认，
+	// 否则签名失败分支会误删一个本来不在 OBS 审核范围内的对象。
+	if !OutputMediaActive(req.Group, req.ModelName, req.ChannelId) {
+		return pass
+	}
 	signed := mediastore.ResolveResultURL(ctx, mediastore.WrapKey(obsKey))
 	if mediastore.IsOBSRef(signed) {
 		common.SysLog("moderation: 同步 OBS 产物签名失败，无法送审")

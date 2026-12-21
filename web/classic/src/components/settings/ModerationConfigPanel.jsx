@@ -96,12 +96,12 @@ export default function ModerationConfigPanel() {
   return (
     <Spin spinning={loading} size='large'>
       <Card style={{ marginTop: '10px' }}>
-        <SettingsSensitiveWords options={inputs} refresh={onRefresh} />
-      </Card>
-      <Card style={{ marginTop: '10px' }}>
         <SettingsModeration options={inputs} refresh={onRefresh} />
       </Card>
       <SettingsModerationPolicy options={inputs} refresh={onRefresh} />
+      <Card style={{ marginTop: '10px' }}>
+        <SettingsSensitiveWords options={inputs} refresh={onRefresh} />
+      </Card>
       <Card style={{ marginTop: '10px' }}>
         <SettingsModerationObs options={inputs} refresh={onRefresh} />
       </Card>

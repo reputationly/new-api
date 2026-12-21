@@ -637,6 +637,23 @@ func finishAggregateParent(ctx context.Context, task *model.Task, resultURL, nfs
 		}
 		task.PrivateData.ResultURL = ""
 		task.Data = nil
+		task.PrivateData.ModerationDeferCount++
+		if task.PrivateData.ModerationDeferCount > maxOutputModerationDeferrals {
+			task.Status = model.TaskStatusFailure
+			task.Progress = "100%"
+			task.FinishTime = time.Now().Unix()
+			task.FailReason = "产物审核因本轮预算持续不足多次延期，未能交付，请稍后重试"
+			won, err := task.UpdateWithStatus(oldStatus)
+			if err != nil {
+				common.SysError(fmt.Sprintf(
+					"aggregate pipeline: 父任务 %s 审核延期超限后更新失败: %v", task.TaskID, err))
+				return
+			}
+			if won && task.Quota != 0 {
+				RefundTaskQuota(ctx, task, task.FailReason)
+			}
+			return
+		}
 		task.Status = model.TaskStatusInProgress
 		task.Progress = taskcommon.ProgressInProgress
 		task.FinishTime = 0

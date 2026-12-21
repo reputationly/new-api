@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Banner,
   Button,
@@ -27,7 +27,6 @@ import {
   moderationDialectDefault,
   moderationStrictnessApplies,
 } from '../../../constants/moderation.constants';
-import { CHANNEL_OPTIONS } from '../../../constants';
 import { useTranslation } from 'react-i18next';
 import ModerationScopePolicyTable from './ModerationScopePolicyTable';
 
@@ -35,11 +34,11 @@ const { Text } = Typography;
 
 // 审核策略。与「内容审核」卡片分开：那张管「审不审、用什么审」，这张管「怎么判」。
 //
-// 四个键都在这里编辑，它们互相引用，必须一起看：
+// 策略相关配置都在这里编辑，它们互相引用，必须一起看：
 //   moderation.policies        策略列表（严格度 + 九类处置）
 //   moderation.default_policy  未绑定的分组用哪条
 //   moderation.group_policies  分组 → 逐场景模式/策略
-//   moderation.channel_policies 渠道（channel id）→ 逐场景模式/策略
+//   moderation.channel_policies 旧字段：渠道覆盖已从页面移除，保存时显式清空
 //
 // 后端对三者都做了交叉校验（删掉被引用的策略、绑定不存在的策略、默认策略指向空
 // 都会被拒），因为这几种错配的后果全是**静默回退**：ResolvePolicy 找不到就回退
@@ -110,12 +109,12 @@ function isScopeEmpty(sp) {
   ].every((k) => !sp[k]);
 }
 
-export function normalizeScopes(raw) {
+export function normalizeScopes(raw, { keepEmpty = false } = {}) {
   const out = {};
   const obj = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : {};
   for (const [key, value] of Object.entries(obj)) {
     const sp = normalizeScopePolicy(value);
-    if (!isScopeEmpty(sp)) out[key] = sp;
+    if (keepEmpty || !isScopeEmpty(sp)) out[key] = sp;
   }
   return out;
 }
@@ -213,14 +212,12 @@ export default function SettingsModerationPolicy(props) {
   const [defaultPolicy, setDefaultPolicy] = useState('');
   const [groupPolicies, setGroupPolicies] = useState({});
   const [channelPolicies, setChannelPolicies] = useState({});
+  const [clearChannelOverrides, setClearChannelOverrides] = useState(false);
   const [allGroups, setAllGroups] = useState([]);
-  const [allChannels, setAllChannels] = useState([]);
-  const [channelSearch, setChannelSearch] = useState('');
-  const [channelsLoadState, setChannelsLoadState] = useState('loading');
+  const [groupToAdd, setGroupToAdd] = useState('');
   // 近 7 天各类别的命中数。observe 期攒记录的全部意义就是回答「这一类拦了多少」，
   // 把数字放在开关旁边，调整才有依据——否则只能凭感觉调。
   const [catStats, setCatStats] = useState({});
-  const mounted = useRef(false);
 
   // 当前生效的判定协议。决定这张表上每一类到底覆盖不覆盖、严格度是否有意义。
   const rawEndpoints = props.options?.['moderation.endpoints'];
@@ -237,15 +234,14 @@ export default function SettingsModerationPolicy(props) {
     const g = parseJSON(props.options?.['moderation.group_policies'], {});
     const c = parseJSON(props.options?.['moderation.channel_policies'], {});
     setPolicies(Array.isArray(p) ? p : []);
-    setGroupPolicies(normalizeScopes(g));
+    // 显式添加但还没填任何字段的分组也要保留在列表里；只有点击「恢复跟随全局」才删。
+    setGroupPolicies(normalizeScopes(g, { keepEmpty: true }));
     setChannelPolicies(normalizeScopes(c));
+    setClearChannelOverrides(false);
     setDefaultPolicy(props.options?.['moderation.default_policy'] || '');
   }, [props.options]);
 
   useEffect(() => {
-    if (mounted.current) return;
-    mounted.current = true;
-    let cancelled = false;
     // 列出**全部**分组而不是只列已配置的：按分组灰度的意义就是「谁跟谁不一样」，
     // 而看不见的分组正是最容易出事的地方。
     API.get('/api/group/')
@@ -253,54 +249,14 @@ export default function SettingsModerationPolicy(props) {
         if (res.data?.success) setAllGroups(res.data.data || []);
       })
       .catch(() => {});
-    // /api/channel/ 的 GetPageQuery 会把 page_size 截到 100，传 1000 也只回第一页；
-    // 必须按 total 逐页取完，否则 >100 个渠道时后面的渠道会被误显示成「已删除」。
-    (async () => {
-      const pageSize = 100;
-      let page = 1;
-      let total = null;
-      const items = [];
-      let complete = false;
-      for (let i = 0; i < 100; i++) {
-        let res;
-        try {
-          res = await API.get(
-            `/api/channel/?p=${page}&page_size=${pageSize}&id_sort=true`,
-          );
-        } catch (e) {
-          break;
-        }
-        if (!res.data?.success) break;
-        const payload = res.data.data;
-        const batch = Array.isArray(payload)
-          ? payload
-          : Array.isArray(payload?.items)
-            ? payload.items
-            : [];
-        items.push(...batch);
-        total = Number(payload?.total ?? total ?? 0);
-        if (batch.length < pageSize || (total && items.length >= total)) {
-          complete = true;
-          break;
-        }
-        page += 1;
-      }
-      if (!cancelled) {
-        setAllChannels(items);
-        setChannelsLoadState(complete ? 'complete' : 'incomplete');
-      }
-    })();
     API.get('/api/moderation/category-stats')
       .then((res) => {
         if (res.data?.success) setCatStats(res.data.data || {});
       })
       .catch(() => {});
-    return () => {
-      cancelled = true;
-    };
   }, []);
 
-  // 分组行 = 当前可用分组 ∪ 已经配过绑定的分组。
+  // 分组覆盖只展示已经显式设置过的分组（含已从分组管理删除的孤儿项）。
   //
   // 后者不能漏：分组在「分组管理」里被删掉之后，group_policies 里的那条**仍然生效**
   // （任何还带着这个分组名的用户或令牌都会命中它），却从这个页面上消失了——
@@ -309,49 +265,26 @@ export default function SettingsModerationPolicy(props) {
   const availableGroups = allGroups.map((g) =>
     typeof g === 'string' ? g : g.name || g.value,
   );
-  const groupRows = [
-    ...availableGroups.map((name) => ({ key: name, name, orphan: false })),
-    ...Object.keys(groupPolicies)
-      .filter((name) => !availableGroups.includes(name))
-      .map((name) => ({ key: name, name, orphan: true })),
-  ];
-  const channelLabel = (type) =>
-    CHANNEL_OPTIONS.find((c) => c.value === type)?.label || `类型 ${type}`;
-  const channelStatusLabel = (status) =>
-    status === 1
-      ? t('启用中')
-      : status === 2
-        ? t('已禁用')
-        : status === 3
-          ? t('自动禁用')
-          : t('未知状态');
-  const availableChannelIds = allChannels.map((c) => String(c.id));
-  const channelsKnown = channelsLoadState === 'complete';
-  const channelRows = [
-    ...allChannels.map((c) => ({
-      key: String(c.id),
-      name: `${c.id} · ${c.name || '未命名渠道'}`,
-      subtitle: `${channelLabel(c.type)} · ${channelStatusLabel(c.status)}`,
-      orphan: false,
-    })),
-    ...Object.keys(channelPolicies)
-      .filter((id) => !availableChannelIds.includes(String(id)))
-      .map((id) => ({
-        key: id,
-        name: `#${id}`,
-        subtitle:
-          channelsLoadState === 'loading'
-            ? t('加载中…')
-            : channelsKnown
-              ? t('渠道已删除')
-              : t('渠道列表未完整加载'),
-        orphan: channelsKnown,
-      })),
-  ];
-  const visibleChannelRows = channelRows.filter((r) => {
-    const q = channelSearch.trim().toLowerCase();
-    return !q || r.name.toLowerCase().includes(q) || r.key.includes(q);
-  });
+  const groupRows = Object.keys(groupPolicies).map((name) => ({
+    key: name,
+    name,
+    orphan: !availableGroups.includes(name),
+  }));
+  const addableGroups = availableGroups.filter(
+    (name) => !Object.prototype.hasOwnProperty.call(groupPolicies, name),
+  );
+  const globalTextMode = props.options?.['moderation.mode'] || 'off';
+  const globalKeywordMode = props.options?.['moderation.keyword_mode'] || '';
+  const keywordLayerEnabled =
+    Boolean(props.options?.['moderation.keyword_enabled']) &&
+    Boolean(props.options?.['CheckSensitiveEnabled']) &&
+    Boolean(props.options?.['CheckSensitiveOnPromptEnabled']);
+  const globalModes = {
+    input_text_mode: globalTextMode,
+    input_media_mode:
+      props.options?.['moderation.input_media_mode'] || globalTextMode,
+    output_mode: props.options?.['moderation.output_mode'] || 'off',
+  };
 
   function updatePolicy(idx, field, value) {
     // 改名要把引用一起带过去。
@@ -448,7 +381,7 @@ export default function SettingsModerationPolicy(props) {
         .map(([g]) => t('分组 ') + g),
       ...Object.entries(channelPolicies)
         .filter(([, sp]) => SCOPE_POLICY_FIELDS.some((f) => sp?.[f] === name))
-        .map(([id]) => t('渠道 #') + id),
+        .map(([id]) => t('旧渠道覆盖 #') + id),
     ];
     if (boundBy.length) {
       return showError(boundBy.join('、') + t(' 还绑定着这条策略，请先解绑'));
@@ -461,10 +394,39 @@ export default function SettingsModerationPolicy(props) {
       const next = { ...prev };
       const cur = { ...EMPTY_SCOPE, ...(next[key] || {}) };
       cur[field] = value;
-      // 全部都是继承值时删掉空壳，不写一堆没有意义的默认值。
-      if (isScopeEmpty(cur)) delete next[key];
-      else next[key] = cur;
+      // 只有「恢复跟随全局」才删除行。字段改回空值时如果自动删行，
+      // 用户刚添加的分组会突然消失，无法继续编辑其它字段。
+      next[key] = cur;
       return next;
+    });
+  }
+
+  function addGroupOverride(name) {
+    if (!name) return;
+    setGroupPolicies((prev) => ({ ...prev, [name]: { ...EMPTY_SCOPE } }));
+    setGroupToAdd('');
+  }
+
+  function removeGroupOverride(name) {
+    setGroupPolicies((prev) => {
+      const next = { ...prev };
+      delete next[name];
+      return next;
+    });
+  }
+
+  function requestClearChannelOverrides() {
+    Modal.confirm({
+      title: t('清除已有渠道覆盖？'),
+      content: (
+        <Text>
+          {t(
+            '这会清除 {{count}} 个渠道的旧版覆盖配置；保存后生效且不可恢复。渠道级覆盖已不再在页面提供编辑，但清除前仍会继续生效。',
+            { count: Object.keys(channelPolicies).length },
+          )}
+        </Text>
+      ),
+      onOk: () => setClearChannelOverrides(true),
     });
   }
 
@@ -493,11 +455,17 @@ export default function SettingsModerationPolicy(props) {
         policies,
         default_policy: defaultPolicy,
         group_policies: groupPolicies,
-        channel_policies: channelPolicies,
+        // 页面已不提供渠道级覆盖编辑，但不能擅自清掉历史配置；默认原样保留，
+        // 只有用户确认“清除已有渠道覆盖”后才提交空对象。
+        channel_policies: clearChannelOverrides ? {} : channelPolicies,
       });
       if (!res?.data?.success) {
         showError(res?.data?.message || t('保存失败'));
         return;
+      }
+      if (clearChannelOverrides) {
+        setChannelPolicies({});
+        setClearChannelOverrides(false);
       }
       showSuccess(t('保存成功'));
       props.refresh();
@@ -600,12 +568,39 @@ export default function SettingsModerationPolicy(props) {
   return (
     <Card style={{ marginTop: 10 }}>
       <Typography.Title heading={6} style={{ marginBottom: 8 }}>
-        {t('审核策略')}
+        {t('全局默认策略')}
+      </Typography.Title>
+      <Text type='tertiary' size='small'>
+        {t(
+          '所有分组没有单独指定策略时，都使用这条全局默认策略。只在需要例外的分组上覆盖。',
+        )}
+      </Text>
+      <Row gutter={16} style={{ marginTop: 12, marginBottom: 16 }}>
+        <Col xs={24} sm={12} md={8}>
+          <div style={{ marginBottom: 4 }}>{t('全局默认策略')}</div>
+          <Select
+            value={defaultPolicy}
+            style={{ width: '100%' }}
+            placeholder={t('选择一条策略')}
+            onChange={setDefaultPolicy}
+          >
+            {policies
+              .filter((p) => (p.name || '').trim())
+              .map((p) => (
+                <Select.Option key={p.name} value={p.name}>
+                  {p.name}
+                </Select.Option>
+              ))}
+          </Select>
+        </Col>
+      </Row>
+      <Typography.Title heading={6} style={{ marginTop: 24, marginBottom: 8 }}>
+        {t('审核策略库')}
       </Typography.Title>
       <Banner
         type='info'
         description={t(
-          '策略决定「判成违规之后怎么办」，运行模式决定「拦不拦」——两者都满足才会真正拒绝请求。改动在下一个请求就生效，不需要重启。',
+          '策略定义「判成违规之后怎么办」，运行模式决定「拦不拦」；两者都满足才会真正拒绝请求。改动会在下一个请求生效，不需要重启。',
         )}
         style={{ marginBottom: 16 }}
       />
@@ -638,31 +633,6 @@ export default function SettingsModerationPolicy(props) {
           style={{ marginBottom: 16 }}
         />
       )}
-
-      <Row gutter={16} style={{ marginBottom: 16 }}>
-        <Col xs={24} sm={12} md={8}>
-          <div style={{ marginBottom: 4 }}>{t('默认策略')}</div>
-          <Select
-            value={defaultPolicy}
-            style={{ width: '100%' }}
-            placeholder={t('选择一条策略')}
-            onChange={setDefaultPolicy}
-          >
-            {policies
-              .filter((p) => (p.name || '').trim())
-              .map((p) => (
-                <Select.Option key={p.name} value={p.name}>
-                  {p.name}
-                </Select.Option>
-              ))}
-          </Select>
-          <div style={{ marginTop: 4 }}>
-            <Text type='tertiary' size='small'>
-              {t('没有单独绑定策略的分组都用它')}
-            </Text>
-          </div>
-        </Col>
-      </Row>
 
       <Collapse accordion>
         {policies.map((p, idx) => (
@@ -742,68 +712,97 @@ export default function SettingsModerationPolicy(props) {
       </Button>
 
       <Typography.Title heading={6} style={{ marginTop: 24, marginBottom: 8 }}>
-        {t('分组绑定')}
+        {t('分组覆盖（可选）')}
       </Typography.Title>
       <Banner
         type='info'
         description={t(
-          '每一格留空 = 向上继承：渠道 → 分组 → 全局。输入文本（L1）、输入图片/视频（L2）、产物（仅对写入我方 OBS 的图/视频）可以分别设置模式与策略；关键词 L0 只扫文本、没有策略，留空沿用旧推导。生效分组是令牌分组（令牌未指定时才用用户分组），auto 令牌取实际选中的分组。',
+          '只给需要例外的用户分组设置覆盖；未列出的分组一律跟随全局。这里的“分组”是令牌分组（令牌未指定时用用户分组，auto 令牌用实际选中的分组）。每个字段单独解析：没有单独设置的字段用全局当前值。',
         )}
         style={{ marginBottom: 12 }}
       />
-      <ModerationScopePolicyTable
-        scopes={groupPolicies}
-        rows={groupRows}
-        onChange={(key, field, value) =>
-          updateScope(setGroupPolicies, key, field, value)
-        }
-        policies={policies}
-        t={t}
-        scopeName={t('分组')}
-        inheritModeLabel={t('继承全局')}
-        inheritPolicyLabel={t('使用默认策略')}
-        inheritKeywordLabel={t('按旧规则')}
-      />
-
-      <Typography.Title heading={6} style={{ marginTop: 24, marginBottom: 8 }}>
-        {t('渠道覆盖')}
-      </Typography.Title>
-      <Banner
-        type='info'
-        description={t(
-          '按渠道实例（channel id）覆盖，优先级高于分组与全局。一个请求第一次选中的渠道决定输入审核的策略；重试换渠道不会重复审核。没有配置的渠道继承分组。渠道被删除后留下的配置会显示在这里，直到手动清空。',
-        )}
-        style={{ marginBottom: 12 }}
-      />
-      {channelsLoadState === 'incomplete' && (
+      {Object.keys(channelPolicies).length > 0 && (
         <Banner
           type='warning'
-          description={t(
-            '渠道列表未完整加载，未显示的渠道不等于已删除；请刷新重试，避免误判后误改配置。',
-          )}
+          description={
+            <div>
+              <div>
+                {t('检测到旧版渠道级覆盖：')}
+                {Object.keys(channelPolicies)
+                  .map((id) => `#${id}`)
+                  .join('、')}
+              </div>
+              <div style={{ marginTop: 4 }}>
+                {t(
+                  '这些覆盖仍然生效，但本页不再提供渠道级编辑。直接保存会原样保留；确认不再需要后可清除，保存后生效且不可恢复。',
+                )}
+              </div>
+              <Button
+                size='small'
+                theme='borderless'
+                type='danger'
+                disabled={clearChannelOverrides}
+                style={{ paddingLeft: 0, marginTop: 4 }}
+                onClick={requestClearChannelOverrides}
+              >
+                {clearChannelOverrides
+                  ? t('已标记清除，保存后生效')
+                  : t('清除已有渠道覆盖')}
+              </Button>
+            </div>
+          }
           style={{ marginBottom: 12 }}
         />
       )}
-      <Input
-        value={channelSearch}
-        onChange={setChannelSearch}
-        showClear
-        placeholder={t('搜索渠道名称 / ID')}
-        style={{ width: 260, marginBottom: 8 }}
-      />
-      <ModerationScopePolicyTable
-        scopes={channelPolicies}
-        rows={visibleChannelRows}
-        onChange={(key, field, value) =>
-          updateScope(setChannelPolicies, key, field, value)
-        }
-        policies={policies}
-        t={t}
-        scopeName={t('渠道')}
-        inheritModeLabel={t('继承分组')}
-        inheritPolicyLabel={t('继承分组')}
-        inheritKeywordLabel={t('继承分组')}
-      />
+      {groupRows.length === 0 ? (
+        <Banner
+          type='info'
+          description={t('当前没有分组覆盖，所有分组都跟随全局默认。')}
+          style={{ marginBottom: 12 }}
+        />
+      ) : (
+        <ModerationScopePolicyTable
+          scopes={groupPolicies}
+          rows={groupRows}
+          onChange={(key, field, value) =>
+            updateScope(setGroupPolicies, key, field, value)
+          }
+          onRemove={removeGroupOverride}
+          policies={policies}
+          t={t}
+          scopeName={t('分组')}
+          globalModes={globalModes}
+          globalKeywordMode={globalKeywordMode}
+          keywordLayerEnabled={keywordLayerEnabled}
+          defaultPolicyName={defaultPolicy}
+        />
+      )}
+      <Space style={{ marginTop: 12 }} spacing={8}>
+        <Select
+          value={groupToAdd}
+          onChange={setGroupToAdd}
+          placeholder={t('选择要添加覆盖的分组')}
+          style={{ width: 240 }}
+        >
+          {addableGroups.map((name) => (
+            <Select.Option key={name} value={name}>
+              {name}
+            </Select.Option>
+          ))}
+        </Select>
+        <Button
+          disabled={!groupToAdd}
+          onClick={() => addGroupOverride(groupToAdd)}
+        >
+          {t('添加分组覆盖')}
+        </Button>
+      </Space>
+      <div style={{ marginTop: 8 }}>
+        <Text type='tertiary' size='small'>
+          {t('未列出的分组跟随全局')}
+          {addableGroups.length > 0 ? `（${addableGroups.length}）` : ''}
+        </Text>
+      </div>
 
       <Button
         style={{ marginTop: 16 }}
@@ -811,7 +810,7 @@ export default function SettingsModerationPolicy(props) {
         onClick={onSubmit}
         type='primary'
       >
-        {t('保存审核策略')}
+        {t('保存策略与分组覆盖')}
       </Button>
     </Card>
   );

@@ -90,6 +90,14 @@ function DynamicOAuth2Callback() {
   return <OAuth2Callback type={provider} />;
 }
 
+// 旧审核记录链接带过来的筛选参数要保留，只把 tab 改到 records。
+function ModerationLogsRedirect() {
+  const location = useLocation();
+  const search = new URLSearchParams(location.search);
+  search.set('tab', 'records');
+  return <Navigate to={`/console/moderation?${search.toString()}`} replace />;
+}
+
 function App() {
   const location = useLocation();
   const [statusState] = useContext(StatusContext);
@@ -274,7 +282,7 @@ function App() {
         />
         <Route
           path='/console/moderation-logs'
-          element={<Navigate to='/console/moderation?tab=records' replace />}
+          element={<ModerationLogsRedirect />}
         />
         <Route
           path='/console/moderation'

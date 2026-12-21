@@ -130,3 +130,16 @@ func TestOBSOutputWithoutSignedURLIsNotPassed(t *testing.T) {
 		t.Fatalf("OBS 对象无法签名送审时不能当作通过，也不能按内容拦截处理: %+v", res)
 	}
 }
+
+func TestModerateOBSImageOutputSkipsBeforeSigningWhenOutputInactive(t *testing.T) {
+	withModerationSettings(t, func(s *system_setting.ModerationSettings) {
+		s.OutputMode = system_setting.ModerationModeOff
+	})
+	// 审核关闭时应该直接 pass：不能因为签不出 OBS URL 就误删对象。
+	res := ModerateOBSImageOutput(context.Background(), &Request{
+		Group: "default", ModelName: "gpt-image-1",
+	}, "t2i/2026/12/21/1/x.png")
+	if res.Blocked || res.Unavailable {
+		t.Fatalf("OutputMediaActive=false 时不能签 URL 或删除对象: %+v", res)
+	}
+}

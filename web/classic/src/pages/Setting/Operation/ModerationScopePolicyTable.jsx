@@ -1,5 +1,5 @@
 import React from 'react';
-import { Select, Space, Table, Typography } from '@douyinfe/semi-ui';
+import { Button, Select, Space, Table, Typography } from '@douyinfe/semi-ui';
 
 const { Text } = Typography;
 
@@ -29,6 +29,9 @@ const MODE_VALUES = [
   { value: 'observe', label: '仅观察' },
   { value: 'blocking', label: '拦截' },
 ];
+const MODE_LABEL = Object.fromEntries(
+  MODE_VALUES.map((m) => [m.value, m.label]),
+);
 
 function ModeSelect({ value, onChange, inheritLabel }) {
   return (
@@ -68,24 +71,26 @@ function PolicySelect({ value, onChange, policies, inheritLabel }) {
   );
 }
 
-// 分组 / 渠道的作用域策略表。输入文本、输入媒体、产物各有一套模式与策略；
-// L0 关键词只扫文本，只有模式、没有类别策略。
+// 分组覆盖表。只展示显式设置过覆盖的分组；未在此表中的分组都跟随全局。
+// 空白仍表示“不覆盖”，但选项直接写出跟随的全局当前值，而不是让运营自己往上翻。
 export default function ModerationScopePolicyTable({
   scopes,
   rows,
   onChange,
+  onRemove,
   policies,
   t,
   scopeName,
-  inheritModeLabel,
-  inheritPolicyLabel,
-  inheritKeywordLabel,
+  globalModes,
+  globalKeywordMode,
+  keywordLayerEnabled = true,
+  defaultPolicyName,
 }) {
   const columns = [
     {
       title: scopeName,
       dataIndex: 'name',
-      width: 200,
+      width: 210,
       fixed: 'left',
       render: (name, r) => (
         <Space direction='vertical' spacing={1}>
@@ -97,7 +102,7 @@ export default function ModerationScopePolicyTable({
           ) : null}
           {r.orphan ? (
             <Text type='danger' size='small'>
-              {t('已删除，仍保留配置')}
+              {t('分组已删除，仍保留配置')}
             </Text>
           ) : null}
         </Space>
@@ -113,22 +118,47 @@ export default function ModerationScopePolicyTable({
         </div>
       ),
       key: f.modeField,
-      width: 160,
+      width: 180,
       render: (_, r) => {
         const scope = scopes[r.key] || {};
+        const rawMode = scope[f.modeField] || '';
+        const globalMode = globalModes?.[f.modeField] || 'off';
+        const effectiveMode = rawMode || globalMode;
+        const policySelect = (
+          <PolicySelect
+            value={scope[f.policyField]}
+            policies={policies}
+            inheritLabel={`${t('跟随全局默认策略')}：${
+              defaultPolicyName || t('未设置')
+            }`}
+            onChange={(v) => onChange(r.key, f.policyField, v)}
+          />
+        );
         return (
           <Space direction='vertical' spacing={4} style={{ width: '100%' }}>
             <ModeSelect
-              value={scope[f.modeField]}
-              inheritLabel={t(inheritModeLabel)}
+              value={rawMode}
+              inheritLabel={`${t('跟随全局')}：${t(
+                MODE_LABEL[globalMode] || globalMode,
+              )}`}
               onChange={(v) => onChange(r.key, f.modeField, v)}
             />
-            <PolicySelect
-              value={scope[f.policyField]}
-              policies={policies}
-              inheritLabel={t(inheritPolicyLabel)}
-              onChange={(v) => onChange(r.key, f.policyField, v)}
-            />
+            {effectiveMode === 'off' ? (
+              scope[f.policyField] ? (
+                <>
+                  {policySelect}
+                  <Text type='tertiary' size='small'>
+                    {t('审核已关闭，此策略暂不生效（仍保留绑定）')}
+                  </Text>
+                </>
+              ) : (
+                <Text type='tertiary' size='small'>
+                  {t('策略不适用（审核已关闭）')}
+                </Text>
+              )
+            ) : (
+              policySelect
+            )}
           </Space>
         );
       },
@@ -138,21 +168,62 @@ export default function ModerationScopePolicyTable({
         <div>
           <div>{t('关键词 L0')}</div>
           <Text type='tertiary' size='small'>
-            {t('仅文本，不用策略')}
+            {keywordLayerEnabled
+              ? t('仅文本，不用策略')
+              : t('关键词层总闸已关闭，当前不生效')}
           </Text>
         </div>
       ),
       key: 'keyword_mode',
-      width: 145,
-      render: (_, r) => (
-        <ModeSelect
-          value={scopes[r.key]?.keyword_mode}
-          inheritLabel={t(inheritKeywordLabel)}
-          onChange={(v) => onChange(r.key, 'keyword_mode', v)}
-        />
-      ),
+      width: 180,
+      render: (_, r) => {
+        const inputTextMode =
+          scopes[r.key]?.input_text_mode ||
+          globalModes?.input_text_mode ||
+          'off';
+        // 后端 ResolveKeywordMode：全局 KeywordMode 优先；都留空时看
+        // 本分组解析后的输入文本模式（仅观察 -> 仅观察，其余 -> 拦截）。
+        const globalMode =
+          globalKeywordMode ||
+          (inputTextMode === 'observe' ? 'observe' : 'blocking');
+        const inheritLabel = keywordLayerEnabled
+          ? `${t('跟随全局')}：${t(MODE_LABEL[globalMode] || globalMode)}`
+          : t('已关闭（关键词层总闸关闭）');
+        return (
+          <Space direction='vertical' spacing={4} style={{ width: '100%' }}>
+            <ModeSelect
+              value={scopes[r.key]?.keyword_mode}
+              inheritLabel={inheritLabel}
+              onChange={(v) => onChange(r.key, 'keyword_mode', v)}
+            />
+            {!keywordLayerEnabled ? (
+              <Text type='tertiary' size='small'>
+                {t('关键词层总闸已关闭，暂不生效')}
+              </Text>
+            ) : null}
+          </Space>
+        );
+      },
     },
   ];
+
+  if (onRemove) {
+    columns.push({
+      title: t('操作'),
+      key: 'actions',
+      width: 120,
+      render: (_, r) => (
+        <Button
+          size='small'
+          type='danger'
+          theme='borderless'
+          onClick={() => onRemove(r.key)}
+        >
+          {t('恢复跟随全局')}
+        </Button>
+      ),
+    });
+  }
 
   return (
     <Table

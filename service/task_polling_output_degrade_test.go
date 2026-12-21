@@ -153,3 +153,37 @@ func TestOutputModerationUnavailableNFSOnlyFailsAndRefunds(t *testing.T) {
 	require.Nil(t, task.Data)
 	require.Equal(t, initQuota+taskQuota, getUserQuota(t, uid), "未交付必须退还预扣")
 }
+
+// 审核预算耗尽时先延期；累计延期超过上限后必须失败退款，不能无限重新落盘。
+func TestOutputModerationBudgetExhaustedDefersWithCap(t *testing.T) {
+	truncate(t)
+	const uid, initQuota, taskQuota = 74, 5000, 2000
+	seedUser(t, uid, initQuota)
+	withOutputModeration(t, types.OutputModerationResult{})
+	t.Cleanup(resetOutputModerationBudget)
+	outputModerationSpent = outputModerationCycleBudget
+
+	task := seedPollingTask(t, uid, taskQuota)
+	upstream := "https://cdn.example.com/out/a.mp4"
+	runPoll(t, task, &relaycommon.TaskInfo{
+		Status: string(model.TaskStatusSuccess),
+		Url:    upstream,
+	})
+
+	require.EqualValues(t, model.TaskStatusInProgress, task.Status)
+	require.Empty(t, task.PrivateData.ResultURL, "延期期间不能暴露未审 URL")
+	require.Equal(t, 1, task.PrivateData.ModerationDeferCount)
+	require.Equal(t, initQuota, getUserQuota(t, uid), "延期不结算也不退款")
+
+	// 模拟已连续延期到上限，下一轮预算仍耗尽时必须收口失败并退款。
+	task.PrivateData.ModerationDeferCount = maxOutputModerationDeferrals
+	runPoll(t, task, &relaycommon.TaskInfo{
+		Status: string(model.TaskStatusSuccess),
+		Url:    upstream,
+	})
+
+	require.EqualValues(t, model.TaskStatusFailure, task.Status)
+	require.NotEmpty(t, task.FailReason)
+	require.Empty(t, task.PrivateData.ResultURL)
+	require.Equal(t, initQuota+taskQuota, getUserQuota(t, uid), "超过延期上限必须退款")
+}
