@@ -276,20 +276,13 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 	// 8. 构建请求体
 	requestBody, err := adaptor.BuildRequestBody(c, info)
 	if err != nil {
-		// 若 adaptor 显式返回 *types.NewAPIError(如输入校验/物化失败),按其 skip-retry
-		// 语义转成 LocalError 的 TaskError,不当作可重试的上游 500(否则会跨渠道重试)。
-		if apiErr, ok := err.(*types.NewAPIError); ok {
-			taskErr := service.TaskErrorFromAPIError(apiErr)
-			taskErr.LocalError = types.IsSkipRetryError(apiErr)
-			return nil, taskErr
-		}
-		return nil, service.TaskErrorWrapper(err, "build_request_failed", http.StatusInternalServerError)
+		return nil, taskErrorFromAdaptorError(err, "build_request_failed", http.StatusInternalServerError)
 	}
 
 	// 9. 发送请求
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
-		return nil, service.TaskErrorWrapper(err, "do_request_failed", http.StatusInternalServerError)
+		return nil, taskErrorFromAdaptorError(err, "do_request_failed", http.StatusInternalServerError)
 	}
 	if resp != nil && resp.StatusCode != http.StatusOK {
 		responseBody, _ := io.ReadAll(resp.Body)
@@ -330,6 +323,17 @@ func RelayTaskSubmit(c *gin.Context, info *relaycommon.RelayInfo) (*TaskSubmitRe
 		Platform:       platform,
 		Quota:          finalQuota,
 	}, nil
+}
+
+// taskErrorFromAdaptorError 保留 adaptor 显式返回的 *types.NewAPIError：
+// 状态码、错误码和 skip-retry 语义不能在统一兜底里丢掉，否则会被当成可重试的上游 500。
+func taskErrorFromAdaptorError(err error, fallbackCode string, fallbackStatus int) *dto.TaskError {
+	if apiErr, ok := err.(*types.NewAPIError); ok {
+		taskErr := service.TaskErrorFromAPIError(apiErr)
+		taskErr.LocalError = types.IsSkipRetryError(apiErr)
+		return taskErr
+	}
+	return service.TaskErrorWrapper(err, fallbackCode, fallbackStatus)
 }
 
 // recalcQuotaFromRatios 根据 adjustedRatios 重新计算 quota。

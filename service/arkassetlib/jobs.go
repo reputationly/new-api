@@ -179,7 +179,8 @@ func refreshOneAsset(row *model.ArkAsset) {
 	if err != nil {
 		if IsNotFoundErr(err) {
 			// 上游 NotFound → 本地软删并按 Failed 退款。
-			model.DB.Delete(&model.ArkAsset{}, row.Id)
+			res := model.DB.Delete(&model.ArkAsset{}, row.Id)
+			RecordLocalDelete(res.RowsAffected)
 			row.Status = model.ArkAssetStatusFailed
 			if _, rerr := RefundAsset(row); rerr != nil {
 				common.SysLog("ark asset: refund on upstream-notfound failed: " + rerr.Error())
@@ -315,7 +316,14 @@ func gcOneAutoAsset(row *model.ArkAsset) {
 		common.SysLog("ark asset: gc delete upstream failed for " + row.UpstreamAssetId + ": " + derr.Error())
 		return
 	}
-	model.DB.Delete(&model.ArkAsset{}, row.Id)
+	res := model.DB.Delete(&model.ArkAsset{}, row.Id)
+	if res.Error != nil || res.RowsAffected != 1 {
+		if res.Error != nil {
+			common.SysLog("ark asset: gc local delete failed for " + row.UpstreamAssetId + ": " + res.Error.Error())
+		}
+		return
+	}
+	RecordLocalDelete(1)
 	if row.CacheKey != "" {
 		deleteAssetIDCache(row.CacheKey)
 	}

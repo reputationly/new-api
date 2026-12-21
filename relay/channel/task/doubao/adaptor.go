@@ -246,7 +246,10 @@ func (a *TaskAdaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, req
 		resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		return resp, nil
 	}
-	retryBody, n := a.ingestPrivacyPassthrough(c)
+	retryBody, n, retryErr := a.ingestPrivacyPassthrough(c)
+	if retryErr != nil {
+		return nil, retryErr
+	}
 	if n == 0 || retryBody == nil {
 		resp.Body = io.NopCloser(bytes.NewReader(bodyBytes))
 		return resp, nil
@@ -270,7 +273,7 @@ func (a *TaskAdaptor) privacyRetryWanted(info *relaycommon.RelayInfo) bool {
 }
 
 // ingestPrivacyPassthrough 把直传图片补入库并替换进 payload 重新序列化；识别缓存改写为有人脸。
-func (a *TaskAdaptor) ingestPrivacyPassthrough(c *gin.Context) ([]byte, int) {
+func (a *TaskAdaptor) ingestPrivacyPassthrough(c *gin.Context) ([]byte, int, error) {
 	st := a.arkPrivacy
 	items := make([]arkasset.Item, 0, len(st.passthrough))
 	for _, d := range st.passthrough {
@@ -286,10 +289,21 @@ func (a *TaskAdaptor) ingestPrivacyPassthrough(c *gin.Context) ([]byte, int) {
 	}
 	ctx, cancel := context.WithTimeout(c.Request.Context(), arkAssetWaitTimeout)
 	defer cancel()
+	ownerID, _ := strconv.Atoi(st.owner)
+	allowed, evicted := prepareAutoIngestCapacity(
+		ctx, st.api, arkassetlib.HashScope(st.scope), ownerID, len(items), currentAssetRefIDs(st.body),
+	)
+	if evicted > 0 {
+		logger.LogInfo(c, fmt.Sprintf("ark asset: 隐私兜底补入库前淘汰 %d 个最久未用的自动入库素材腾位（不影响手动上传素材）", evicted))
+	}
+	if allowed < len(items) {
+		logger.LogWarn(c, fmt.Sprintf("ark asset: 隐私兜底补入库配额不足，%d 个素材无法入库，返回配额错误", len(items)-allowed))
+		return nil, 0, autoIngestQuotaExceededError()
+	}
 	ids, err := resolveArkAssets(ctx, st.api, st.scope, st.owner, st.groupName, st.recorder, items)
 	if err != nil {
 		logger.LogWarn(c, "ark asset: 漏判兜底补入库失败："+err.Error())
-		return nil, 0
+		return nil, 0, nil
 	}
 	applyAssetIDs(st.body.Content, ids)
 	for _, d := range st.passthrough {
@@ -301,9 +315,9 @@ func (a *TaskAdaptor) ingestPrivacyPassthrough(c *gin.Context) ([]byte, int) {
 	}
 	data, err := common.Marshal(st.body)
 	if err != nil {
-		return nil, 0
+		return nil, 0, nil
 	}
-	return data, len(ids)
+	return data, len(ids), nil
 }
 
 // DoResponse handles upstream response, returns taskID etc.

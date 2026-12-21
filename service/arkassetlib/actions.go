@@ -351,8 +351,9 @@ func (env *ActionEnv) ListAssetGroups(ctx context.Context, in map[string]any) (j
 		if pr.gone {
 			evictGroupAssetCaches(env.Principal.OwnerId, env.ScopeHash, r.UpstreamGroupId)
 			model.DB.Delete(&model.ArkAssetGroup{}, r.Id)
-			model.DB.Where("user_id = ? AND scope_hash = ? AND upstream_group_id = ?",
+			res := model.DB.Where("user_id = ? AND scope_hash = ? AND upstream_group_id = ?",
 				env.Principal.OwnerId, env.ScopeHash, r.UpstreamGroupId).Delete(&model.ArkAsset{})
+			RecordLocalDelete(res.RowsAffected)
 			continue
 		}
 		if pr.detail != nil {
@@ -521,8 +522,9 @@ func (env *ActionEnv) DeleteAssetGroup(ctx context.Context, in map[string]any) (
 	}
 	evictGroupAssetCaches(env.Principal.OwnerId, env.ScopeHash, id)
 	model.DB.Delete(&model.ArkAssetGroup{}, local.Id)
-	model.DB.Where("user_id = ? AND scope_hash = ? AND upstream_group_id = ?",
+	res := model.DB.Where("user_id = ? AND scope_hash = ? AND upstream_group_id = ?",
 		env.Principal.OwnerId, env.ScopeHash, id).Delete(&model.ArkAsset{})
+	RecordLocalDelete(res.RowsAffected)
 	return raw, nil
 }
 
@@ -1070,7 +1072,8 @@ func (env *ActionEnv) DeleteAsset(ctx context.Context, in map[string]any) (json.
 			return nil, ae
 		}
 	}
-	model.DB.Delete(&model.ArkAsset{}, local.Id)
+	res := model.DB.Delete(&model.ArkAsset{}, local.Id)
+	RecordLocalDelete(res.RowsAffected)
 	if local.CacheKey != "" {
 		deleteAssetIDCache(local.CacheKey)
 	}

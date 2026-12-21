@@ -65,12 +65,13 @@ func GroupUsage(ownerId int) int64 {
 	return n
 }
 
-// AssetUsage 素材用量：属主、未删除、source IN (api, upload)、status != Failed。
+// AssetUsage 单用户总素材用量：属主、未删除、api/upload/auto、status != Failed。
+// 智能入库的 auto 素材也占用户配额，否则用户可见素材数会超过 max_assets。
 func AssetUsage(ownerId int) int64 {
 	var n int64
 	model.DB.Model(&model.ArkAsset{}).
 		Where("user_id = ? AND source IN ? AND status != ?",
-			ownerId, []string{model.ArkAssetSourceApi, model.ArkAssetSourceUpload}, model.ArkAssetStatusFailed).
+			ownerId, []string{model.ArkAssetSourceApi, model.ArkAssetSourceUpload, model.ArkAssetSourceAuto}, model.ArkAssetStatusFailed).
 		Count(&n)
 	return n
 }
@@ -166,7 +167,7 @@ var platformTotals struct {
 	todayDate        string
 }
 
-// RecordLocalCreate 用户主动入库 / 真人认证建组成功后计数（平台总量 = 上游总数 + 本地新建）。
+// RecordLocalCreate 手动/自动入库或真人认证建组成功后计数（平台总量 = 上游总数 + 本地新建）。
 func RecordLocalCreate() {
 	platformTotals.Lock()
 	defer platformTotals.Unlock()
@@ -177,6 +178,17 @@ func RecordLocalCreate() {
 		platformTotals.todayCreates = 0
 	}
 	platformTotals.todayCreates++
+}
+
+// RecordLocalDelete 删除本地已计入的素材后回退本地增量基线。
+// 允许为负：对账后删掉一条在对账快照里的素材，也应从当前总量里减掉。
+func RecordLocalDelete(n int64) {
+	if n <= 0 {
+		return
+	}
+	platformTotals.Lock()
+	platformTotals.localCreatesBase -= n
+	platformTotals.Unlock()
 }
 
 // SetPlatformTotals 对账任务写入上游总数。写入时把本地新建基线清零——上游总数已含它们。
@@ -235,6 +247,22 @@ func PlatformFull() bool {
 	}
 	limit := int64(settings.PlatformMaxAssets) * int64(100-settings.AutoReservePercent) / 100
 	return platformTotals.assets+platformTotals.localCreatesBase >= limit
+}
+
+// PlatformHardRemaining 平台素材硬上限的剩余额度（100%，不含手动预留）。
+// 自动入库可以使用预留的 AutoReservePercent，但不能超过平台硬顶。
+// 第二个返回值为 false 表示未启用平台上限或尚未对账成功（按既有口径放行）。
+func PlatformHardRemaining() (int64, bool) {
+	settings := system_setting.GetArkAssetLibrarySettings()
+	if settings.PlatformMaxAssets <= 0 {
+		return 0, false
+	}
+	platformTotals.RLock()
+	defer platformTotals.RUnlock()
+	if !platformTotals.reconciled {
+		return 0, false
+	}
+	return int64(settings.PlatformMaxAssets) - (platformTotals.assets + platformTotals.localCreatesBase), true
 }
 
 // PlatformTight 平台容量是否进入预警水位（self/status 展示用）。

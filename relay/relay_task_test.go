@@ -1,6 +1,8 @@
 package relay
 
 import (
+	"errors"
+	"net/http"
 	"testing"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -21,4 +23,25 @@ func TestRecalcQuotaFromRatiosRounds(t *testing.T) {
 
 	got := recalcQuotaFromRatios(info, map[string]float64{"video_input": 0.6})
 	require.Equal(t, 100000, got, "倍率一除一乘之后必须回到原值")
+}
+
+func TestTaskErrorFromAdaptorErrorPreservesTypedError(t *testing.T) {
+	apiErr := types.NewErrorWithStatusCode(
+		errors.New("素材库配额已满，带人脸参考图无法入库"),
+		types.ErrorCode("ark_asset_quota_exceeded"),
+		http.StatusForbidden,
+		types.ErrOptionWithSkipRetry(),
+	)
+	got := taskErrorFromAdaptorError(apiErr, "do_request_failed", http.StatusInternalServerError)
+	require.Equal(t, http.StatusForbidden, got.StatusCode)
+	require.Equal(t, "ark_asset_quota_exceeded", got.Code)
+	require.True(t, got.LocalError, "skip-retry 标记必须保留，避免跨渠道重试")
+	require.Contains(t, got.Message, "素材库配额已满")
+}
+
+func TestTaskErrorFromAdaptorErrorFallsBackForPlainError(t *testing.T) {
+	got := taskErrorFromAdaptorError(errors.New("network"), "do_request_failed", http.StatusInternalServerError)
+	require.Equal(t, http.StatusInternalServerError, got.StatusCode)
+	require.Equal(t, "do_request_failed", got.Code)
+	require.False(t, got.LocalError)
 }

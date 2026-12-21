@@ -415,7 +415,8 @@ func ArkAssetAdminDeleteGroup(c *gin.Context) {
 	deleteUpstreamRows(c, row.ScopeHash, row.UpstreamGroupId, true)
 	arkassetlib.EvictGroupAssetCachesByScope(row.ScopeHash, row.UpstreamGroupId)
 	model.DB.Delete(&model.ArkAssetGroup{}, row.Id)
-	model.DB.Where("scope_hash = ? AND upstream_group_id = ?", row.ScopeHash, row.UpstreamGroupId).Delete(&model.ArkAsset{})
+	res := model.DB.Where("scope_hash = ? AND upstream_group_id = ?", row.ScopeHash, row.UpstreamGroupId).Delete(&model.ArkAsset{})
+	arkassetlib.RecordLocalDelete(res.RowsAffected)
 	arkOK(c, gin.H{"id": id})
 }
 
@@ -429,7 +430,8 @@ func ArkAssetAdminDeleteAsset(c *gin.Context) {
 	}
 	deleteUpstreamRows(c, row.ScopeHash, row.UpstreamAssetId, false)
 	arkassetlib.EvictAssetCache(row.CacheKey)
-	model.DB.Delete(&model.ArkAsset{}, row.Id)
+	res := model.DB.Delete(&model.ArkAsset{}, row.Id)
+	arkassetlib.RecordLocalDelete(res.RowsAffected)
 	arkOK(c, gin.H{"id": id})
 }
 

@@ -15,6 +15,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/arkassetlib"
 	"github.com/QuantumNous/new-api/setting/system_setting"
+	"github.com/QuantumNous/new-api/types"
 
 	"github.com/gin-gonic/gin"
 )
@@ -39,6 +40,11 @@ var resolveArkAssets = func(ctx context.Context, api arkasset.AssetAPI, scope, o
 	provider := &sharedGroupProvider{api: api, scopeHash: arkassetlib.HashScope(scope)}
 	return arkasset.NewUploaderWithOwnerAndProvider(api, scope, owner, groupName, provider, recorder).Resolve(ctx, items)
 }
+
+// prepareAutoIngestCapacity 同为单测接缝：验证请求内 asset:// 会进入淘汰排除集。
+var prepareAutoIngestCapacity = arkassetlib.PrepareAutoIngestCapacity
+var planSmartIngest = arkassetlib.PlanSmartIngest
+var planSmartIngestVideos = arkassetlib.PlanSmartIngestVideos
 
 // assetEndpoint / resolveAssetBackend / buildAssetAPI / assetError 的实体已移到
 // service/arkassetlib（volcengine 适配器与管理接口共用），这里只留薄壳保持本包
@@ -104,10 +110,42 @@ func applyAssetIDs(content []ContentItem, ids map[string]string) {
 	}
 }
 
+// currentAssetRefIDs 收集请求体里已经替换成 asset:// 的 ID，供配额腾位时排除，
+// 避免删掉当前请求马上要复用的素材。
+func currentAssetRefIDs(body *requestPayload) map[string]bool {
+	out := map[string]bool{}
+	if body == nil {
+		return out
+	}
+	for i := range body.Content {
+		if m := body.Content[i].ImageURL; m != nil && strings.HasPrefix(m.URL, "asset://") {
+			out[strings.TrimPrefix(m.URL, "asset://")] = true
+		}
+		if m := body.Content[i].VideoURL; m != nil && strings.HasPrefix(m.URL, "asset://") {
+			out[strings.TrimPrefix(m.URL, "asset://")] = true
+		}
+		if m := body.Content[i].AudioURL; m != nil && strings.HasPrefix(m.URL, "asset://") {
+			out[strings.TrimPrefix(m.URL, "asset://")] = true
+		}
+	}
+	return out
+}
+
 // autoGroupName 自动入库统一落到该素材库账号的共享组；用户隔离由本地
 // ArkAsset.UserId 承担，不再按用户建组。
 func autoGroupName() string {
 	return arkassetlib.SharedGroupName
+}
+
+// autoIngestQuotaExceededError 人脸必需素材放不下时返回的明确业务错误；
+// 不把这类请求原样透传给上游，否则用户只会看到难以理解的隐私拦截失败。
+func autoIngestQuotaExceededError() error {
+	return types.NewErrorWithStatusCode(
+		fmt.Errorf("素材库配额已满，带人脸参考图无法入库；请删除素材或提高配额后重试"),
+		types.ErrorCode("ark_asset_quota_exceeded"),
+		http.StatusForbidden,
+		types.ErrOptionWithSkipRetry(),
+	)
 }
 
 // useArkAssets 把 content 里的参考图 / 视频换成素材库引用。
@@ -171,26 +209,31 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 			videoURLs = append(videoURLs, it.URL)
 		}
 	}
-	decisions := arkassetlib.PlanSmartIngest(ctx, ownerId, scopeHash, imageInputs)
-	decisions = append(decisions, arkassetlib.PlanSmartIngestVideos(ctx, ownerId, scopeHash, videoURLs)...)
+	decisions := planSmartIngest(ctx, ownerId, scopeHash, imageInputs)
+	decisions = append(decisions, planSmartIngestVideos(ctx, ownerId, scopeHash, videoURLs)...)
 	decisionOf := map[string]arkassetlib.IngestDecision{}
 	for _, d := range decisions {
 		decisionOf[d.URL] = d
 	}
 	ids := map[string]string{}
+	reusedIDs := map[string]bool{}
 	ingestItems := make([]arkasset.Item, 0, len(items))
+	ingestRequired := make([]bool, 0, len(items))
 	var passthrough []arkassetlib.IngestDecision
 	reuseCount, passCount, faceCount, errCount := 0, 0, 0, 0
+	quotaSkipped := 0
 	// 按原始 content 顺序组装，开关关闭时入库清单与改造前完全一致。
 	for _, it := range items {
 		d, ok := decisionOf[it.URL]
 		if !ok {
 			ingestItems = append(ingestItems, it)
+			ingestRequired = append(ingestRequired, false)
 			continue
 		}
 		switch d.Action {
 		case arkassetlib.IngestActionReuse:
 			ids[d.URL] = d.AssetID
+			reusedIDs[d.AssetID] = true
 			reuseCount++
 		case arkassetlib.IngestActionPassthrough:
 			passthrough = append(passthrough, d)
@@ -205,12 +248,52 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 				itemType = it.Type
 			}
 			ingestItems = append(ingestItems, arkasset.Item{URL: d.URL, Type: itemType, Key: key})
+			ingestRequired = append(ingestRequired, d.Reason == "detect-face" || d.Reason == "cache-face")
 			switch d.Reason {
 			case "detect-face", "cache-face":
 				faceCount++
 			case "detect-error", "timeout":
 				errCount++
 			}
+		}
+	}
+	if len(ingestItems) > 0 {
+		excludeIDs := currentAssetRefIDs(body)
+		for id := range reusedIDs {
+			excludeIDs[id] = true
+		}
+		allowed, evicted := prepareAutoIngestCapacity(
+			ctx, api, scopeHash, ownerId, len(ingestItems), excludeIDs,
+		)
+		if evicted > 0 {
+			logger.LogInfo(c, fmt.Sprintf("ark asset: 智能入库配额不足，已淘汰 %d 个最久未用的自动入库素材腾位（不影响手动上传素材）", evicted))
+		}
+		if allowed < len(ingestItems) {
+			requiredCount := 0
+			for _, required := range ingestRequired {
+				if required {
+					requiredCount++
+				}
+			}
+			if allowed < requiredCount {
+				logger.LogWarn(c, fmt.Sprintf("ark asset: 智能入库配额不足，%d 个人脸必需素材无法入库，返回配额错误", requiredCount))
+				return autoIngestQuotaExceededError()
+			}
+			quotaSkipped = len(ingestItems) - allowed
+			// 人脸必需项优先；识别失败/无结论等可退让项放后面，放不下就保留原 URL。
+			selected := make([]arkasset.Item, 0, allowed)
+			for i, it := range ingestItems {
+				if ingestRequired[i] && len(selected) < allowed {
+					selected = append(selected, it)
+				}
+			}
+			for i, it := range ingestItems {
+				if !ingestRequired[i] && len(selected) < allowed {
+					selected = append(selected, it)
+				}
+			}
+			logger.LogWarn(c, fmt.Sprintf("ark asset: 智能入库配额不足，%d 个可退让素材无法入库，保留原始 URL 透传", quotaSkipped))
+			ingestItems = selected
 		}
 	}
 	if len(ingestItems) > 0 {
@@ -236,8 +319,8 @@ func (a *TaskAdaptor) useArkAssets(c *gin.Context, info *relaycommon.RelayInfo, 
 			passthrough: passthrough,
 		}
 	}
-	logger.LogInfo(c, fmt.Sprintf("ark asset 智能入库：图片 %d 张、视频 %d 个，复用 %d、无人脸直传 %d、有人脸入库 %d、识别失败 %d，耗时 %s",
-		len(imageInputs), len(videoURLs), reuseCount, passCount, faceCount, errCount, time.Since(start)))
+	logger.LogInfo(c, fmt.Sprintf("ark asset 智能入库：图片 %d 张、视频 %d 个，复用 %d、无人脸直传 %d、有人脸候选 %d、识别失败 %d、配额跳过 %d，耗时 %s",
+		len(imageInputs), len(videoURLs), reuseCount, passCount, faceCount, errCount, quotaSkipped, time.Since(start)))
 	return nil
 }
 

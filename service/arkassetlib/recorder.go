@@ -89,6 +89,8 @@ func (r *dbRecorder) AssetCreated(ctx context.Context, it arkasset.Item, assetID
 	if err := upsertLocalAssetRow(&row); err != nil {
 		common.SysLog("ark asset: record auto asset failed: " + err.Error())
 	}
+	// auto 也占用平台素材总量，计入本地增量；删除时由 GC/配额淘汰对应回退。
+	RecordLocalCreate()
 }
 
 // lastHitWrite 同一素材 1 小时内最多写一次 LastUsedAt。
