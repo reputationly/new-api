@@ -43,6 +43,7 @@ export default function ModerationManagement() {
       </div>
       <Tabs
         type='line'
+        lazyRender
         activeKey={activeKey}
         onChange={setTab}
         style={{ marginTop: 8 }}

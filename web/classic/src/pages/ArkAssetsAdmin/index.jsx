@@ -8,21 +8,67 @@ import {
   Select,
   Space,
   Table,
+  Tabs,
   Tag,
   Tooltip,
+  Typography,
 } from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
-import { API, showError, showSuccess } from '../../helpers';
+import { useSearchParams } from 'react-router-dom';
+import { API, isRoot, showError, showSuccess } from '../../helpers';
 import ArkAssetPermissionModal from '../../components/table/users/modals/ArkAssetPermissionModal';
+import ArkAssetSetting from '../../components/settings/ArkAssetSetting';
 
-// 素材库管理 /console/ark-assets-admin：共享组下按用户隔离的素材列表 + 筛选 + 删除 + 用户权限。
+// 素材库管理 /console/ark-assets-admin：素材库列表（原管理页）+ 素材库配置（原系统设置页签）。
 const ArkAssetsAdmin = () => {
   const { t } = useTranslation();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const root = isRoot();
+  const requested = searchParams.get('tab');
+  const activeKey = root && requested === 'config' ? 'config' : 'list';
+
+  useEffect(() => {
+    if (!root && requested === 'config') {
+      const next = new URLSearchParams(searchParams);
+      next.set('tab', 'list');
+      setSearchParams(next, { replace: true });
+    }
+  }, [root, requested, searchParams, setSearchParams]);
+
+  function setTab(key) {
+    const next = new URLSearchParams(searchParams);
+    next.set('tab', key);
+    setSearchParams(next, { replace: true });
+  }
+
   return (
     <div className='mt-[60px] px-2'>
-      <Card style={{ marginTop: 12 }}>
-        <AdminAssets t={t} />
-      </Card>
+      <div style={{ padding: '0 16px' }}>
+        <Typography.Title heading={3} style={{ marginBottom: 4 }}>
+          {t('素材库管理')}
+        </Typography.Title>
+        <Typography.Text type='tertiary'>
+          {t('素材库列表与配置')}
+        </Typography.Text>
+      </div>
+      <Tabs
+        type='line'
+        lazyRender
+        activeKey={activeKey}
+        onChange={setTab}
+        style={{ marginTop: 8 }}
+      >
+        <Tabs.TabPane tab={t('素材库列表')} itemKey='list'>
+          <Card style={{ marginTop: 12 }}>
+            <AdminAssets t={t} />
+          </Card>
+        </Tabs.TabPane>
+        {root && (
+          <Tabs.TabPane tab={t('素材库配置')} itemKey='config'>
+            <ArkAssetSetting />
+          </Tabs.TabPane>
+        )}
+      </Tabs>
     </div>
   );
 };

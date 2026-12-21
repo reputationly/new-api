@@ -51,7 +51,6 @@ import PaymentSetting from '../../components/settings/PaymentSetting';
 import ModelDeploymentSetting from '../../components/settings/ModelDeploymentSetting';
 import PerformanceSetting from '../../components/settings/PerformanceSetting';
 import MediaStorageSetting from '../../components/settings/MediaStorageSetting';
-import ArkAssetSetting from '../../components/settings/ArkAssetSetting';
 
 const Setting = () => {
   const { t } = useTranslation();
@@ -187,16 +186,6 @@ const Setting = () => {
     panes.push({
       tab: (
         <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
-          <HardDrive size={18} />
-          {t('素材库')}
-        </span>
-      ),
-      content: <ArkAssetSetting />,
-      itemKey: 'ark-asset',
-    });
-    panes.push({
-      tab: (
-        <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
           <MoreHorizontal size={18} />
           {t('其他设置')}
         </span>
@@ -212,6 +201,16 @@ const Setting = () => {
   useEffect(() => {
     const searchParams = new URLSearchParams(window.location.search);
     const tab = searchParams.get('tab');
+    // 素材库配置已迁到「素材库管理」页签；旧书签跳到新位置。
+    if (tab === 'ark-asset') {
+      navigate(
+        isRoot()
+          ? '/console/ark-assets-admin?tab=config'
+          : '/console/ark-assets-admin',
+        { replace: true },
+      );
+      return;
+    }
     if (tab) {
       setTabActiveKey(tab);
     } else {

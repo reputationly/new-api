@@ -40,6 +40,7 @@ describe('审核管理页签与权限', () => {
     isRoot.mockReturnValue(true);
     renderPage('/console/moderation');
     expect(await screen.findByText('CONFIG_PANEL')).toBeInTheDocument();
+    expect(screen.queryByText('RECORDS_PANEL')).not.toBeInTheDocument();
     fireEvent.click(screen.getByText('审核记录'));
     expect(await screen.findByText('RECORDS_PANEL')).toBeInTheDocument();
     await waitFor(() =>
