@@ -341,6 +341,9 @@ func TestGetPlatformOverviewGlobalCombinesSourcesWithoutBreakdown(t *testing.T) 
 	require.Equal(t, model.PlatformModelUsage{
 		ModelName: "other", RequestCount: 5, PromptTokens: 70, CompletionTokens: 25, TotalTokens: 95,
 	}, resp.Data.Global.Other)
+	// 硅基 05-02 未同步，整体数据只完整到 05-01。
+	require.True(t, resp.Data.Global.IsPartial)
+	require.Equal(t, "2024-05-01", resp.Data.Global.CompleteThrough)
 
 	// 对外整体不返回来源字段/来源名称。
 	body := rec.Body.String()
@@ -348,4 +351,68 @@ func TestGetPlatformOverviewGlobalCombinesSourcesWithoutBreakdown(t *testing.T) 
 	require.NotContains(t, body, `"silicon"`)
 	require.NotContains(t, body, `"volcano"`)
 	require.NotContains(t, body, `"new_api"`)
+}
+
+func TestGetPlatformOverviewMultiGroupTopModelsUsesCompleteLists(t *testing.T) {
+	db := setupPlatformOverviewTestDB(t)
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	start := time.Date(2024, 7, 1, 0, 0, 0, 0, loc)
+
+	logs := make([]model.Log, 0, 24)
+	addLog := func(group, modelName string, tokens int) {
+		logs = append(logs, model.Log{
+			CreatedAt: start.Unix() + 1, Type: model.LogTypeConsume,
+			Group: group, ModelName: modelName, PromptTokens: tokens,
+		})
+	}
+	// 每个分组自己有 10 个 100 token 的模型，shared 在每个分组都排不进前 10：
+	// default 里 half=500、10 个 d-fill=100；vip 里 10 个 v-fill=100、half=80。
+	// 合并完整数据后 half=580、shared=180 应排前两名；旧的“先各组截 10 再合并”
+	// 会把 shared 丢掉，并把 half 算成 500。
+	addLog("default", "half", 500)
+	addLog("default", "shared", 90)
+	addLog("vip", "shared", 90)
+	addLog("vip", "half", 80)
+	for i := 1; i <= 10; i++ {
+		addLog("default", fmt.Sprintf("d-fill-%02d", i), 100)
+		addLog("vip", fmt.Sprintf("v-fill-%02d", i), 100)
+	}
+	require.NoError(t, db.Create(&logs).Error)
+
+	rec := callBossDashboardHandler(t, http.MethodGet, GetPlatformOverview,
+		"/api/platform/overview?group=default,vip&start_date=2024-07-01&end_date=2024-07-01", "")
+	var resp struct {
+		Success bool                     `json:"success"`
+		Data    platformOverviewResponse `json:"data"`
+	}
+	require.NoError(t, common.UnmarshalJsonStr(rec.Body.String(), &resp), rec.Body.String())
+	require.True(t, resp.Success, rec.Body.String())
+	require.Len(t, resp.Data.TopModels, 10)
+	require.Equal(t, "half", resp.Data.TopModels[0].ModelName)
+	require.Equal(t, int64(580), resp.Data.TopModels[0].TotalTokens)
+	require.Equal(t, "shared", resp.Data.TopModels[1].ModelName)
+	require.Equal(t, int64(180), resp.Data.TopModels[1].TotalTokens)
+}
+
+func TestPlatformGlobalCompleteness(t *testing.T) {
+	synced := true
+	dateRange := bossDashboardRange{StartDate: "2024-05-01", EndDate: "2024-05-02", Days: 2}
+	silicon := &model.BossSiliconUsage{Daily: []model.BossUsageDaily{
+		{Date: "2024-05-01", Synced: &synced},
+		{Date: "2024-05-02", Synced: &synced},
+	}}
+	volcano := &model.BossVolcanoSummary{
+		Accounts:        []model.BossVolcanoAccountSummary{{Enabled: true}},
+		CompleteFrom:    "2024-05-01",
+		CompleteThrough: "2024-05-02",
+	}
+	completeThrough, partial := platformGlobalCompleteness(dateRange, silicon, volcano)
+	require.Equal(t, "2024-05-02", completeThrough)
+	require.False(t, partial)
+
+	unsynced := false
+	silicon.Daily[1].Synced = &unsynced
+	completeThrough, partial = platformGlobalCompleteness(dateRange, silicon, volcano)
+	require.Equal(t, "2024-05-01", completeThrough)
+	require.True(t, partial)
 }

@@ -39,6 +39,8 @@ type platformOverviewResponse struct {
 
 // platformGlobalUsage 是对外展示用的整体用量：包含全局看板的三类来源，但
 // 不返回来源名称或分项，避免对外暴露来源结构。来源拆分只在管理端全局看板查询。
+// CompleteThrough 是整体数据可确信完整的最后一天（没有则空），IsPartial 表示
+// 所选区间有未完整覆盖的日期；两者同样不带来源信息。
 type platformGlobalUsage struct {
 	RequestCount     int64                      `json:"request_count"`
 	PromptTokens     int64                      `json:"prompt_tokens"`
@@ -47,6 +49,8 @@ type platformGlobalUsage struct {
 	Daily            []model.PlatformDailyUsage `json:"daily"`
 	TopModels        []model.PlatformModelUsage `json:"top_models"`
 	Other            model.PlatformModelUsage   `json:"other"`
+	CompleteThrough  string                     `json:"complete_through"`
+	IsPartial        bool                       `json:"is_partial"`
 }
 
 // GetPlatformOverview 管理端平台概览。
@@ -130,7 +134,7 @@ func GetPlatformOverview(c *gin.Context) {
 			daily[index].CompletionTokens += day.CompletionTokens
 			daily[index].TotalTokens += day.TotalTokens
 		}
-		for _, item := range usage.TopModels {
+		for _, item := range usage.AllModels {
 			merged := topByModel[item.ModelName]
 			if merged == nil {
 				merged = &model.PlatformModelUsage{ModelName: item.ModelName}
@@ -207,7 +211,7 @@ func GetPlatformOverview(c *gin.Context) {
 // MaaS 平台非火山渠道 + 硅基流动 + 火山引擎。只返回合并后的结果。
 func getPlatformGlobalUsage(dateRange bossDashboardRange, start int64, endExclusive int64) (*platformGlobalUsage, error) {
 	cfg := operation_setting.GetBossDashboardSettingSnapshot()
-	newAPI, err := model.GetBossNewAPIUsage(start, endExclusive, cfg.VolcanoChannelIDs)
+	maas, err := model.GetPlatformMaaSUsage(start, endExclusive, cfg.VolcanoChannelIDs)
 	if err != nil {
 		return nil, err
 	}
@@ -231,22 +235,20 @@ func getPlatformGlobalUsage(dateRange bossDashboardRange, start int64, endExclus
 	}
 
 	out := &platformGlobalUsage{
-		RequestCount:     newAPI.NonVolcano.RequestCount + silicon.RequestCount + volcano.RequestCount,
-		PromptTokens:     newAPI.NonVolcano.InputTokens + silicon.InputTokens + volcano.InputTokens,
-		CompletionTokens: newAPI.NonVolcano.OutputTokens + silicon.OutputTokens + volcano.OutputTokens,
-		TotalTokens:      newAPI.NonVolcano.TotalTokens + silicon.TotalTokens + volcano.TotalTokens,
+		RequestCount:     maas.RequestCount + silicon.RequestCount + volcano.RequestCount,
+		PromptTokens:     maas.PromptTokens + silicon.InputTokens + volcano.InputTokens,
+		CompletionTokens: maas.CompletionTokens + silicon.OutputTokens + volcano.OutputTokens,
+		TotalTokens:      maas.TotalTokens + silicon.TotalTokens + volcano.TotalTokens,
 	}
 
-	// 模型级统计只解析 MaaS 平台（new-api 日志）的模型名，仍按全局看板的
-	// 火山渠道名单剔除重复部分；未进入 TOP10 的 MaaS 模型和硅基/火山用量
-	// 合并成 other，对外不区分来源。
-	topModels, err := model.GetPlatformTopModelUsage(start, endExclusive, cfg.VolcanoChannelIDs, 10)
-	if err != nil {
-		return nil, err
+	// MaaS 的模型分布和总量来自同一份聚合结果；前 10 名之外的模型、空模型名
+	// 以及硅基/火山用量全部合并成 other，对外不区分来源。
+	out.TopModels = maas.Models
+	if len(out.TopModels) > 10 {
+		out.TopModels = out.TopModels[:10]
 	}
-	out.TopModels = topModels
 	var topRequestCount, topPromptTokens, topCompletionTokens, topTotalTokens int64
-	for _, item := range topModels {
+	for _, item := range out.TopModels {
 		topRequestCount += item.RequestCount
 		topPromptTokens += item.PromptTokens
 		topCompletionTokens += item.CompletionTokens
@@ -258,18 +260,6 @@ func getPlatformGlobalUsage(dateRange bossDashboardRange, start int64, endExclus
 		PromptTokens:     out.PromptTokens - topPromptTokens,
 		CompletionTokens: out.CompletionTokens - topCompletionTokens,
 		TotalTokens:      out.TotalTokens - topTotalTokens,
-	}
-	if out.Other.RequestCount < 0 {
-		out.Other.RequestCount = 0
-	}
-	if out.Other.PromptTokens < 0 {
-		out.Other.PromptTokens = 0
-	}
-	if out.Other.CompletionTokens < 0 {
-		out.Other.CompletionTokens = 0
-	}
-	if out.Other.TotalTokens < 0 {
-		out.Other.TotalTokens = 0
 	}
 
 	dates := model.BossDateKeys(start, endExclusive)
@@ -289,8 +279,8 @@ func getPlatformGlobalUsage(dateRange bossDashboardRange, start int64, endExclus
 		daily[index].CompletionTokens += completionTokens
 		daily[index].TotalTokens += totalTokens
 	}
-	for _, row := range newAPI.Daily {
-		addDaily(row.Date, row.RequestCount, row.InputTokens, row.OutputTokens, row.TotalTokens)
+	for _, row := range maas.Daily {
+		addDaily(row.Date, row.RequestCount, row.PromptTokens, row.CompletionTokens, row.TotalTokens)
 	}
 	for _, row := range silicon.Daily {
 		addDaily(row.Date, row.RequestCount, row.InputTokens, row.OutputTokens, row.TotalTokens)
@@ -299,7 +289,80 @@ func getPlatformGlobalUsage(dateRange bossDashboardRange, start int64, endExclus
 		addDaily(row.Date, row.RequestCount, row.InputTokens, row.OutputTokens, row.TotalTokens)
 	}
 	out.Daily = daily
+	out.CompleteThrough, out.IsPartial = platformGlobalCompleteness(dateRange, silicon, volcano)
 	return out, nil
+}
+
+// platformGlobalCompleteness 计算对外整体数据“完整统计到”的日期，并返回是否
+// 存在未完整覆盖的日期。只给日期和布尔值，不暴露来源。
+func platformGlobalCompleteness(dateRange bossDashboardRange, silicon *model.BossSiliconUsage, volcano *model.BossVolcanoSummary) (string, bool) {
+	loc := time.FixedZone("Asia/Shanghai", 8*3600)
+	now := time.Now().In(loc)
+	today := now.Format("2006-01-02")
+	yesterday := now.AddDate(0, 0, -1).Format("2006-01-02")
+
+	completeThrough := dateRange.EndDate
+	partial := false
+	if completeThrough >= today {
+		completeThrough = yesterday
+		partial = true
+	}
+
+	enabledVolcano := false
+	for _, account := range volcano.Accounts {
+		if account.Enabled {
+			enabledVolcano = true
+			break
+		}
+	}
+	volcanoIncomplete := false
+	if enabledVolcano {
+		if volcano.CompleteFrom == "" || volcano.CompleteThrough == "" {
+			volcanoIncomplete = true
+			partial = true
+		} else {
+			if volcano.CompleteFrom > dateRange.StartDate {
+				partial = true
+			}
+			if volcano.CompleteThrough < completeThrough {
+				completeThrough = volcano.CompleteThrough
+			}
+		}
+	}
+
+	if volcanoIncomplete {
+		completeThrough = ""
+	} else {
+		for _, day := range silicon.Daily {
+			if day.Synced != nil && *day.Synced {
+				continue
+			}
+			// 出现第一个未同步日期后，之前的日期才算完整。
+			partial = true
+			if completeThrough != "" {
+				if previous := previousDateString(day.Date, loc); previous < completeThrough {
+					completeThrough = previous
+				}
+			}
+			break
+		}
+	}
+
+	if completeThrough != "" && completeThrough < dateRange.StartDate {
+		completeThrough = ""
+	}
+	if completeThrough != dateRange.EndDate {
+		partial = true
+	}
+	return completeThrough, partial
+}
+
+func previousDateString(date string, loc *time.Location) string {
+	parsed, err := time.ParseInLocation("2006-01-02", date, loc)
+	if err != nil {
+		return ""
+	}
+	return parsed.AddDate(0, 0, -1).Format("2006-01-02")
 }
 
 // parsePlatformOverviewGroups 解析 group 参数：支持逗号分隔（group=default,vip）

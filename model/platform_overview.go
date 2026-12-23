@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
 )
 
 // PlatformDailyUsage 是平台概览中按北京时间自然日汇总的消耗。
@@ -37,6 +38,9 @@ type PlatformGroupUsage struct {
 	TotalTokens      int64                `json:"total_tokens"`
 	Daily            []PlatformDailyUsage `json:"daily"`
 	TopModels        []PlatformModelUsage `json:"top_models"`
+	// AllModels 是该分组下所有可见模型的汇总（TopModels 只是它的前 10 条），
+	// 仅供控制器合并多分组 TOP10 用，不对外输出。
+	AllModels []PlatformModelUsage `json:"-"`
 }
 
 type platformGroupHourRow struct {
@@ -56,8 +60,16 @@ type platformGroupModelRow struct {
 	TotalTokens      int64  `gorm:"column:total_tokens"`
 }
 
-// platformGroupColumn 返回当前数据库下 group 列的引用形式。测试等未走完整
-// InitDB 的场景 commonGroupCol 可能尚未初始化，按数据库类型兜底。
+type platformModelHourRow struct {
+	HourBucket       int64  `gorm:"column:hour_bucket"`
+	ModelName        string `gorm:"column:model_name"`
+	RequestCount     int64  `gorm:"column:request_count"`
+	PromptTokens     int64  `gorm:"column:prompt_tokens"`
+	CompletionTokens int64  `gorm:"column:completion_tokens"`
+}
+
+// platformGroupColumn 返回主库下 group 列的引用形式，供 abilities 等主库表使用。
+// 测试等未走完整 InitDB 的场景 commonGroupCol 可能尚未初始化，按数据库类型兜底。
 func platformGroupColumn() string {
 	if commonGroupCol != "" {
 		return commonGroupCol
@@ -68,22 +80,51 @@ func platformGroupColumn() string {
 	return "`group`"
 }
 
-// GetPlatformUsageByGroup 从消费日志实时汇总区间 [start, endExclusive) 内
-// 每个分组的调用次数、token、每日趋势和按总 token 倒序的前 10 个模型。
-//
-// 只统计 type=consume 的日志；日界按北京时间切分，缺失的日期补零。
-func GetPlatformUsageByGroup(start int64, endExclusive int64) (map[string]*PlatformGroupUsage, error) {
-	groupExpr := "COALESCE(" + platformGroupColumn() + ", '')"
+// platformLogGroupColumn 返回日志库下 group 列的引用形式。日志库可能通过 LOG_SQL_DSN
+// 独立部署，方言与主库不同，所以必须用 logGroupCol，不能借用 commonGroupCol。
+func platformLogGroupColumn() string {
+	if logGroupCol != "" {
+		return logGroupCol
+	}
+	if LOG_DB != nil && LOG_DB.Dialector != nil && LOG_DB.Dialector.Name() == "postgres" {
+		return `"group"`
+	}
+	return "`group`"
+}
+
+// platformGroupHourUsageQuery / platformGroupModelUsageQuery 拆成独立函数，便于
+// 方言测试用 ToSQL 检查日志库的 group 列引用是否走 logGroupCol。
+func platformGroupHourUsageQuery(db *gorm.DB, start int64, endExclusive int64) *gorm.DB {
+	groupExpr := "COALESCE(" + platformLogGroupColumn() + ", '')"
 	hourExpr := "created_at - created_at % 3600"
-	var hourRows []platformGroupHourRow
-	err := LOG_DB.Model(&Log{}).
+	return db.Model(&Log{}).
 		Select(groupExpr+" AS group_name, "+hourExpr+" AS hour_bucket, COUNT(*) AS request_count, "+
 			"COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "+
 			"COALESCE(SUM(completion_tokens), 0) AS completion_tokens").
 		Where("type = ? AND created_at >= ? AND created_at < ?", LogTypeConsume, start, endExclusive).
 		Group(groupExpr + ", hour_bucket").
-		Order("group_name ASC, hour_bucket ASC").
-		Scan(&hourRows).Error
+		Order("group_name ASC, hour_bucket ASC")
+}
+
+func platformGroupModelUsageQuery(db *gorm.DB, start int64, endExclusive int64) *gorm.DB {
+	groupExpr := "COALESCE(" + platformLogGroupColumn() + ", '')"
+	return db.Model(&Log{}).
+		Select(groupExpr+" AS group_name, model_name, COUNT(*) AS request_count, "+
+			"COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "+
+			"COALESCE(SUM(completion_tokens), 0) AS completion_tokens, "+
+			"COALESCE(SUM(prompt_tokens), 0) + COALESCE(SUM(completion_tokens), 0) AS total_tokens").
+		Where("type = ? AND created_at >= ? AND created_at < ? AND model_name <> ''", LogTypeConsume, start, endExclusive).
+		Group(groupExpr + ", model_name").
+		Order("group_name ASC, total_tokens DESC, model_name ASC")
+}
+
+// GetPlatformUsageByGroup 从消费日志实时汇总区间 [start, endExclusive) 内
+// 每个分组的调用次数、token、每日趋势和按总 token 倒序的前 10 个模型。
+//
+// 只统计 type=consume 的日志；日界按北京时间切分，缺失的日期补零。
+func GetPlatformUsageByGroup(start int64, endExclusive int64) (map[string]*PlatformGroupUsage, error) {
+	var hourRows []platformGroupHourRow
+	err := platformGroupHourUsageQuery(LOG_DB, start, endExclusive).Scan(&hourRows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -97,6 +138,7 @@ func GetPlatformUsageByGroup(start int64, endExclusive int64) (map[string]*Platf
 				Group:     row.GroupName,
 				Daily:     []PlatformDailyUsage{},
 				TopModels: []PlatformModelUsage{},
+				AllModels: []PlatformModelUsage{},
 			}
 			byGroup[row.GroupName] = usage
 		}
@@ -105,24 +147,18 @@ func GetPlatformUsageByGroup(start int64, endExclusive int64) (map[string]*Platf
 		usage.CompletionTokens += row.CompletionTokens
 
 		day := time.Unix(row.HourBucket, 0).In(bossDashboardLocation).Format("2006-01-02")
-		dailyByGroup[row.GroupName] = appendPlatformDaily(dailyByGroup[row.GroupName], row, day)
+		dailyByGroup[row.GroupName] = appendPlatformDaily(
+			dailyByGroup[row.GroupName], day, row.RequestCount, row.PromptTokens, row.CompletionTokens)
 	}
 
-	// 先按 (分组, 模型) 聚合，再在 Go 里截取每组的前 10 名：
-	// 这样一次查询就能得到所有分组的 TOP10，不随分组数增加查询次数。
+	// 先按 (分组, 模型) 聚合。AllModels 保留完整结果供多分组再合并；TopModels
+	// 才是本组前 10 名，最多只截一次。
 	var modelRows []platformGroupModelRow
-	err = LOG_DB.Model(&Log{}).
-		Select(groupExpr+" AS group_name, model_name, COUNT(*) AS request_count, "+
-			"COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "+
-			"COALESCE(SUM(completion_tokens), 0) AS completion_tokens, "+
-			"COALESCE(SUM(prompt_tokens), 0) + COALESCE(SUM(completion_tokens), 0) AS total_tokens").
-		Where("type = ? AND created_at >= ? AND created_at < ? AND model_name <> ''", LogTypeConsume, start, endExclusive).
-		Group(groupExpr + ", model_name").
-		Order("group_name ASC, total_tokens DESC, model_name ASC").
-		Scan(&modelRows).Error
+	err = platformGroupModelUsageQuery(LOG_DB, start, endExclusive).Scan(&modelRows).Error
 	if err != nil {
 		return nil, err
 	}
+	hidden := HasHiddenModelNames()
 	for _, row := range modelRows {
 		usage := byGroup[row.GroupName]
 		if usage == nil {
@@ -130,17 +166,23 @@ func GetPlatformUsageByGroup(start int64, endExclusive int64) (map[string]*Platf
 				Group:     row.GroupName,
 				Daily:     []PlatformDailyUsage{},
 				TopModels: []PlatformModelUsage{},
+				AllModels: []PlatformModelUsage{},
 			}
 			byGroup[row.GroupName] = usage
 		}
+		if hidden && IsHiddenModelName(row.ModelName) {
+			continue
+		}
+		item := PlatformModelUsage{
+			ModelName:        row.ModelName,
+			RequestCount:     row.RequestCount,
+			PromptTokens:     row.PromptTokens,
+			CompletionTokens: row.CompletionTokens,
+			TotalTokens:      row.TotalTokens,
+		}
+		usage.AllModels = append(usage.AllModels, item)
 		if len(usage.TopModels) < 10 {
-			usage.TopModels = append(usage.TopModels, PlatformModelUsage{
-				ModelName:        row.ModelName,
-				RequestCount:     row.RequestCount,
-				PromptTokens:     row.PromptTokens,
-				CompletionTokens: row.CompletionTokens,
-				TotalTokens:      row.TotalTokens,
-			})
+			usage.TopModels = append(usage.TopModels, item)
 		}
 	}
 
@@ -156,14 +198,11 @@ func GetPlatformUsageByGroup(start int64, endExclusive int64) (map[string]*Platf
 				usage.Daily = append(usage.Daily, PlatformDailyUsage{Date: date})
 			}
 		}
-		if usage.TopModels == nil {
-			usage.TopModels = []PlatformModelUsage{}
-		}
 	}
 	return byGroup, nil
 }
 
-func appendPlatformDaily(days map[string]*PlatformDailyUsage, row platformGroupHourRow, date string) map[string]*PlatformDailyUsage {
+func appendPlatformDaily(days map[string]*PlatformDailyUsage, date string, requestCount, promptTokens, completionTokens int64) map[string]*PlatformDailyUsage {
 	if days == nil {
 		days = make(map[string]*PlatformDailyUsage)
 	}
@@ -172,10 +211,10 @@ func appendPlatformDaily(days map[string]*PlatformDailyUsage, row platformGroupH
 		daily = &PlatformDailyUsage{Date: date}
 		days[date] = daily
 	}
-	daily.RequestCount += row.RequestCount
-	daily.PromptTokens += row.PromptTokens
-	daily.CompletionTokens += row.CompletionTokens
-	daily.TotalTokens += row.PromptTokens + row.CompletionTokens
+	daily.RequestCount += requestCount
+	daily.PromptTokens += promptTokens
+	daily.CompletionTokens += completionTokens
+	daily.TotalTokens += promptTokens + completionTokens
 	return days
 }
 
@@ -210,34 +249,87 @@ func GetEnabledModelNamesByGroup() (map[string][]string, error) {
 	return modelsByGroup, nil
 }
 
-// GetPlatformTopModelUsage 按模型名汇总 MaaS 消费日志（type=2）的 token，返回
-// 前 limit 个模型。excludeChannelIDs 用于剔除计入火山账户数据的渠道，避免与
-// 火山账户用量重复；传入与全局看板相同的名单即可。
-func GetPlatformTopModelUsage(start int64, endExclusive int64, excludeChannelIDs []int, limit int) ([]PlatformModelUsage, error) {
-	if limit <= 0 {
-		limit = 10
-	}
+// PlatformMaaSUsage 是单次按 (小时, 模型) 聚合得到的 MaaS 平台（已剔除火山渠道）
+// 整体用量。总量、每日、模型分布都来自这一份结果，避免多次查询之间新日志写入
+// 造成 top_models + other 与总量对不上。
+type PlatformMaaSUsage struct {
+	RequestCount     int64                `json:"request_count"`
+	PromptTokens     int64                `json:"prompt_tokens"`
+	CompletionTokens int64                `json:"completion_tokens"`
+	TotalTokens      int64                `json:"total_tokens"`
+	Daily            []PlatformDailyUsage `json:"daily"`
+	Models           []PlatformModelUsage `json:"models"`
+}
+
+// GetPlatformMaaSUsage 汇总 MaaS 平台的消费日志（type=2），并按全局看板的火山
+// 渠道名单剔除已计入火山账户数据的渠道。返回的 Models 已过滤空模型名与隐藏模型，
+// 且按 total_tokens 倒序排好；其他请求没有命名的用量只计入总量，不进入模型榜。
+func GetPlatformMaaSUsage(start int64, endExclusive int64, excludeChannelIDs []int) (*PlatformMaaSUsage, error) {
 	excluded := make([]int, 0, len(excludeChannelIDs))
 	for _, id := range excludeChannelIDs {
 		if id > 0 {
 			excluded = append(excluded, id)
 		}
 	}
+	hourExpr := "created_at - created_at % 3600"
 	query := LOG_DB.Model(&Log{}).
-		Select("model_name, COUNT(*) AS request_count, "+
+		Select(hourExpr+" AS hour_bucket, model_name, COUNT(*) AS request_count, "+
 			"COALESCE(SUM(prompt_tokens), 0) AS prompt_tokens, "+
-			"COALESCE(SUM(completion_tokens), 0) AS completion_tokens, "+
-			"COALESCE(SUM(prompt_tokens), 0) + COALESCE(SUM(completion_tokens), 0) AS total_tokens").
-		Where("type = ? AND created_at >= ? AND created_at < ? AND model_name <> ''", LogTypeConsume, start, endExclusive)
+			"COALESCE(SUM(completion_tokens), 0) AS completion_tokens").
+		Where("type = ? AND created_at >= ? AND created_at < ?", LogTypeConsume, start, endExclusive)
 	if len(excluded) > 0 {
 		query = query.Where("channel_id NOT IN ?", excluded)
 	}
-	models := make([]PlatformModelUsage, 0, limit)
-	if err := query.Group("model_name").
-		Order("total_tokens DESC, model_name ASC").
-		Limit(limit).
-		Scan(&models).Error; err != nil {
+	var rows []platformModelHourRow
+	if err := query.Group(hourExpr + ", model_name").
+		Order("hour_bucket ASC, model_name ASC").
+		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	return models, nil
+
+	out := &PlatformMaaSUsage{}
+	dailyByDate := make(map[string]*PlatformDailyUsage)
+	modelsByName := make(map[string]*PlatformModelUsage)
+	hidden := HasHiddenModelNames()
+	for _, row := range rows {
+		out.RequestCount += row.RequestCount
+		out.PromptTokens += row.PromptTokens
+		out.CompletionTokens += row.CompletionTokens
+		date := time.Unix(row.HourBucket, 0).In(bossDashboardLocation).Format("2006-01-02")
+		dailyByDate = appendPlatformDaily(dailyByDate, date, row.RequestCount, row.PromptTokens, row.CompletionTokens)
+		if row.ModelName == "" || (hidden && IsHiddenModelName(row.ModelName)) {
+			continue
+		}
+		item := modelsByName[row.ModelName]
+		if item == nil {
+			item = &PlatformModelUsage{ModelName: row.ModelName}
+			modelsByName[row.ModelName] = item
+		}
+		item.RequestCount += row.RequestCount
+		item.PromptTokens += row.PromptTokens
+		item.CompletionTokens += row.CompletionTokens
+		item.TotalTokens += row.PromptTokens + row.CompletionTokens
+	}
+	out.TotalTokens = out.PromptTokens + out.CompletionTokens
+
+	dates := BossDateKeys(start, endExclusive)
+	out.Daily = make([]PlatformDailyUsage, 0, len(dates))
+	for _, date := range dates {
+		if daily := dailyByDate[date]; daily != nil {
+			out.Daily = append(out.Daily, *daily)
+		} else {
+			out.Daily = append(out.Daily, PlatformDailyUsage{Date: date})
+		}
+	}
+	out.Models = make([]PlatformModelUsage, 0, len(modelsByName))
+	for _, item := range modelsByName {
+		out.Models = append(out.Models, *item)
+	}
+	sort.Slice(out.Models, func(i, j int) bool {
+		if out.Models[i].TotalTokens != out.Models[j].TotalTokens {
+			return out.Models[i].TotalTokens > out.Models[j].TotalTokens
+		}
+		return out.Models[i].ModelName < out.Models[j].ModelName
+	})
+	return out, nil
 }
