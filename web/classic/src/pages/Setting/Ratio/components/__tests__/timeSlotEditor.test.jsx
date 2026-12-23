@@ -25,21 +25,21 @@ const Harness = ({ onEmit }) => {
 };
 
 describe('TimeSlotEditor 法定节假日开关', () => {
-  it('新建时段默认勾选排除中国法定节假日，取消勾选会写入配置', () => {
+  it('新建时段默认不勾选，按需勾选后写入配置', () => {
     const onEmit = vi.fn();
     render(<Harness onEmit={onEmit} />);
 
     fireEvent.click(screen.getByText('新建时段').closest('button'));
     let cfg = JSON.parse(onEmit.mock.calls.at(-1)[0]);
-    expect(cfg.windows.slot1.exclude_cn_holidays).toBe(true);
+    expect(cfg.windows.slot1.exclude_cn_holidays).toBeUndefined();
 
     const checkbox = screen.getByRole('checkbox', {
       name: '排除中国法定节假日',
     });
-    expect(checkbox).toBeChecked();
+    expect(checkbox).not.toBeChecked();
 
     fireEvent.click(checkbox);
     cfg = JSON.parse(onEmit.mock.calls.at(-1)[0]);
-    expect(cfg.windows.slot1.exclude_cn_holidays).toBe(false);
+    expect(cfg.windows.slot1.exclude_cn_holidays).toBe(true);
   });
 });

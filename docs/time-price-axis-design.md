@@ -975,8 +975,8 @@ option key（`GroupTimeRatio`）里，而 tag 只渲染在行上。行一没，�
 
 DeepSeek 官方口径：**北京时间周一至周五（不含中国法定节假日）09:00-12:00、14:00-18:00 为高峰时段；其余时段，包括周末及中国法定节假日全天均为空闲时段。**
 
-- 配置：`TimeWindow.exclude_cn_holidays`（时段模板的「排除中国法定节假日」勾选项，新建时段默认勾选）。只允许配在「指定时间段」窗口上；补集窗口本身不能勾。
+- 配置：`TimeWindow.exclude_cn_holidays`（时段模板的「排除中国法定节假日」勾选项，**默认不勾**，由运营按需开启；不要把它做成所有新时段的默认——夜间优惠等时段在节假日整体停用反而会多收费）。只允许配在「指定时间段」窗口上；补集窗口本身不能勾。
 - 补集继承：`compileWindows` 会记录补集是否继承了节假日排除（`complementIncludesCNHolidays`）。如果高峰排节假日，补集在节假日必须**全天**生效，否则节假日的高峰钟点会掉回常规价。视图下发 `exclude_cn_holidays` / `includes_cn_holidays` 供前端说明口径。
 - 数据：`setting/ratio_setting/cn_holidays/` 内置 holiday-cn 的年度 JSON（MIT，源自国务院办公厅年度通知），目前覆盖 2026–2027；2028 年安排尚未发布（通常 2027 年 11 月发布）。**只取 `isOffDay: true`**（国务院通知公布的放假日期，含连休周末）；调休上班的周末不算节假日，仍按星期判定为周末空闲。
-- 更新：每年 11 月国务院发布下一年安排后运行 `python3 scripts/update_cn_holidays.py <年份>`（详见 `setting/ratio_setting/cn_holidays/README.md`）。缺少年份时该年不排除任何日期，退化为按星期判定。
+- 更新：每年 11 月国务院发布下一年安排后运行 `python3 scripts/update_cn_holidays.py <年份>`（详见 `setting/ratio_setting/cn_holidays/README.md`）。缺少年份时该年不排除任何日期，退化为按星期判定；启动日志会按 `CNHolidayMissingYears` 提醒缺当年数据，11 月起还会检查下一年。
 - 节假日当天会让窗口在 00:00 翻转，`NextBoundary` 为此加入零点候选并把候选窗口拉长到 31 天（最长春节连休 9 天）；视图的 `NormalApplies` 也单独检查节假日当天的覆盖，避免误删「其余时段」行。

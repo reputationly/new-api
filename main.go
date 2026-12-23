@@ -66,6 +66,12 @@ func main() {
 		common.FatalLog("failed to initialize resources: " + err.Error())
 		return
 	}
+	for _, year := range ratio_setting.CNHolidayMissingYears(time.Now()) {
+		common.SysError(fmt.Sprintf(
+			"中国法定节假日数据缺少 %d 年：该年高峰时段不会被自动排除，请运行 scripts/update_cn_holidays.py 更新",
+			year,
+		))
+	}
 
 	// 额度单位迁移模式：环境与数据库已就绪，只跑迁移并退出——不起 HTTP 服务、
 	// 不起定时任务、不碰渠道缓存，因此也不受 NFS / ffmpeg 等运行时依赖影响。

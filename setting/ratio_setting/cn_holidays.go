@@ -93,6 +93,28 @@ func CNHolidayYears() []int {
 	return append([]int(nil), cnHolidayYears...)
 }
 
+// CNHolidayMissingYears 返回应覆盖但没有内置数据的年份。
+//
+// 当年始终必须覆盖；11 月起还要把下一年算进来——国务院办公厅通常在 11 月
+// 发布下一年的放假安排，没跟上就会把节假日误判成高峰。返回值为升序。
+func CNHolidayMissingYears(at time.Time) []int {
+	wanted := []int{at.Year()}
+	if at.Month() >= time.November {
+		wanted = append(wanted, at.Year()+1)
+	}
+	covered := make(map[int]bool, len(cnHolidayYears))
+	for _, year := range cnHolidayYears {
+		covered[year] = true
+	}
+	missing := make([]int, 0, len(wanted))
+	for _, year := range wanted {
+		if !covered[year] {
+			missing = append(missing, year)
+		}
+	}
+	return missing
+}
+
 // isCNHolidayDate 判断 at 在 loc 下的日历日是否是中国法定节假日/连休放假日期。
 // 窗口自己的时区决定「哪一天」：默认 Asia/Shanghai 与官方口径一致。
 func isCNHolidayDate(at time.Time, loc *time.Location) bool {

@@ -679,53 +679,84 @@ func checkWindowOverlap(windows, raw map[string]TimeWindow, group, pattern strin
 		start, end int // 分钟，[start, end)
 		window     string
 	}
-	var spans []span
-	for _, rule := range list {
-		win := windows[rule.Window]
-		for _, seg := range win.normalizedSegments() {
-			startMin, err := parseClock(seg.Start)
-			if err != nil {
-				continue // 已被 validateSegments 拦过，这里只为不 panic
-			}
-			endMin, err := parseClockAllowEndOfDay(seg.End)
-			if err != nil {
-				continue
-			}
-			days := seg.Days
-			if len(days) == 0 {
-				days = []int{0, 1, 2, 3, 4, 5, 6}
-			}
-			for _, day := range days {
-				if startMin < endMin {
-					spans = append(spans, span{day, startMin, endMin, rule.Window})
+	// buildSpans 只看按周模式；onCNHoliday 时再套用节假日状态：
+	// 排除节假日的窗口停用，其补集全天生效。缺了这层会把「不排节假日的高峰
+	// + 排节假日高峰的其余时间」放过去——它们在普通日不重叠，到节假日才重叠。
+	buildSpans := func(onCNHoliday bool) []span {
+		var spans []span
+		for _, rule := range list {
+			win := windows[rule.Window]
+			if onCNHoliday {
+				if win.ExcludeCNHolidays {
 					continue
 				}
-				// 跨午夜：拆成起始日的 [start, 1440) 与次日的 [0, end)
-				spans = append(spans, span{day, startMin, 24 * 60, rule.Window})
-				spans = append(spans, span{(day + 1) % 7, 0, endMin, rule.Window})
+				if win.complementIncludesCNHolidays {
+					for day := 0; day < 7; day++ {
+						spans = append(spans, span{day, 0, 24 * 60, rule.Window})
+					}
+					continue
+				}
+			}
+			for _, seg := range win.normalizedSegments() {
+				startMin, err := parseClock(seg.Start)
+				if err != nil {
+					continue // 已被 validateSegments 拦过，这里只为不 panic
+				}
+				endMin, err := parseClockAllowEndOfDay(seg.End)
+				if err != nil {
+					continue
+				}
+				days := seg.Days
+				if len(days) == 0 {
+					days = []int{0, 1, 2, 3, 4, 5, 6}
+				}
+				for _, day := range days {
+					if startMin < endMin {
+						spans = append(spans, span{day, startMin, endMin, rule.Window})
+						continue
+					}
+					// 跨午夜：拆成起始日的 [start, 1440) 与次日的 [0, end)
+					spans = append(spans, span{day, startMin, 24 * 60, rule.Window})
+					spans = append(spans, span{(day + 1) % 7, 0, endMin, rule.Window})
+				}
 			}
 		}
+		return spans
 	}
-	for i := 0; i < len(spans); i++ {
-		for j := i + 1; j < len(spans); j++ {
-			a, b := spans[i], spans[j]
-			if a.day != b.day || a.window == b.window {
-				continue
-			}
-			if a.start < b.end && b.start < a.end {
-				// 「其余时间」是补集，天然覆盖其它所有时段：一旦同时存在就必然重叠。
-				// 这条最容易撞上，所以单独给一句能照着做的提示。
-				aIsComp := strings.TrimSpace(raw[a.window].ExcludeOf) != ""
-				bIsComp := strings.TrimSpace(raw[b.window].ExcludeOf) != ""
-				if aIsComp || bIsComp {
-					comp, other := a.window, b.window
-					if bIsComp {
-						comp, other = b.window, a.window
-					}
-					return fmt.Errorf("group %s time rule %q: window %q is the complement (rest-of-time) and covers %q; remove the other windows or narrow the complement", group, pattern, comp, other)
+	check := func(spans []span, onCNHoliday bool) error {
+		for i := 0; i < len(spans); i++ {
+			for j := i + 1; j < len(spans); j++ {
+				a, b := spans[i], spans[j]
+				if a.day != b.day || a.window == b.window {
+					continue
 				}
-				return fmt.Errorf("group %s time rule %q: windows %q and %q overlap", group, pattern, a.window, b.window)
+				if a.start < b.end && b.start < a.end {
+					if onCNHoliday {
+						return fmt.Errorf("group %s time rule %q: windows %q and %q overlap on Chinese statutory holidays; adjust the holiday-excluded window or the complement window", group, pattern, a.window, b.window)
+					}
+					// 「其余时间」是补集，与其它窗口冲突时单独给一句能照着做的提示。
+					aIsComp := strings.TrimSpace(raw[a.window].ExcludeOf) != ""
+					bIsComp := strings.TrimSpace(raw[b.window].ExcludeOf) != ""
+					if aIsComp || bIsComp {
+						comp, other := a.window, b.window
+						if bIsComp {
+							comp, other = b.window, a.window
+						}
+						return fmt.Errorf("group %s time rule %q: window %q is the complement (rest-of-time) and covers %q; remove the other windows or narrow the complement", group, pattern, comp, other)
+					}
+					return fmt.Errorf("group %s time rule %q: windows %q and %q overlap", group, pattern, a.window, b.window)
+				}
 			}
+		}
+		return nil
+	}
+	if err := check(buildSpans(false), false); err != nil {
+		return err
+	}
+	for _, rule := range list {
+		win := windows[rule.Window]
+		if win.ExcludeCNHolidays || win.complementIncludesCNHolidays {
+			return check(buildSpans(true), true)
 		}
 	}
 	return nil

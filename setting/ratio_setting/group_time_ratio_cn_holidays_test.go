@@ -10,7 +10,9 @@ import (
 // 内置数据必须覆盖官方已经发布的年份，且只收「放假日期」——
 // 调休上班的周末不是节假日，不能因为补班把周六算成工作日高峰。
 func TestCNHolidayDataset(t *testing.T) {
-	require.Equal(t, []int{2026, 2027}, CNHolidayYears())
+	years := CNHolidayYears()
+	require.Contains(t, years, 2026)
+	require.Contains(t, years, 2027, "新增 2028 等年份后这里仍必须通过，不能写死年份列表")
 	for _, date := range []string{
 		"2026-02-23", "2026-09-25", "2026-10-01", "2027-02-05",
 	} {
@@ -23,6 +25,17 @@ func TestCNHolidayDataset(t *testing.T) {
 	} {
 		require.NotContains(t, cnHolidayDates, date)
 	}
+}
+
+func TestCNHolidayMissingYears(t *testing.T) {
+	require.Empty(t, CNHolidayMissingYears(time.Date(2026, time.October, 15, 0, 0, 0, 0, time.UTC)),
+		"10 月只要求当年：2026 已在内置数据里")
+	require.Empty(t, CNHolidayMissingYears(time.Date(2026, time.November, 15, 0, 0, 0, 0, time.UTC)),
+		"11 月起同时检查下一年：2027 已在内置数据里")
+	require.Equal(t, []int{9998, 9999}, CNHolidayMissingYears(time.Date(9998, time.November, 15, 0, 0, 0, 0, time.UTC)),
+		"11 月起当年和下一年的缺失都要报出来")
+	require.Equal(t, []int{9998}, CNHolidayMissingYears(time.Date(9998, time.October, 15, 0, 0, 0, 0, time.UTC)),
+		"10 月不催下一年")
 }
 
 func peakWindow(excludeCNHolidays bool) TimeWindow {
@@ -211,4 +224,26 @@ func TestCheckGroupTimeRatio_RejectsHolidayExclusionOnComplement(t *testing.T) {
 	}`
 	err := CheckGroupTimeRatio(cfg)
 	require.ErrorContains(t, err, "exclude_cn_holidays is not allowed on a complement window")
+}
+
+// 「不排节假日的高峰」+「排节假日高峰的其余时间」在普通日不重叠，到节假日
+// 补集全天生效时才重叠。按周模式的校验会放过它，必须按节假日状态再查一遍。
+func TestCheckGroupTimeRatio_RejectsHolidayOnlyOverlap(t *testing.T) {
+	cfg := `{
+		"windows": {
+		  "peak_plain": {"label":"高峰时段-不排除节假日","segments":[
+		    {"start":"09:00","end":"12:00","days":[1,2,3,4,5]}]},
+		  "peak_excl": {"label":"高峰时段-排除节假日","exclude_cn_holidays":true,"segments":[
+		    {"start":"09:00","end":"12:00","days":[1,2,3,4,5]}]},
+		  "off_excl": {"label":"空闲时段","exclude_of":"peak_excl"}
+		},
+		"rules": {"*": {"m": [
+		  {"window":"peak_plain","prices":{"input":2}},
+		  {"window":"off_excl","prices":{"input":1}}
+		]}}
+	}`
+	err := CheckGroupTimeRatio(cfg)
+	require.ErrorContains(t, err, "overlap on Chinese statutory holidays")
+	require.Contains(t, err.Error(), "peak_plain")
+	require.Contains(t, err.Error(), "off_excl")
 }

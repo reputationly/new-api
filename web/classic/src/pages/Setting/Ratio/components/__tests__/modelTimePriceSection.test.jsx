@@ -78,4 +78,24 @@ describe('ModelTimePriceSection', () => {
     expect(container.textContent).toContain('按次价');
     expect(container.textContent).not.toContain('缓存命中');
   });
+
+  it('时段摘要标出排除法定节假日与补集继承的节假日口径', () => {
+    render(
+      <ModelTimePriceSection
+        modelName='m1'
+        windows={{
+          ...windows,
+          peak: { ...windows.peak, exclude_cn_holidays: true },
+        }}
+        rules={[
+          { window: 'peak', prices: { input: 2, output: 8, cache: 0.04 } },
+          { window: 'offpeak', prices: { input: 1, output: 4, cache: 0.02 } },
+        ]}
+        base={{ input: 2, output: 8, cache: 0.04 }}
+        onChange={() => {}}
+      />,
+    );
+    expect(screen.getByText(/不含中国法定节假日/)).toBeTruthy();
+    expect(screen.getByText(/以外.*含中国法定节假日/)).toBeTruthy();
+  });
 });

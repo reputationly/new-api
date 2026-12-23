@@ -137,7 +137,6 @@ const TimeSlotEditor = ({ value, onChange }) => {
       [key]: {
         label: t('新时段'),
         segments: [{ start: '09:00', end: '12:00', days: [] }],
-        exclude_cn_holidays: true,
       },
     };
     emit(next);
@@ -286,7 +285,6 @@ const TimeSlotEditor = ({ value, onChange }) => {
                       }
                       updateSlot(slot.key, {
                         exclude_of: undefined,
-                        exclude_cn_holidays: true,
                         segments:
                           slot.segments.length > 0
                             ? slot.segments
