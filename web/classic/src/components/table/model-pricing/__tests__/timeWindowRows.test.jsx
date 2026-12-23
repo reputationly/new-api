@@ -267,6 +267,38 @@ describe('buildTimeWindowRows', () => {
     ]);
   });
 
+  it('高峰排除法定节假日、补集继承该口径时，两行都标出来', () => {
+    const rows = build({
+      active: true,
+      best_ratio: 0.25,
+      normal_ratio: 0.5,
+      normal_applies: false,
+      windows: [
+        {
+          label: '高峰时段',
+          segments: [
+            { start: '09:00', end: '12:00', days: [1, 2, 3, 4, 5] },
+            { start: '14:00', end: '18:00', days: [1, 2, 3, 4, 5] },
+          ],
+          exclude_cn_holidays: true,
+          ratio: 1,
+          active: false,
+        },
+        {
+          label: '空闲时段',
+          complement_of: '高峰时段',
+          includes_cn_holidays: true,
+          ratio: 0.5,
+          active: true,
+        },
+      ],
+    });
+    expect(rows.map((r) => r.range)).toEqual([
+      '高峰时段 工作日 09:00-12:00、14:00-18:00（不含中国法定节假日）',
+      '空闲时段 除「高峰时段」以外（含中国法定节假日）',
+    ]);
+  });
+
   // 高峰+空闲并集覆盖整周时，「其余时段」永远不会命中——死行不展示。
   // 反之只配补集规则时被排除的时段落在常规价上，那行必须留着。
   it('normal_applies=false 时省略「其余时段」行，缺省字段仍保留', () => {

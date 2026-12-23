@@ -2,6 +2,7 @@ import React, { useCallback, useMemo } from 'react';
 import {
   Button,
   Card,
+  Checkbox,
   Input,
   Select,
   Space,
@@ -21,7 +22,7 @@ const { Text } = Typography;
 // 旧版「一个模板只能一段」迫使运营把空闲拆成夜间/午休/周末三条，既繁琐又容易漏。
 //
 // 数据形状（与 setting/ratio_setting/group_time_ratio.go 一致）：
-//   windows: { key: { label, tz, segments:[{start,end,days}], exclude_of } }
+//   windows: { key: { label, tz, segments:[{start,end,days}], exclude_of, exclude_cn_holidays } }
 // 历史单段格式（start/end/days）仍可读入，编辑后统一写成 segments。
 
 export const DAY_PRESETS = [
@@ -136,6 +137,7 @@ const TimeSlotEditor = ({ value, onChange }) => {
       [key]: {
         label: t('新时段'),
         segments: [{ start: '09:00', end: '12:00', days: [] }],
+        exclude_cn_holidays: true,
       },
     };
     emit(next);
@@ -278,11 +280,13 @@ const TimeSlotEditor = ({ value, onChange }) => {
                         updateSlot(slot.key, {
                           exclude_of: other ? other.key : '',
                           segments: undefined,
+                          exclude_cn_holidays: false,
                         });
                         return;
                       }
                       updateSlot(slot.key, {
                         exclude_of: undefined,
+                        exclude_cn_holidays: true,
                         segments:
                           slot.segments.length > 0
                             ? slot.segments
@@ -316,6 +320,26 @@ const TimeSlotEditor = ({ value, onChange }) => {
                     </Space>
                   ) : null}
                 </Space>
+
+                {isExclude ? null : (
+                  <Space wrap>
+                    <Checkbox
+                      checked={Boolean(slot.exclude_cn_holidays)}
+                      onChange={(event) =>
+                        updateSlot(slot.key, {
+                          exclude_cn_holidays: event.target.checked,
+                        })
+                      }
+                    >
+                      {t('排除中国法定节假日')}
+                    </Checkbox>
+                    <Text size='small' type='tertiary'>
+                      {t(
+                        '勾选后，国务院公布的放假日期全天不按本时段计费；调休上班的周末仍按星期判断',
+                      )}
+                    </Text>
+                  </Space>
+                )}
 
                 {isExclude ? null : (
                   <div style={{ width: '100%' }}>

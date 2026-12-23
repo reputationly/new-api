@@ -270,3 +270,48 @@ func TestModelPriceHelperPerCallTimeFactorIndependentOfInput(t *testing.T) {
 	require.Equal(t, 200_000_000, priceData.Quota,
 		"按次价应等于时段绝对价目 × 分组倍率，input 系数不得渗透")
 }
+
+// 倍率路径（非按次）的时段价：预扣额度与补齐倍率必须按分量吃掉 TimeFactors。
+// 常规输入 2 / 输出 ×4 / 缓存比 .02；时段绝对价目 输入 1 / 输出 7 / 缓存 .02：
+// input 系数 .5、output 系数 .875、cache 系数 .5。只乘 input 系数会让输出价变成 4×.5=2，
+// 而运营填的是 7；校验 completionRatio 7、cacheRatio .02 与预扣金额一起锁死。
+func TestModelPriceHelperTokenPathAppliesTimeFactors(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ratio_setting.InitRatioSettings()
+
+	const modelName = "token-timefactor-test"
+	savedModelRatio := ratio_setting.ModelRatio2JSONString()
+	savedCompletionRatio := ratio_setting.CompletionRatio2JSONString()
+	savedCacheRatio := ratio_setting.CacheRatio2JSONString()
+	t.Cleanup(func() {
+		_ = ratio_setting.UpdateModelRatioByJSONString(savedModelRatio)
+		_ = ratio_setting.UpdateCompletionRatioByJSONString(savedCompletionRatio)
+		_ = ratio_setting.UpdateCacheRatioByJSONString(savedCacheRatio)
+		_ = ratio_setting.UpdateGroupTimeRatioByJSONString(`{}`)
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"`+modelName+`":2}`))
+	require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(`{"`+modelName+`":4}`))
+	require.NoError(t, ratio_setting.UpdateCacheRatioByJSONString(`{"`+modelName+`":0.02}`))
+	seedAlwaysOnWindow(t, modelName, `{"input":1,"output":7,"cache":0.02}`)
+
+	ctx, _ := gin.CreateTestContext(nil)
+	info := &relaycommon.RelayInfo{
+		OriginModelName: modelName,
+		UserGroup:       "default",
+		UsingGroup:      "default",
+	}
+	priceData, err := ModelPriceHelper(ctx, info, 1_000_000, &types.TokenCountMeta{})
+	require.NoError(t, err)
+	require.Equal(t, "peak", priceData.GroupRatioInfo.TimeWindow)
+	require.InDelta(t, 0.5, priceData.GroupRatioInfo.TimeFactors["input"], 1e-9)
+	require.InDelta(t, 0.875, priceData.GroupRatioInfo.TimeFactors["output"], 1e-9)
+	require.InDelta(t, 2.0, priceData.ModelRatio, 1e-9, "ModelRatio 保持常规基准值")
+	require.InDelta(t, 7.0, priceData.CompletionRatio, 1e-9,
+		"输出单价 4×2×.875 = 7，差额必须折进 CompletionRatio")
+	require.InDelta(t, 0.02, priceData.CacheRatio, 1e-9)
+	require.InDelta(t, 0.5, priceData.GroupRatioInfo.GroupRatio, 1e-9,
+		"GroupRatio 已含 input 时段系数")
+
+	wantPreConsume := int(math.Round(1_000_000 * 2 * 0.5 * float64(common.QuotaPerMillionTokens)))
+	require.Equal(t, wantPreConsume, priceData.QuotaToPreConsume)
+}

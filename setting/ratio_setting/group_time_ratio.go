@@ -82,6 +82,14 @@ type TimeWindow struct {
 	Segments []TimeSegment `json:"segments,omitempty"`
 	// ExcludeOf 非空表示「其余时间」：本时段 = 目标时段之外的全部时间。
 	ExcludeOf string `json:"exclude_of,omitempty"`
+	// ExcludeCNHolidays 为 true 表示本时段在国务院公布的放假日期全天不生效。
+	// 放假日期取 holiday-cn 的 isOffDay（含连休周末），**不含调休上班日**：
+	// 调休上班的周末仍按 Days 判定，不会因为「补班」变成工作日高峰。
+	ExcludeCNHolidays bool `json:"exclude_cn_holidays,omitempty"`
+	// complementIncludesCNHolidays 是加载期由 compileWindows 推导出的：
+	// 被排除的时段若排除节假日，本补集在节假日当天必须全天生效，否则
+	// 「高峰不含节假日 + 空闲=其余时间」会在节假日的高峰钟点掉回常规价。
+	complementIncludesCNHolidays bool
 }
 
 // normalizedSegments 返回该时段的显式区间列表（把历史单段格式也算进来）。
@@ -561,6 +569,9 @@ func CheckGroupTimeRatio(jsonStr string) error {
 		if strings.TrimSpace(key) == "" {
 			return fmt.Errorf("time window has an empty key")
 		}
+		if win.ExcludeCNHolidays && strings.TrimSpace(win.ExcludeOf) != "" {
+			return fmt.Errorf("time window %q: exclude_cn_holidays is not allowed on a complement window", key)
+		}
 		if strings.TrimSpace(win.ExcludeOf) != "" {
 			// 补集时段：自身不带区间，只校验引用
 			ref, ok := cfg.Windows[win.ExcludeOf]
@@ -887,6 +898,15 @@ func (w TimeWindow) location() *time.Location {
 // 的组合在周六 00:00 突然断档，而配置上完全看不出来。
 func (w TimeWindow) ActiveAt(at time.Time) bool {
 	loc := w.location()
+	if (w.ExcludeCNHolidays || w.complementIncludesCNHolidays) && isCNHolidayDate(at, loc) {
+		// 补集继承被排除时段的节假日排除：「其余时间」在节假日全天生效。
+		if w.complementIncludesCNHolidays {
+			return true
+		}
+		if w.ExcludeCNHolidays {
+			return false
+		}
+	}
 	for _, seg := range w.normalizedSegments() {
 		if segmentActive(seg, loc, at) {
 			return true
@@ -897,9 +917,10 @@ func (w TimeWindow) ActiveAt(at time.Time) bool {
 
 // NextBoundary 返回 at 之后窗口生效状态下一次翻转的时刻。
 //
-// 状态只可能在 start / end 这两个钟点上翻转，所以枚举未来 8 天的候选时刻、取第一个
-// 与当前状态不同的即可——不需要逐分钟推进，也不需要为跨午夜和 Days 过滤各写一套
-// 边界推导（那正是最容易算错、且错了看不出来的地方）。
+// 状态只可能在 start / end 这两个钟点上翻转，所以枚举候选时刻、取第一个与当前
+// 状态不同的即可——不需要逐分钟推进，也不需要为跨午夜和 Days 过滤各写一套边界
+// 推导（那正是最容易算错、且错了看不出来的地方）。启用节假日日历的窗口还会在
+// 每天 00:00 翻转（节假日全天停用/补集全天生效），并需要看得更远以跨过长假。
 func (w TimeWindow) NextBoundary(at time.Time) (time.Time, bool) {
 	segs := w.normalizedSegments()
 	if len(segs) == 0 {
@@ -911,6 +932,11 @@ func (w TimeWindow) NextBoundary(at time.Time) (time.Time, bool) {
 	midnight := time.Date(local.Year(), local.Month(), local.Day(), 0, 0, 0, 0, loc)
 
 	// 多段时把所有段的起止钟点都当候选：状态只可能在某个段的 start/end 翻转。
+	daysAhead := 8
+	usesCNHolidayCalendar := w.ExcludeCNHolidays || w.complementIncludesCNHolidays
+	if usesCNHolidayCalendar {
+		daysAhead = 31
+	}
 	candidates := make([]time.Time, 0, 18*len(segs))
 	for _, seg := range segs {
 		startMin, err := parseClock(seg.Start)
@@ -921,12 +947,18 @@ func (w TimeWindow) NextBoundary(at time.Time) (time.Time, bool) {
 		if err != nil {
 			continue
 		}
-		for d := 0; d <= 8; d++ {
+		for d := 0; d <= daysAhead; d++ {
 			base := midnight.AddDate(0, 0, d)
 			candidates = append(candidates,
 				base.Add(time.Duration(startMin)*time.Minute),
 				base.Add(time.Duration(endMin)*time.Minute),
 			)
+		}
+	}
+	if usesCNHolidayCalendar {
+		// 节假日从当天 00:00 开始、到次日 00:00 结束，翻转点不落在 HH:MM 段边界上。
+		for d := 0; d <= daysAhead; d++ {
+			candidates = append(candidates, midnight.AddDate(0, 0, d))
 		}
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].Before(candidates[j]) })
@@ -955,8 +987,12 @@ type TimeWindowView struct {
 	// ComplementOf 非空表示该档位是「其余时间」补集窗口，值为被排除窗口的
 	// 展示名（label 或键名）。补集展开后的 Segments 对用户没有信息量——
 	// 它只是「X 以外」的另一种写法——展示层应渲染成「除「X」以外」一行。
-	ComplementOf string  `json:"complement_of,omitempty"`
-	Value        float64 `json:"value"` // 配置值（取代模型折扣的那个系数）
+	ComplementOf string `json:"complement_of,omitempty"`
+	// ExcludeCNHolidays 表示该时段在法定节假日全天停用（配置值）。
+	ExcludeCNHolidays bool `json:"exclude_cn_holidays,omitempty"`
+	// IncludesCNHolidays 表示补集因被排除时段排除节假日而在节假日全天生效（推导值）。
+	IncludesCNHolidays bool    `json:"includes_cn_holidays,omitempty"`
+	Value              float64 `json:"value"` // 配置值（取代模型折扣的那个系数）
 	// Ratio 是该时段的**最终倍率**，与 group_model_ratio 下发的终值同口径，可以直接
 	// 比较。前端要显示「空闲时段 5.6 折」必须用它——光有 Value 拼不出来，而让前端自己
 	// 乘一遍分组基础倍率，等于把解析逻辑抄一份到前端。
@@ -1066,7 +1102,11 @@ func ResolveTimeRatioView(usingGroup, modelName string, at time.Time, res RatioR
 	bestValue := math.Inf(1)
 	bestRatio := math.Inf(1)
 	chargedValue := math.Inf(1)
-	var allSegs []TimeSegment
+	var (
+		allSegs      []TimeSegment
+		holidaySegs  []TimeSegment // 节假日当天仍会生效的区间（用于判断是否还有「其余时段」）
+		holidayAware bool
+	)
 	for _, rule := range list {
 		win, ok := windows[rule.Window]
 		if !ok {
@@ -1084,6 +1124,16 @@ func ResolveTimeRatioView(usingGroup, modelName string, at time.Time, res RatioR
 		// 单段时回填旧字段，多段只能靠 Segments 表达。
 		segs := append([]TimeSegment(nil), win.Segments...)
 		allSegs = append(allSegs, segs...)
+		if win.ExcludeCNHolidays || win.complementIncludesCNHolidays {
+			holidayAware = true
+		}
+		switch {
+		case win.complementIncludesCNHolidays:
+			// 被排除时段在节假日停用 → 补集在节假日全天生效。
+			holidaySegs = append(holidaySegs, TimeSegment{Start: "00:00", End: "24:00"})
+		case !win.ExcludeCNHolidays:
+			holidaySegs = append(holidaySegs, segs...)
+		}
 		wv := TimeWindowView{
 			Label:                win.displayName(rule.Window),
 			Segments:             segs,
@@ -1093,6 +1143,8 @@ func ResolveTimeRatioView(usingGroup, modelName string, at time.Time, res RatioR
 			InputDirectoryRatio:  base * inFactor,
 			OutputDirectoryRatio: base * outFactor,
 			DiscountRatio:        discountRatio,
+			ExcludeCNHolidays:    win.ExcludeCNHolidays,
+			IncludesCNHolidays:   win.complementIncludesCNHolidays,
 		}
 		// 补集窗口（compileWindows 保留了 ExcludeOf）：把「除「X」以外」
 		// 的参照名解析出来，前端据此渲染单行而不是铺开展开后的多段。
@@ -1176,10 +1228,21 @@ func ResolveTimeRatioView(usingGroup, modelName string, at time.Time, res RatioR
 	// 常规价永远不会命中，那一行就是死信息。complementSegments 求出的
 	// 正是「这些段之外的全部时间」，为空即全覆盖；算不出来时保守地保留
 	// 该行（宁可多显示一行，也不能让用户看不到常规价的存在）。
+	// 节假日会停用「排除节假日」的窗口：必须单独确认节假日当天也被其它档
+	// 覆盖（例如高峰排节假日 + 空闲=其余时间），否则常规价会在节假日命中。
 	view.NormalApplies = true
 	if len(allSegs) > 0 {
 		if free, err := complementSegments(allSegs); err == nil && len(free) == 0 {
 			view.NormalApplies = false
+			if holidayAware {
+				holidayCovered := false
+				if len(holidaySegs) > 0 {
+					if freeHoliday, err := complementSegments(holidaySegs); err == nil && len(freeHoliday) == 0 {
+						holidayCovered = true
+					}
+				}
+				view.NormalApplies = !holidayCovered
+			}
 		}
 	}
 	if !until.IsZero() {
@@ -1245,8 +1308,12 @@ func compileWindows(windows map[string]TimeWindow) (map[string]TimeWindow, error
 			copyWin.Segments = win.normalizedSegments()
 			copyWin.Start, copyWin.End = "", ""
 			copyWin.Days = nil
+			copyWin.complementIncludesCNHolidays = false
 			out[key] = copyWin
 			continue
+		}
+		if win.ExcludeCNHolidays {
+			return nil, fmt.Errorf("window %q: exclude_cn_holidays is not allowed on a complement window", key)
 		}
 		ref, ok := windows[win.ExcludeOf]
 		if !ok {
@@ -1260,10 +1327,11 @@ func compileWindows(windows map[string]TimeWindow) (map[string]TimeWindow, error
 			return nil, fmt.Errorf("window %q: %w", key, err)
 		}
 		out[key] = TimeWindow{
-			Label:     win.Label,
-			TZ:        win.TZ,
-			Segments:  segs,
-			ExcludeOf: win.ExcludeOf, // 展示层要还原「除「X」以外」的写法
+			Label:                        win.Label,
+			TZ:                           win.TZ,
+			Segments:                     segs,
+			ExcludeOf:                    win.ExcludeOf, // 展示层要还原「除「X」以外」的写法
+			complementIncludesCNHolidays: ref.ExcludeCNHolidays,
 		}
 	}
 	return out, nil

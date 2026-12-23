@@ -165,25 +165,33 @@ export const formatWindowSegments = (win) => {
   // 补集窗口（「其余时间」）：后端把它展开成的多段只是「除 X 以外」的
   // 实现细节，渲染出来既长又读不出配置意图，统一收成一行参照描述。
   if (win?.complement_of) {
-    return `除「${win.complement_of}」以外`;
+    const suffix = win?.includes_cn_holidays ? '（含中国法定节假日）' : '';
+    return `除「${win.complement_of}」以外${suffix}`;
   }
   const segs = windowSegments(win);
   if (segs.length === 0) return '';
+  const holidaySuffix = win?.exclude_cn_holidays
+    ? '（不含中国法定节假日）'
+    : '';
   const dayKey = (s) =>
     JSON.stringify([...(s.days || [])].sort((a, b) => a - b));
   const ranges = segs.map((s) => formatWindowRange(s));
   if (new Set(segs.map(dayKey)).size === 1) {
-    return [formatWindowDays(segs[0].days), ranges.join('、')]
-      .filter(Boolean)
-      .join(' ');
-  }
-  return segs
-    .map((s) =>
-      [formatWindowDays(s.days), formatWindowRange(s)]
+    return (
+      [formatWindowDays(segs[0].days), ranges.join('、')]
         .filter(Boolean)
-        .join(' '),
-    )
-    .join('、');
+        .join(' ') + holidaySuffix
+    );
+  }
+  return (
+    segs
+      .map((s) =>
+        [formatWindowDays(s.days), formatWindowRange(s)]
+          .filter(Boolean)
+          .join(' '),
+      )
+      .join('、') + holidaySuffix
+  );
 };
 
 /**
