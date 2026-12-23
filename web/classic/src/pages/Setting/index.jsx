@@ -35,6 +35,7 @@ import {
   Server,
   Activity,
   HardDrive,
+  KeyRound,
 } from 'lucide-react';
 
 import SystemSetting from '../../components/settings/SystemSetting';
@@ -51,6 +52,7 @@ import PaymentSetting from '../../components/settings/PaymentSetting';
 import ModelDeploymentSetting from '../../components/settings/ModelDeploymentSetting';
 import PerformanceSetting from '../../components/settings/PerformanceSetting';
 import MediaStorageSetting from '../../components/settings/MediaStorageSetting';
+import PlatformOverviewKeys from '../../components/settings/PlatformOverviewKeys';
 
 const Setting = () => {
   const { t } = useTranslation();
@@ -172,6 +174,16 @@ const Setting = () => {
       ),
       content: <SystemSetting />,
       itemKey: 'system',
+    });
+    panes.push({
+      tab: (
+        <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}>
+          <KeyRound size={18} />
+          {t('平台只读 Key')}
+        </span>
+      ),
+      content: <PlatformOverviewKeys />,
+      itemKey: 'platform-overview-keys',
     });
     panes.push({
       tab: (
