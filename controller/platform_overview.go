@@ -14,8 +14,8 @@ import (
 // platformOverviewResponse 是管理员查看平台整体数据用的汇总结构。
 //
 // 顶层 model_count/models/request_count/total_tokens/daily/top_models 都是 group
-// 指定分组（默认 default，可传多个分组）的合并口径；groups 给出所有分组的同级用量。
-// 多个分组合并时：用量与每日直接相加，models 取并集，top_models 按模型名合并后
+// 指定分组（默认 default，可传多个分组）的合并口径。多个分组合并时：用量与每日
+// 直接相加，models 取并集，top_models 按模型名合并后
 // 再取前 10。UserCount 是未删除用户总数（含管理员和子账户），EnterpriseCount 是
 // 企业认证审核通过数，这两个计数保持平台全量口径，不随 group 过滤。调用次数/token
 // 只统计消费日志（type=2），区间默认最近 30 天。
@@ -32,7 +32,6 @@ type platformOverviewResponse struct {
 	Daily            []model.PlatformDailyUsage `json:"daily"`
 	TopModels        []model.PlatformModelUsage `json:"top_models"`
 	Models           []string                   `json:"models"`
-	Groups           []model.PlatformGroupUsage `json:"groups"`
 	Global           *platformGlobalUsage       `json:"global"`
 	GeneratedAt      int64                      `json:"generated_at"`
 }
@@ -56,9 +55,8 @@ type platformGlobalUsage struct {
 // GetPlatformOverview 管理端平台概览。
 // GET /api/platform/overview?group=default,vip&start_date=YYYY-MM-DD&end_date=YYYY-MM-DD
 // group 默认 default；支持逗号分隔或多个同名参数（?group=default&group=vip）。
-// 顶层模型数、模型列表、用量、每日趋势、TOP10 均为所选分组合并后的口径，
-// groups 字段另给出所有分组的同级用量供查看其他分组。日期按北京时间，默认最近
-// 30 天（含当天），跨度上限 92 天。
+// 顶层模型数、模型列表、用量、每日趋势、TOP10 均为所选分组合并后的口径。
+// 日期按北京时间，默认最近 30 天（含当天），跨度上限 92 天。
 func GetPlatformOverview(c *gin.Context) {
 	dateRange, start, endExclusive, ok := parseBossDashboardRange(c)
 	if !ok {
@@ -82,29 +80,6 @@ func GetPlatformOverview(c *gin.Context) {
 		if _, ok := usageByGroup[group]; !ok {
 			usageByGroup[group] = newEmptyPlatformGroupUsage(group, start, endExclusive)
 		}
-	}
-
-	groupNames := make([]string, 0, len(usageByGroup)+len(modelsByGroup))
-	seenGroups := make(map[string]struct{}, len(usageByGroup)+len(modelsByGroup))
-	for name := range usageByGroup {
-		seenGroups[name] = struct{}{}
-		groupNames = append(groupNames, name)
-	}
-	for name := range modelsByGroup {
-		if _, ok := seenGroups[name]; ok {
-			continue
-		}
-		groupNames = append(groupNames, name)
-	}
-	sort.Strings(groupNames)
-	groups := make([]model.PlatformGroupUsage, 0, len(groupNames))
-	for _, name := range groupNames {
-		usage := usageByGroup[name]
-		if usage == nil {
-			usage = newEmptyPlatformGroupUsage(name, start, endExclusive)
-		}
-		usage.ModelCount = len(modelsByGroup[name])
-		groups = append(groups, *usage)
 	}
 
 	// 合并所选分组：用量与每日直接相加，models 取并集，TOP10 按模型名合并。
@@ -201,7 +176,6 @@ func GetPlatformOverview(c *gin.Context) {
 		Daily:            daily,
 		TopModels:        topModels,
 		Models:           models,
-		Groups:           groups,
 		Global:           globalUsage,
 		GeneratedAt:      common.GetTimestamp(),
 	})

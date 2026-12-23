@@ -141,26 +141,8 @@ func TestGetPlatformOverviewAggregatesUsage(t *testing.T) {
 		ModelName: "model-a", RequestCount: 2, PromptTokens: 150, CompletionTokens: 30, TotalTokens: 180,
 	}, data.TopModels[1])
 
-	// 其他分组的用量也随 groups 返回，每组带模型数、每日趋势和 TOP10。
-	require.Len(t, data.Groups, 2)
-	require.Equal(t, "default", data.Groups[0].Group)
-	require.Equal(t, 2, data.Groups[0].ModelCount)
-	require.Equal(t, data.RequestCount, data.Groups[0].RequestCount)
-	require.Equal(t, data.Daily, data.Groups[0].Daily)
-	require.Equal(t, "vip", data.Groups[1].Group)
-	require.Equal(t, 1, data.Groups[1].ModelCount)
-	require.Equal(t, int64(1), data.Groups[1].RequestCount)
-	require.Equal(t, int64(300), data.Groups[1].PromptTokens)
-	require.Equal(t, int64(50), data.Groups[1].CompletionTokens)
-	require.Equal(t, int64(350), data.Groups[1].TotalTokens)
-	require.Len(t, data.Groups[1].Daily, 2)
-	require.Equal(t, model.PlatformDailyUsage{Date: "2030-01-01"}, data.Groups[1].Daily[0])
-	require.Equal(t, model.PlatformDailyUsage{
-		Date: "2030-01-02", RequestCount: 1, PromptTokens: 300, CompletionTokens: 50, TotalTokens: 350,
-	}, data.Groups[1].Daily[1])
-	require.Len(t, data.Groups[1].TopModels, 1)
-	require.Equal(t, "model-vip", data.Groups[1].TopModels[0].ModelName)
-	require.Equal(t, int64(350), data.Groups[1].TopModels[0].TotalTokens)
+	// 不再返回所有分组的明细数组；分组数据按 group 查询即可。
+	require.NotContains(t, rec.Body.String(), `"groups"`)
 
 	// 指定 group=vip 时，顶层指标切换到 vip 分组。
 	rec = callBossDashboardHandler(t, http.MethodGet, GetPlatformOverview,
@@ -178,6 +160,14 @@ func TestGetPlatformOverviewAggregatesUsage(t *testing.T) {
 	require.Equal(t, int64(350), vipResp.Data.TotalTokens)
 	require.Equal(t, int64(2), vipResp.Data.UserCount)
 	require.Equal(t, int64(1), vipResp.Data.EnterpriseCount)
+	require.Len(t, vipResp.Data.Daily, 2)
+	require.Equal(t, model.PlatformDailyUsage{Date: "2030-01-01"}, vipResp.Data.Daily[0])
+	require.Equal(t, model.PlatformDailyUsage{
+		Date: "2030-01-02", RequestCount: 1, PromptTokens: 300, CompletionTokens: 50, TotalTokens: 350,
+	}, vipResp.Data.Daily[1])
+	require.Len(t, vipResp.Data.TopModels, 1)
+	require.Equal(t, "model-vip", vipResp.Data.TopModels[0].ModelName)
+	require.Equal(t, int64(350), vipResp.Data.TopModels[0].TotalTokens)
 
 	// 多个分组用逗号分隔时，顶层指标为所选分组的合并口径。
 	rec = callBossDashboardHandler(t, http.MethodGet, GetPlatformOverview,
@@ -209,9 +199,6 @@ func TestGetPlatformOverviewAggregatesUsage(t *testing.T) {
 	require.Equal(t, int64(350), multiResp.Data.TopModels[0].TotalTokens)
 	require.Equal(t, int64(230), multiResp.Data.TopModels[1].TotalTokens)
 	require.Equal(t, int64(180), multiResp.Data.TopModels[2].TotalTokens)
-	// groups 仍返回所有分组的独立明细。
-	require.Len(t, multiResp.Data.Groups, 2)
-
 	// 同一个 group 参数重复传也支持，顺序按首次出现、自动去重。
 	rec = callBossDashboardHandler(t, http.MethodGet, GetPlatformOverview,
 		"/api/platform/overview?group=default&group=vip&group=default&start_date=2030-01-01&end_date=2030-01-02", "")
