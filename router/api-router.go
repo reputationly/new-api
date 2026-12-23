@@ -39,7 +39,10 @@ func SetApiRouter(router *gin.Engine) {
 			perfMetricsRoute.GET("", controller.GetPerfMetrics)
 		}
 		apiRouter.GET("/rankings", controller.GetRankings)
-		apiRouter.GET("/platform/overview", middleware.AdminAuth(), controller.GetPlatformOverview)
+		apiRouter.GET("/platform/overview", middleware.PlatformOverviewAuth(), controller.GetPlatformOverview)
+		apiRouter.GET("/platform/overview/keys", middleware.RootAuth(), controller.ListPlatformOverviewAPIKeys)
+		apiRouter.POST("/platform/overview/keys", middleware.RootAuth(), controller.CreatePlatformOverviewAPIKey)
+		apiRouter.DELETE("/platform/overview/keys/:id", middleware.RootAuth(), controller.RevokePlatformOverviewAPIKey)
 		apiRouter.GET("/verification", middleware.EmailVerificationRateLimit(), middleware.TurnstileCheck(), controller.SendEmailVerification)
 		apiRouter.GET("/reset_password", middleware.CriticalRateLimit(), middleware.TurnstileCheck(), controller.SendPasswordResetEmail)
 		apiRouter.POST("/user/reset", middleware.CriticalRateLimit(), controller.ResetPassword)
