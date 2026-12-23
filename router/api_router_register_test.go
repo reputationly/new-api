@@ -32,6 +32,7 @@ func TestSetApiRouterRegistersSplitGroups(t *testing.T) {
 		"GET /api/group/references",
 		"POST /api/group/resolve",
 		"GET /api/boss-dashboard/overview",
+		"GET /api/platform/overview",
 		"GET /api/boss-dashboard/config",
 		"PUT /api/boss-dashboard/config",
 		"POST /api/boss-dashboard/silicon/ingest",
