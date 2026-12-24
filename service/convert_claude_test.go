@@ -398,3 +398,36 @@ func TestStreamResponseOpenAI2ClaudeConvertsThinkingToolCallFlow(t *testing.T) {
 	require.Equal(t, "message_stop", finishResponses[2].Type)
 	require.True(t, info.ClaudeConvertInfo.Done)
 }
+
+// Claude 的 tool_result 只有 tool_use_id、不带工具名；转 OpenAI 时必须从先前的
+// tool_use 回填。以前每条 tool_result 都重新解析整个对话来查 id（含内联图片），
+// 是平方级开销；现在只建一次索引。本测试锁住回填语义。
+func TestClaudeToOpenAIRequestBackfillsToolResultName(t *testing.T) {
+	request, err := ClaudeToOpenAIRequest(dto.ClaudeRequest{
+		Model: "m",
+		Messages: []dto.ClaudeMessage{
+			{
+				Role: "assistant",
+				Content: []any{
+					map[string]any{"type": "tool_use", "id": "toolu_1", "name": "Read", "input": map[string]any{"file_path": "a.txt"}},
+					map[string]any{"type": "tool_use", "id": "toolu_2", "name": "Bash", "input": map[string]any{"command": "ls"}},
+				},
+			},
+			{
+				Role: "user",
+				Content: []any{
+					map[string]any{"type": "tool_result", "tool_use_id": "toolu_1", "content": "file"},
+					map[string]any{"type": "tool_result", "tool_use_id": "toolu_2", "content": "ok"},
+				},
+			},
+		},
+	}, claudeConversionRelayInfo())
+	require.NoError(t, err)
+	require.Len(t, request.Messages, 3)
+	require.Equal(t, "toolu_1", request.Messages[1].ToolCallId)
+	require.NotNil(t, request.Messages[1].Name)
+	require.Equal(t, "Read", *request.Messages[1].Name)
+	require.Equal(t, "toolu_2", request.Messages[2].ToolCallId)
+	require.NotNil(t, request.Messages[2].Name)
+	require.Equal(t, "Bash", *request.Messages[2].Name)
+}

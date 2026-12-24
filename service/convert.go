@@ -160,6 +160,7 @@ func ClaudeToOpenAIRequest(claudeRequest dto.ClaudeRequest, info *relaycommon.Re
 			}
 		}
 	}
+	var toolNames map[string]string
 	for _, claudeMessage := range claudeRequest.Messages {
 		openAIMessage := dto.Message{
 			Role: claudeMessage.Role,
@@ -209,7 +210,10 @@ func ClaudeToOpenAIRequest(claudeRequest dto.ClaudeRequest, info *relaycommon.Re
 					// Add tool result as a separate message
 					toolName := mediaMsg.Name
 					if toolName == "" {
-						toolName = claudeRequest.SearchToolNameByToolCallId(mediaMsg.ToolUseId)
+						if toolNames == nil {
+							toolNames = claudeRequest.ToolNamesByCallId()
+						}
+						toolName = toolNames[mediaMsg.ToolUseId]
 					}
 					oaiToolMessage := dto.Message{
 						Role:       "tool",

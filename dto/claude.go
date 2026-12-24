@@ -391,16 +391,25 @@ func (c *ClaudeRequest) SetModelName(modelName string) {
 	}
 }
 
-func (c *ClaudeRequest) SearchToolNameByToolCallId(toolCallId string) string {
+// ToolNamesByCallId 一次性建立 tool call id -> 工具名 的索引。
+// 逐条查找会为每个 tool_result 重新解析整个对话（含内联图片），长对话下是平方级开销。
+func (c *ClaudeRequest) ToolNamesByCallId() map[string]string {
+	names := make(map[string]string)
 	for _, message := range c.Messages {
+		if message.IsStringContent() {
+			continue
+		}
 		content, _ := message.ParseContent()
 		for _, mediaMessage := range content {
-			if mediaMessage.Id == toolCallId {
-				return mediaMessage.Name
+			if mediaMessage.Id == "" {
+				continue
+			}
+			if _, exists := names[mediaMessage.Id]; !exists {
+				names[mediaMessage.Id] = mediaMessage.Name
 			}
 		}
 	}
-	return ""
+	return names
 }
 
 // AddTool 添加工具到请求中
