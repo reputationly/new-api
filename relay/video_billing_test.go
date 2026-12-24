@@ -579,6 +579,77 @@ func seedance25Estimate() *ratio_setting.TokenEstimate {
 	return &ratio_setting.TokenEstimate{Enabled: true, MaxOutputSeconds: 30, MaxReferenceVideoSeconds: 30, PixelProfile: ratio_setting.TokenEstimatePixelSeedance25}
 }
 
+func seedance26Estimate() *ratio_setting.TokenEstimate {
+	return &ratio_setting.TokenEstimate{Enabled: true, MaxOutputSeconds: 30, MaxReferenceVideoSeconds: 30, PixelProfile: ratio_setting.TokenEstimatePixelSeedance26}
+}
+
+func seedance26FlashEstimate() *ratio_setting.TokenEstimate {
+	return &ratio_setting.TokenEstimate{Enabled: true, MaxOutputSeconds: 30, MaxReferenceVideoSeconds: 30, PixelProfile: ratio_setting.TokenEstimatePixelSeedance26Flash}
+}
+
+// Seedance 2.6 的像素表取自数据宝接口文档第 06 节。
+func TestArkSeedance26PixelProfile(t *testing.T) {
+	cases := []struct {
+		resolution, ratio string
+		w, h              int
+	}{
+		{"720p", "16:9", 1280, 720},
+		{"720p", "4:3", 1112, 834},
+		{"720p", "21:9", 1470, 630},
+		{"1080p", "4:3", 1664, 1248},
+		{"4k", "9:16", 2160, 3840},
+		{"4k", "21:9", 4398, 1886},
+	}
+	for _, tc := range cases {
+		w, h, ok := seedancePixelCell(ratio_setting.TokenEstimatePixelSeedance26, tc.resolution, tc.ratio)
+		require.True(t, ok, "%s %s", tc.resolution, tc.ratio)
+		require.Equal(t, tc.w, w)
+		require.Equal(t, tc.h, h)
+	}
+	// 2.6 没有 480p 档位（文档第 01/02 节）。
+	_, _, ok := seedancePixelCell(ratio_setting.TokenEstimatePixelSeedance26, "480p", "16:9")
+	require.False(t, ok)
+
+	tokens := seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 5,
+		Metadata: map[string]any{"ratio": "16:9"},
+	}, seedance26Estimate(), "720p", false)
+	require.Equal(t, int64(108000), tokens)
+}
+
+func TestArkSeedance26FlashPixelProfile(t *testing.T) {
+	cases := []struct {
+		resolution, ratio string
+		w, h              int
+	}{
+		{"480p", "16:9", 854, 480},
+		{"480p", "21:9", 992, 432},
+		{"720p", "4:3", 1112, 834},
+		{"1080p", "1:1", 1440, 1440},
+		{"1080p", "21:9", 2206, 946},
+	}
+	for _, tc := range cases {
+		w, h, ok := seedancePixelCell(ratio_setting.TokenEstimatePixelSeedance26Flash, tc.resolution, tc.ratio)
+		require.True(t, ok, "%s %s", tc.resolution, tc.ratio)
+		require.Equal(t, tc.w, w)
+		require.Equal(t, tc.h, h)
+	}
+	// 2.6 Flash 没有 4k 档位（官方像素表注明 2.6-flash 不支持 4k）。
+	_, _, ok := seedancePixelCell(ratio_setting.TokenEstimatePixelSeedance26Flash, "4k", "16:9")
+	require.False(t, ok)
+
+	tokens := seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 5,
+		Metadata: map[string]any{"ratio": "16:9"},
+	}, seedance26FlashEstimate(), "480p", false)
+	require.Equal(t, int64(48038), tokens)
+	tokens = seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
+		Duration: 5,
+		Metadata: map[string]any{"ratio": "16:9"},
+	}, seedance26FlashEstimate(), "1080p", false)
+	require.Equal(t, int64(243000), tokens)
+}
+
 func TestArkSeedanceEstimateTokensOfficialShape(t *testing.T) {
 	tokens := seedanceEstimateTokens(nil, &relaycommon.TaskSubmitReq{
 		Duration: 5,

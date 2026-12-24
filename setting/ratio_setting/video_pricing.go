@@ -71,8 +71,10 @@ type TokenEstimate struct {
 }
 
 const (
-	TokenEstimatePixelSeedance25 = "seedance_2_5"
-	TokenEstimatePixelSeedance20 = "seedance_2_0"
+	TokenEstimatePixelSeedance25      = "seedance_2_5"
+	TokenEstimatePixelSeedance26      = "seedance_2_6"
+	TokenEstimatePixelSeedance26Flash = "seedance_2_6_flash"
+	TokenEstimatePixelSeedance20      = "seedance_2_0"
 )
 
 type VideoPriceEntry struct {
@@ -310,8 +312,10 @@ func (e VideoPriceEntry) validate(model string) error {
 			if e.Estimate.MaxReferenceVideoSeconds < 0 || e.Estimate.MaxReferenceVideoSeconds > 600 {
 				return fmt.Errorf("模型 %s: 预扣估算 max_reference_video_seconds 必须在 0~600", model)
 			}
-			if e.Estimate.PixelProfile != TokenEstimatePixelSeedance25 && e.Estimate.PixelProfile != TokenEstimatePixelSeedance20 {
-				return fmt.Errorf("模型 %s: 预扣估算 pixel_profile 只能是 %s / %s", model, TokenEstimatePixelSeedance25, TokenEstimatePixelSeedance20)
+			switch e.Estimate.PixelProfile {
+			case TokenEstimatePixelSeedance25, TokenEstimatePixelSeedance26, TokenEstimatePixelSeedance26Flash, TokenEstimatePixelSeedance20:
+			default:
+				return fmt.Errorf("模型 %s: 预扣估算 pixel_profile 只能是 %s / %s / %s / %s", model, TokenEstimatePixelSeedance25, TokenEstimatePixelSeedance26, TokenEstimatePixelSeedance26Flash, TokenEstimatePixelSeedance20)
 			}
 		}
 	}

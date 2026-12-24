@@ -239,7 +239,7 @@ const parseEstimateState = (estimate) => ({
   estimateEnabled: Boolean(estimate?.enabled),
   estimateMaxOutputSeconds: estimate?.max_output_seconds ? String(estimate.max_output_seconds) : '',
   estimateMaxReferenceVideoSeconds: estimate?.max_reference_video_seconds || estimate?.max_reference_video_seconds === 0 ? String(estimate.max_reference_video_seconds) : '',
-  estimatePixelProfile: estimate ? (estimate.pixel_profile === 'seedance_2_5' ? 'seedance_2_5' : 'seedance_2_0') : '',
+  estimatePixelProfile: estimate ? (['seedance_2_5', 'seedance_2_6', 'seedance_2_6_flash'].includes(estimate.pixel_profile) ? estimate.pixel_profile : 'seedance_2_0') : '',
 });
 
 export const parseVideoMatrixEntry = (entry) => {
@@ -307,7 +307,7 @@ const serializeEstimate = (matrix) => {
     enabled: true,
     max_output_seconds: Number(matrix.estimateMaxOutputSeconds) || 0,
     max_reference_video_seconds: Number(matrix.estimateMaxReferenceVideoSeconds) || 0,
-    pixel_profile: matrix.estimatePixelProfile === 'seedance_2_5' ? 'seedance_2_5' : 'seedance_2_0',
+    pixel_profile: ['seedance_2_5', 'seedance_2_6', 'seedance_2_6_flash'].includes(matrix.estimatePixelProfile) ? matrix.estimatePixelProfile : 'seedance_2_0',
   };
 };
 

@@ -38,4 +38,24 @@ describe('video token estimate serialization', () => {
       }),
     ).toEqual({ mode: 'per_second', per_second: { '480p': 1 } });
   });
+
+  it('round-trips the Seedance 2.6 pixel profile', () => {
+    const entry26 = {
+      ...entry,
+      estimate: { ...entry.estimate, pixel_profile: 'seedance_2_6' },
+    };
+    const parsed = parseVideoMatrixEntry(entry26);
+    expect(parsed.estimatePixelProfile).toBe('seedance_2_6');
+    expect(serializeVideoMatrix(parsed)).toEqual(entry26);
+  });
+
+  it('round-trips the Seedance 2.6 Flash pixel profile', () => {
+    const entry26Flash = {
+      ...entry,
+      estimate: { ...entry.estimate, pixel_profile: 'seedance_2_6_flash' },
+    };
+    const parsed = parseVideoMatrixEntry(entry26Flash);
+    expect(parsed.estimatePixelProfile).toBe('seedance_2_6_flash');
+    expect(serializeVideoMatrix(parsed)).toEqual(entry26Flash);
+  });
 });

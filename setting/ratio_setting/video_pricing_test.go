@@ -347,6 +347,20 @@ func TestVideoPricing_TokenEstimateValidate(t *testing.T) {
 	require.NotNil(t, entry.Estimate)
 	require.Equal(t, TokenEstimatePixelSeedance25, entry.Estimate.PixelProfile)
 
+	valid26 := `{"m":{"mode":"token","token":{"720p":{"without_video":1}},"estimate":{"enabled":true,"max_output_seconds":30,"max_reference_video_seconds":30,"pixel_profile":"seedance_2_6"}}}`
+	require.NoError(t, UpdateVideoPricingByJSONString(valid26))
+	entry, ok = GetVideoPricing("m")
+	require.True(t, ok)
+	require.NotNil(t, entry.Estimate)
+	require.Equal(t, TokenEstimatePixelSeedance26, entry.Estimate.PixelProfile)
+
+	valid26Flash := `{"m":{"mode":"token","token":{"720p":{"without_video":1}},"estimate":{"enabled":true,"max_output_seconds":30,"max_reference_video_seconds":30,"pixel_profile":"seedance_2_6_flash"}}}`
+	require.NoError(t, UpdateVideoPricingByJSONString(valid26Flash))
+	entry, ok = GetVideoPricing("m")
+	require.True(t, ok)
+	require.NotNil(t, entry.Estimate)
+	require.Equal(t, TokenEstimatePixelSeedance26Flash, entry.Estimate.PixelProfile)
+
 	bad := []string{
 		`{"m":{"mode":"per_second","per_second":{"720p":1},"estimate":{"enabled":true,"max_output_seconds":30,"max_reference_video_seconds":30,"pixel_profile":"seedance_2_5"}}}`,
 		`{"m":{"mode":"token","token":{"720p":{"without_video":1}},"estimate":{"enabled":true,"max_output_seconds":0,"max_reference_video_seconds":30,"pixel_profile":"seedance_2_5"}}}`,

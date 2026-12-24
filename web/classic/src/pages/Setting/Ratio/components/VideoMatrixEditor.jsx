@@ -217,12 +217,14 @@ export default function VideoMatrixEditor({
       return;
     }
     const lower = String(modelName || '').toLowerCase();
+    const is26 = lower.includes('seedance-2-6') || lower.includes('seedance-2.6');
     const is25 = lower.includes('seedance-2-5') || lower.includes('seedance-2.5');
+    const is26Flash = is26 && lower.includes('flash');
     patch({
       estimateEnabled: true,
-      estimateMaxOutputSeconds: value.estimateMaxOutputSeconds || (is25 ? '30' : '15'),
-      estimateMaxReferenceVideoSeconds: value.estimateMaxReferenceVideoSeconds || (is25 ? '30' : '15'),
-      estimatePixelProfile: value.estimatePixelProfile || (is25 ? 'seedance_2_5' : 'seedance_2_0'),
+      estimateMaxOutputSeconds: value.estimateMaxOutputSeconds || (is25 || is26 ? '30' : '15'),
+      estimateMaxReferenceVideoSeconds: value.estimateMaxReferenceVideoSeconds || (is25 || is26 ? '30' : '15'),
+      estimatePixelProfile: value.estimatePixelProfile || (is26Flash ? 'seedance_2_6_flash' : is26 ? 'seedance_2_6' : is25 ? 'seedance_2_5' : 'seedance_2_0'),
     });
   };
 
@@ -237,7 +239,7 @@ export default function VideoMatrixEditor({
         <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
           <div><Text size='small' type='tertiary'>{t('最长输出秒数')}</Text><Input value={value.estimateMaxOutputSeconds ?? ''} onChange={(v) => /^\d*$/.test(v) && patch({ estimateMaxOutputSeconds: v })} placeholder='30' suffix='s' style={{ width: 150 }} size='small' /></div>
           <div><Text size='small' type='tertiary'>{t('参考视频最长总秒数')}</Text><Input value={value.estimateMaxReferenceVideoSeconds ?? ''} onChange={(v) => /^\d*$/.test(v) && patch({ estimateMaxReferenceVideoSeconds: v })} placeholder='30' suffix='s' style={{ width: 180 }} size='small' /></div>
-          <div><Text size='small' type='tertiary'>{t('像素规格')}</Text><Select value={value.estimatePixelProfile || 'seedance_2_0'} onChange={(v) => patch({ estimatePixelProfile: v })} optionList={[{ label: 'Seedance 2.5', value: 'seedance_2_5' }, { label: 'Seedance 2.0', value: 'seedance_2_0' }]} style={{ width: 150 }} size='small' /></div>
+          <div><Text size='small' type='tertiary'>{t('像素规格')}</Text><Select value={value.estimatePixelProfile || 'seedance_2_0'} onChange={(v) => patch({ estimatePixelProfile: v })} optionList={[{ label: 'Seedance 2.6', value: 'seedance_2_6' }, { label: 'Seedance 2.6 Flash', value: 'seedance_2_6_flash' }, { label: 'Seedance 2.5', value: 'seedance_2_5' }, { label: 'Seedance 2.0', value: 'seedance_2_0' }]} style={{ width: 150 }} size='small' /></div>
         </div>
       )}
       <Text type='tertiary' size='small' style={{ display: 'block', marginTop: 6 }}>
