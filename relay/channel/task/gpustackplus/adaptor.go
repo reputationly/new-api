@@ -1569,6 +1569,11 @@ func newVideoMaterializer(info *relaycommon.RelayInfo, taskType, modelName strin
 	if maxSec, ok := common.VideoMaxAudioSecForModel(taskType, req.Model, info.OriginModelName, modelName); ok {
 		m.SetMaxAudioSeconds(maxSec)
 	}
+	// Realita s2v:音频超上限按产品约定截断到 maxAudioSec,而不是直接拒绝。
+	// 其他配置了 maxAudioSec 的模型(含 InfiniteTalk)保持原有拒绝语义。
+	if taskType == "s2v" && common.VideoEngineFamilyForModel(req.Model, info.OriginModelName, modelName) == common.VideoEngineSenseNovaRealita {
+		m.SetTruncateAudioOverMax(true)
+	}
 	return m
 }
 

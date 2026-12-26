@@ -78,6 +78,7 @@ import {
   parseProgress,
   buildVideoContentUrl,
   VIDEO_ENGINE_MINIMAX_H3,
+  VIDEO_ENGINE_SENSENOVA_REALITA,
 } from '../../constants/videoPlayground.constants';
 import {
   PLAYGROUND_BATCH_DEFAULT,
@@ -372,6 +373,9 @@ export const useVideoGeneration = ({
     firstFrame: '', // i2v/flf2v 首帧 / s2v 人物图(base64 data-url)
     lastFrame: '', // flf2v 尾帧
     audioData: '', // s2v 驱动音频(base64 data-url)
+    audioSeconds: 0, // s2v 驱动音频原始时长(秒;由 MediaFileInput 探测)
+    segments: [], // Realita s2v: [{end_frame, motion_text}]
+    sourceFps: 24, // Realita s2v: source_fps
     sourceVideo: '', // sr 源视频(base64 data-url)
     srRatio: 2, // sr 超分倍率(请求级,门面透传 metadata.sr_ratio)
     interpolation: false, // 插帧开关(默认关):开启才透传 metadata.target_fps,超分/配乐不适用
@@ -518,6 +522,9 @@ export const useVideoGeneration = ({
           firstFrame: '',
           lastFrame: '',
           audioData: '',
+          audioSeconds: 0,
+          segments: [],
+          sourceFps: 24,
           sourceVideo: '',
           srcVideo: '',
           // 老会话看完再点示例时,把只读的第二源视频一并清掉(它没有上传口,留着只会
@@ -1016,6 +1023,9 @@ export const useVideoGeneration = ({
       firstFrame: (conv.images || [])[0] || '',
       lastFrame: (conv.images || [])[1] || '',
       audioData: conv.audioData || '',
+      audioSeconds: conv.audioSeconds || 0,
+      segments: conv.segments || [],
+      sourceFps: conv.sourceFps || 24,
       sourceVideo: conv.sourceVideo || '',
       srcVideo: conv.srcVideo || '',
       // 老双视频会话:恢复第二源视频供锁定态只读展示(新会话恒为 '',顺带把上一条
@@ -1549,6 +1559,10 @@ export const useVideoGeneration = ({
         }
         media = {
           audioData: (inputs.audioData || '').trim(),
+          audioSeconds: Number(inputs.audioSeconds) || 0,
+          segments: Array.isArray(inputs.segments) ? inputs.segments : [],
+          sourceFps:
+            Number(inputs.sourceFps) > 0 ? Number(inputs.sourceFps) : 24,
           sourceVideo: (inputs.sourceVideo || '').trim(),
           srRatio: inputs.srRatio,
           srcVideo: (inputs.srcVideo || '').trim(),
@@ -1608,6 +1622,9 @@ export const useVideoGeneration = ({
               steps: conv.steps != null ? conv.steps : '',
               images: conv.images || [],
               audioData: conv.audioData || '',
+              audioSeconds: conv.audioSeconds || 0,
+              segments: conv.segments || [],
+              sourceFps: conv.sourceFps || 24,
               sourceVideo: conv.sourceVideo || '',
               srRatio: conv.srRatio != null ? conv.srRatio : 2,
               srcVideo: conv.srcVideo || '',
@@ -1672,6 +1689,58 @@ export const useVideoGeneration = ({
       if (isS2V && !(params.audioData || '').trim()) {
         showError(t('驱动音频已失效,请开启新对话并重新上传'));
         return;
+      }
+      // Realita s2v:duration 仅用于计费;segments/source_fps 才是实际出片 schedule。
+      // 在创建会话/占并发槽之前完成校验,避免失败后留下半条空会话。
+      const realitaS2V =
+        isS2V &&
+        getEngineForVideoModel(videoConfig, params.model) ===
+          VIDEO_ENGINE_SENSENOVA_REALITA;
+      let realitaEffectiveAudioSec = 0;
+      let realitaSourceFps = 24;
+      let realitaSegments = [];
+      if (realitaS2V) {
+        const audioSec = Number(params.audioSeconds) || 0;
+        if (!(audioSec > 0)) {
+          showError(t('无法读取驱动音频时长，请重新上传音频'));
+          return;
+        }
+        realitaEffectiveAudioSec =
+          maxAudioSec > 0 ? Math.min(audioSec, maxAudioSec) : audioSec;
+        realitaSourceFps =
+          Number(params.sourceFps) > 0 ? Number(params.sourceFps) : 24;
+        const defaultFrames = Math.ceil(
+          realitaEffectiveAudioSec * realitaSourceFps,
+        );
+        const rawSegments =
+          Array.isArray(params.segments) && params.segments.length
+            ? params.segments
+            : [{ end_frame: defaultFrames, motion_text: text }];
+        realitaSegments = rawSegments.map((seg) => ({
+          end_frame: Number(seg?.end_frame),
+          motion_text: String(seg?.motion_text || '').trim() || text,
+        }));
+        let prev = 0;
+        for (const seg of realitaSegments) {
+          if (!Number.isInteger(seg.end_frame) || seg.end_frame <= prev) {
+            showError(t('Realita 动作分段的结束帧必须是严格递增的整数'));
+            return;
+          }
+          prev = seg.end_frame;
+        }
+        if (prev < defaultFrames) {
+          showError(
+            t(
+              'Realita 最后一段的结束帧需不小于 {{frames}} 帧（音频 {{sec}} 秒 × {{fps}} fps）',
+              {
+                frames: defaultFrames,
+                sec: realitaEffectiveAudioSec.toFixed(2),
+                fps: realitaSourceFps,
+              },
+            ),
+          );
+          return;
+        }
       }
       if ((isSR || isDub) && !(params.sourceVideo || '').trim()) {
         showError(t('源视频已失效,请开启新对话并重新上传'));
@@ -1772,6 +1841,10 @@ export const useVideoGeneration = ({
               // 例外:srcVideo2 / taskTypeOverride **只在 2 和 3 里有**,这里故意不写 ——
               // 它们是老会话的只读遗留字段,新会话没有写入源(见 VIDEO_MODES.vace)。
               audioData: params.audioData || '',
+              audioSeconds: Number(params.audioSeconds) || 0,
+              segments: Array.isArray(params.segments) ? params.segments : [],
+              sourceFps:
+                Number(params.sourceFps) > 0 ? Number(params.sourceFps) : 24,
               sourceVideo: params.sourceVideo || '',
               srRatio: params.srRatio != null ? params.srRatio : 2,
               srcVideo: params.srcVideo || '',
@@ -2030,6 +2103,11 @@ export const useVideoGeneration = ({
             body.duration = parseInt(params.seconds, 10) || undefined;
           }
         }
+        // Realita s2v 的 duration 只用于按秒计费(引擎不拿它定出片长度);
+        // 没有它按秒价会直接报 model_price_error。按有效音频秒数向上取整。
+        if (realitaS2V) {
+          body.duration = Math.max(1, Math.ceil(realitaEffectiveAudioSec));
+        }
         // 随机种子不在这里下发 —— 见下方 submitOne:一批多条时每条的 seed 不同,
         // 塞进共享的 body 会让最后一次覆盖前面几次。塞进 metadata 的理由不变
         // (gpustackplus task adaptor 整体透传 metadata 给引擎;TaskSubmitReq.Metadata
@@ -2213,6 +2291,20 @@ export const useVideoGeneration = ({
         if (isS2V && (params.audioData || '').trim()) {
           body.metadata = { ...(body.metadata || {}), audio: params.audioData };
         }
+        if (realitaS2V) {
+          // s2v 走的是尺寸档而非旧 r2va 的 aspectRatio。没有替用户选尺寸时兜底
+          // 官方 768x1344;size 已被配置成唯一档,正常路径会由上面的 sendsSize 赋值。
+          if (!body.size) body.size = '768x1344';
+          body.metadata = {
+            ...(body.metadata || {}),
+            resolution: '768P',
+            extra_params: {
+              ...((body.metadata || {}).extra_params || {}),
+              segments: realitaSegments,
+              source_fps: realitaSourceFps,
+            },
+          };
+        }
         // 视频超分:源视频 → metadata.video;倍率 → metadata.sr_ratio(门面透传,引擎按 config 封顶)。
         if (isSR) {
           if ((params.sourceVideo || '').trim()) {
@@ -2367,6 +2459,7 @@ export const useVideoGeneration = ({
       taskType,
       availableSizes,
       availableAspectRatios,
+      maxAudioSec,
       videoConfig,
       mode,
       category,

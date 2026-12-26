@@ -4,7 +4,7 @@ import { IconUpload } from '@douyinfe/semi-icons';
 import { X, RefreshCw, Play, Video } from 'lucide-react';
 import { useDropzone } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
-import { showError } from '../../helpers';
+import { showError, showWarning } from '../../helpers';
 import VideoRecorderModal from './VideoRecorderModal';
 import { isVideoRecordSupported } from '../../hooks/videoPlayground/useVideoRecorder';
 import { AUDIO_DURATION_TOLERANCE_SEC } from '../../constants/videoPlayground.constants';
@@ -41,6 +41,8 @@ const probeMediaSeconds = (file, kind) =>
 // kind: 'audio' | 'video'。
 // maxSec: 时长上限(秒;0=不限),音频与视频同用。与 maxMB 正交——体积挡不住时长
 //   (低码率的长视频体积可以很小),两道闸缺一不可。
+// truncateOverMax: 仅音频生效。为 true 时超过 maxSec 不拦截,由后端截断到上限;
+//   组件只给出提示。用于 Realita s2v 的驱动音频。
 const MediaFileInput = ({
   label,
   required = false,
@@ -49,6 +51,7 @@ const MediaFileInput = ({
   accept,
   maxMB = 50,
   maxSec = 0,
+  truncateOverMax = false,
   disabled = false,
   onChange,
 }) => {
@@ -79,9 +82,20 @@ const MediaFileInput = ({
     //
     // 视频同样走这道闸(参考生视频的单段参考视频有时长上限):容差沿用同一个常量,
     // 理由一样——真实时长几乎从不是整数,卡死整数会把用户眼里合法的素材当场弹回。
+    let sec = null;
     if (maxSec > 0) {
-      const sec = await probeMediaSeconds(file, kind);
-      if (sec != null && sec > maxSec + AUDIO_DURATION_TOLERANCE_SEC) {
+      sec = await probeMediaSeconds(file, kind);
+      if (truncateOverMax && kind === 'audio' && sec != null && sec > maxSec) {
+        showWarning(
+          t(
+            '音频时长 {{sec}} 秒，超过上限 {{max}} 秒，将自动截断到 {{max}} 秒',
+            {
+              sec: sec.toFixed(2),
+              max: maxSec,
+            },
+          ),
+        );
+      } else if (sec != null && sec > maxSec + AUDIO_DURATION_TOLERANCE_SEC) {
         showError(
           kind === 'video'
             ? t('视频时长 {{sec}} 秒，超过上限 {{max}} 秒', {
@@ -97,7 +111,7 @@ const MediaFileInput = ({
       }
     }
     const reader = new FileReader();
-    reader.onload = () => onChange(reader.result);
+    reader.onload = () => onChange(reader.result, sec);
     reader.onerror = () => showError(t('读取文件失败'));
     reader.readAsDataURL(file);
   };

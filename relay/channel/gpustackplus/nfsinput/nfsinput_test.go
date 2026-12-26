@@ -2,8 +2,12 @@ package nfsinput
 
 import (
 	"bytes"
+	"context"
 	"encoding/binary"
+	"os/exec"
 	"testing"
+
+	"github.com/QuantumNous/new-api/common"
 )
 
 // makeWAV 造一段指定时长的合法 PCM WAV(8kHz/单声道/16bit),只为让时长解析有东西可读,
@@ -66,6 +70,40 @@ func TestCheckAudioDurationUsesMagicNotDeclaredExt(t *testing.T) {
 	m = (&Materializer{}).SetMaxAudioSeconds(300)
 	if err := m.checkAudioDuration(FieldAudio, mp3); err != nil {
 		t.Fatalf("60s mp3 在 300s 上限下应放行,got %v", err)
+	}
+}
+
+// Realita s2v 的驱动音频超过 maxAudioSec 时由物化层截断到上限(不是拒绝)。
+// 其他模型不开 truncateAudioOverMax,保持原有拒绝语义(由上面的测试覆盖)。
+func TestTruncateAudioOverMax(t *testing.T) {
+	if _, err := exec.LookPath("ffmpeg"); err != nil {
+		t.Skip("ffmpeg not available")
+	}
+	orig := makeWAV(65)
+	m := (&Materializer{maxAudioSec: 60}).SetTruncateAudioOverMax(true)
+	got, ext, err := m.truncateAudio(FieldAudio, orig, ".wav")
+	if err != nil {
+		t.Fatalf("65s wav 应截断而非报错, got %v", err)
+	}
+	if ext != ".wav" {
+		t.Fatalf("截断结果的扩展名 = %q, want .wav", ext)
+	}
+	sec, err := common.GetAudioDuration(context.Background(), bytes.NewReader(got), ext)
+	if err != nil {
+		t.Fatalf("截断后的音频无法解析: %v", err)
+	}
+	if sec < 59.9 || sec > 60.1 {
+		t.Fatalf("截断后时长 = %.3f, want ~60", sec)
+	}
+	// 未超过上限的音频不改写字节,避免无谓转码。
+	short := makeWAV(10)
+	got, _, err = m.truncateAudio(FieldAudio, short, ".wav")
+	if err != nil || !bytes.Equal(got, short) {
+		t.Fatalf("10s wav 不应被截断: err=%v changed=%v", err, !bytes.Equal(got, short))
+	}
+	// 未开启截断开关时仍按上限拒绝。
+	if err := (&Materializer{maxAudioSec: 60}).checkAudioDuration(FieldAudio, orig); err == nil {
+		t.Fatal("未开启截断时 65s wav 仍应被拒")
 	}
 }
 

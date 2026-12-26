@@ -740,7 +740,10 @@ export const normalizeList = (list) =>
 // 尺寸列表规范化（解析与设置页保存共用）
 // 引擎族标识。定义在 playgroundAdmin.constants.js（避免与本文件成环，见那边的注释），
 // 这里转出一份给体验区侧用。与后端 common.VideoEngineFamilyForModel 读同一个键。
-export { VIDEO_ENGINE_MINIMAX_H3 } from './playgroundAdmin.constants';
+export {
+  VIDEO_ENGINE_MINIMAX_H3,
+  VIDEO_ENGINE_SENSENOVA_REALITA,
+} from './playgroundAdmin.constants';
 
 // 归一：后端比较前会 lower + trim，这里做同样处理，避免运营输入 " MiniMax-H3 "
 // 时前后端判据分叉。

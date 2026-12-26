@@ -30,6 +30,7 @@ import {
 import ImageUrlInput from '../playground/ImageUrlInput';
 import RatioPicker from '../playground/RatioPicker';
 import MediaFileInput from './MediaFileInput';
+import RealitaSegmentsEditor from './RealitaSegmentsEditor';
 import {
   PLAYGROUND_BATCH_COUNTS,
   SEED_MAX,
@@ -42,6 +43,7 @@ import {
   imageConstraintsForMode,
   INTERPOLATION_ENABLED,
   VIDEO_ASPECT_RATIO_AUTO,
+  VIDEO_ENGINE_SENSENOVA_REALITA,
 } from '../../constants/videoPlayground.constants';
 import { FIT_BLUR, FIT_CROP } from '../../helpers/imageCompose';
 
@@ -101,6 +103,7 @@ const VideoConfigPanel = ({
   styleState,
 }) => {
   const { t } = useTranslation();
+  const isSensenovaRealita = engine === VIDEO_ENGINE_SENSENOVA_REALITA;
 
   // 尾帧槽:flf2v 必填、auto(H3 这类单 checkpoint 全能模型)可选、i2v 不渲染。
   const needsLastFrame = allowLastFrame;
@@ -389,9 +392,23 @@ const VideoConfigPanel = ({
             kind='audio'
             maxMB={uploadMaxMB}
             maxSec={uploadMaxAudioSec}
+            truncateOverMax={isSensenovaRealita}
             value={inputs.audioData}
             disabled={disabled}
-            onChange={(v) => onInputChange('audioData', v)}
+            onChange={(v, seconds) => {
+              onInputChange('audioData', v);
+              onInputChange('audioSeconds', Number(seconds) || 0);
+            }}
+          />
+        )}
+        {isS2V && isSensenovaRealita && (
+          <RealitaSegmentsEditor
+            segments={inputs.segments}
+            sourceFps={inputs.sourceFps}
+            audioSeconds={inputs.audioSeconds}
+            maxAudioSec={maxAudioSec}
+            disabled={disabled}
+            onInputChange={onInputChange}
           />
         )}
 
@@ -615,7 +632,9 @@ const VideoConfigPanel = ({
                 onChange={(value) => onInputChange('aspectRatio', value)}
                 disabled={disabled}
                 followValue={
-                  (availableAspectRatios || []).includes(VIDEO_ASPECT_RATIO_AUTO)
+                  (availableAspectRatios || []).includes(
+                    VIDEO_ASPECT_RATIO_AUTO,
+                  )
                     ? VIDEO_ASPECT_RATIO_AUTO
                     : undefined
                 }

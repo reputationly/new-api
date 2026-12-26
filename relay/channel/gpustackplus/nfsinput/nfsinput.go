@@ -110,6 +110,9 @@ type Materializer struct {
 	written     []string           // 已写盘的绝对路径,供失败时回滚(§N2 复审)
 	maxBytes    int64              // 单文件字节上限(0=不限;用于参考音大小兜底,防直连绕过前端限制)
 	maxAudioSec float64            // 音频字段时长上限(秒;0=不限),与 maxBytes 正交,见 addBytesExt
+	// truncateAudioOverMax 为 true 时,音频超过 maxAudioSec 不再拒绝,而是截成 maxAudioSec
+	// 秒的 WAV(当前只给 Realita s2v 开启;其他音频上限维持原有拒绝语义)。
+	truncateAudioOverMax bool
 }
 
 // SetMaxBytes 设置单文件字节上限(0=不限)。返回自身便于链式。
@@ -122,6 +125,12 @@ func (m *Materializer) SetMaxBytes(n int64) *Materializer {
 // 与 SetMaxBytes 是两个正交的轴:体积上限管不住时长(1 MB 的 mp3 可能有 60 秒)。
 func (m *Materializer) SetMaxAudioSeconds(n float64) *Materializer {
 	m.maxAudioSec = n
+	return m
+}
+
+// SetTruncateAudioOverMax 开启"超出 maxAudioSec 就截断"的语义。
+func (m *Materializer) SetTruncateAudioOverMax(truncate bool) *Materializer {
+	m.truncateAudioOverMax = truncate
 	return m
 }
 
@@ -471,7 +480,13 @@ func (m *Materializer) addBytesExt(field Field, index int, multi bool, data []by
 	if ext == "" {
 		ext = extForField(field)
 	}
-	if err := m.checkAudioDuration(field, data); err != nil {
+	if m.truncateAudioOverMax && m.maxAudioSec > 0 && isAudioField(field) {
+		var err error
+		data, ext, err = m.truncateAudio(field, data, ext)
+		if err != nil {
+			return err
+		}
+	} else if err := m.checkAudioDuration(field, data); err != nil {
 		return err
 	}
 	ref := m.relRef(field, index, multi, ext)

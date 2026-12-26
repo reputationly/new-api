@@ -711,6 +711,10 @@ func VideoMaxAudioSecForModel(taskType string, candidates ...string) (maxSec flo
 // 画布推导),必须能在 adaptor 里区分。已知值见下方常量。
 const VideoEngineMinimaxH3 = "minimax-h3"
 
+// SenseNova-Realita:音频驱动数字人。它额外要求逐段 motion segments/source_fps,
+// 并且超过 maxAudioSec 的驱动音频按产品约定截断到上限,而不是直接拒绝。
+const VideoEngineSenseNovaRealita = "sensenova-realita"
+
 // LTX-2.5:24fps + 8k+1 帧栅格,时长走顶层 num_frames。与 wan 的 4n+1 @16fps
 // (target_video_length)、H3 的 17n+5 @24fps(extra_params.duration)都不同。
 // 整形逻辑见 relay/channel/task/gpustackplus/ltx25.go。

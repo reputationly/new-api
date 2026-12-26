@@ -145,6 +145,11 @@ export const PLAYGROUND_FIELD_META = {
 // 取值必须与后端 common.VideoEngineMinimaxH3 一致（后端比较前 lower+trim）。
 export const VIDEO_ENGINE_MINIMAX_H3 = 'minimax-h3';
 
+// SenseNova-Realita:s2v 数字人,额外要求逐段 motion segments/source_fps;
+// 超 maxAudioSec 的音频在 new-api 物化层截断到上限。取值与后端
+// common.VideoEngineSenseNovaRealita 一致。
+export const VIDEO_ENGINE_SENSENOVA_REALITA = 'sensenova-realita';
+
 // LTX-2.5：22B 音视频联合扩散（画面与音轨同步生成），24fps + 8k+1 帧栅格，时长走顶层
 // num_frames。与 wan 的 4n+1 @16fps、H3 的 17n+5 @24fps 都不同。
 // 取值必须与后端 common.VideoEngineLTX25 一致（后端比较前 lower+trim）。
@@ -174,6 +179,10 @@ export const VIDEO_ENGINE_OPTIONS_INLINE = [
   },
   { value: VIDEO_ENGINE_MINIMAX_H3, label: 'MiniMax H3（vLLM-Omni）' },
   { value: VIDEO_ENGINE_LTX25, label: 'LTX-2.5（vLLM-Omni，音视频同步生成）' },
+  {
+    value: VIDEO_ENGINE_SENSENOVA_REALITA,
+    label: 'SenseNova Realita（vLLM-Omni，数字人）',
+  },
 ];
 
 // 语音引擎族。同上，定义在这里、由 audioPlayground.constants.js 再导出。
@@ -505,8 +514,9 @@ export const PLAYGROUND_CATEGORIES = [
         key: 's2v',
         label: '数字人',
         capability: '数字人',
-        // 时长由驱动音频决定，不给选。
-        fields: ['maxInputMB', 'maxAudioSec'],
+        // 时长由驱动音频决定，不给选。sizes 仅 Realita 使用(768x1344),
+        // InfiniteTalk 不配则照旧不展示。
+        fields: ['sizes', 'maxInputMB', 'maxAudioSec'],
         promptOptimize: true,
       },
       {
