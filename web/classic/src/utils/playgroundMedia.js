@@ -29,3 +29,32 @@ export async function urlToDataUrl(url) {
   dataUrlCache.set(url, dataUrl);
   return dataUrl;
 }
+
+// 浏览器无法在同步路径里拿到音频时长。这里给“示例素材/老会话里只存了 data URL、
+// 没存 audioSeconds”的 Realita 请求补一次测量；拿不到返回 null，由调用方决定提示。
+// 不做 object URL/revoke:传入的本来就是已在内存里的 data URL。
+export function probeAudioDataUrlSeconds(src) {
+  return new Promise((resolve) => {
+    if (!src) {
+      resolve(null);
+      return;
+    }
+    const audio = document.createElement('audio');
+    let settled = false;
+    const done = (seconds) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      audio.onloadedmetadata = null;
+      audio.onerror = null;
+      audio.src = '';
+      resolve(seconds);
+    };
+    const timer = setTimeout(() => done(null), 5000);
+    audio.preload = 'metadata';
+    audio.onloadedmetadata = () =>
+      done(Number.isFinite(audio.duration) ? audio.duration : null);
+    audio.onerror = () => done(null);
+    audio.src = src;
+  });
+}

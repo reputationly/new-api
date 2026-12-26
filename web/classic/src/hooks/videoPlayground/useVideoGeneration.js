@@ -15,7 +15,10 @@ import {
   stripUnresolvedMediaRefs,
   isMediaRef,
 } from '../../helpers/playgroundMediaStorage';
-import { urlToDataUrl } from '../../utils/playgroundMedia';
+import {
+  urlToDataUrl,
+  probeAudioDataUrlSeconds,
+} from '../../utils/playgroundMedia';
 import {
   API,
   showError,
@@ -545,6 +548,12 @@ export const useVideoGeneration = ({
         entries.forEach(([field, value]) => {
           patch[field] = value;
         });
+        // 示例由 urlToDataUrl 写进 audioData，不像手动上传那样顺手带 audioSeconds；
+        // Realita 的 duration 和默认分段都要它，这里补测一次。
+        if (patch.audioData) {
+          const seconds = await probeAudioDataUrlSeconds(patch.audioData);
+          if (seconds > 0) patch.audioSeconds = seconds;
+        }
         if (lockedRef.current) return;
         setInputs((prev) => ({ ...prev, ...patch }));
       } catch (e) {
@@ -1700,7 +1709,16 @@ export const useVideoGeneration = ({
       let realitaSourceFps = 24;
       let realitaSegments = [];
       if (realitaS2V) {
-        const audioSec = Number(params.audioSeconds) || 0;
+        let audioSec = Number(params.audioSeconds) || 0;
+        if (!(audioSec > 0)) {
+          // 老会话或旧示例可能只有 audioData、没存 audioSeconds;不要求用户重传,
+          // 现场从 data URL 再测一次并写回本次 params(新会话落史后可复用)。
+          const probed = await probeAudioDataUrlSeconds(params.audioData);
+          if (probed > 0) {
+            audioSec = probed;
+            params.audioSeconds = probed;
+          }
+        }
         if (!(audioSec > 0)) {
           showError(t('无法读取驱动音频时长，请重新上传音频'));
           return;
