@@ -93,7 +93,7 @@ export default function ModerationScopePolicyTable({
       width: 210,
       fixed: 'left',
       render: (name, r) => (
-        <Space direction='vertical' spacing={1}>
+        <Space vertical align='start' spacing={1}>
           <Text strong>{name}</Text>
           {r.subtitle ? (
             <Text type='tertiary' size='small'>
@@ -135,7 +135,7 @@ export default function ModerationScopePolicyTable({
           />
         );
         return (
-          <Space direction='vertical' spacing={4} style={{ width: '100%' }}>
+          <Space vertical align='start' spacing={4} style={{ width: '100%' }}>
             <ModeSelect
               value={rawMode}
               inheritLabel={`${t('跟随全局')}：${t(
@@ -190,7 +190,7 @@ export default function ModerationScopePolicyTable({
           ? `${t('跟随全局')}：${t(MODE_LABEL[globalMode] || globalMode)}`
           : t('已关闭（关键词层总闸关闭）');
         return (
-          <Space direction='vertical' spacing={4} style={{ width: '100%' }}>
+          <Space vertical align='start' spacing={4} style={{ width: '100%' }}>
             <ModeSelect
               value={scopes[r.key]?.keyword_mode}
               inheritLabel={inheritLabel}

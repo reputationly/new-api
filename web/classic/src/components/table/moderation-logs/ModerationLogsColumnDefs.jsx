@@ -152,7 +152,7 @@ export const getModerationLogsColumns = ({
           </Button>
         )}
         {/* 媒体记录没有文本预览，这一格恒为空——「查看媒体」就是它的等价物。
-            object_key 只有被判违规的图片/视频才有（通过与待复核的不留存）。 */}
+            object_key 只有判定为 block / review 的图片/视频才有（通过的不留存）。 */}
         {record.object_key && (
           <Button
             size='small'
@@ -171,11 +171,13 @@ export const getModerationLogsColumns = ({
   },
   {
     title: t('用户'),
-    width: 80,
+    width: 160,
     dataIndex: 'username',
     render: (username, record) => (
-      <Space direction='vertical' spacing={0}>
-        <Text>{username || record.user_id || '-'}</Text>
+      <Space vertical align='start' spacing={0}>
+        <Text ellipsis={{ showTooltip: true }} style={{ maxWidth: 128 }}>
+          {username || record.user_id || '-'}
+        </Text>
         {record.group && (
           <Text type='tertiary' size='small'>
             {t('分组')}: {record.group}
@@ -195,7 +197,7 @@ export const getModerationLogsColumns = ({
     width: 116,
     dataIndex: 'provider',
     render: (v, record) => (
-      <Space direction='vertical' spacing={0}>
+      <Space vertical align='start' spacing={0}>
         <Text>{v ? t(moderationProviderLabel(v)) : '-'}</Text>
         {record.stage && (
           <Text type='tertiary' size='small'>
