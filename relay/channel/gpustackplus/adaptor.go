@@ -1333,11 +1333,14 @@ func (a *Adaptor) doLayeredImageResponse(c *gin.Context, resp *http.Response, in
 			if mr.Unavailable {
 				// 审核能力不可用：删掉 OBS 产物、降级回原始 base64 交付
 				// （与未启用审核的分支同形态），不拒单也不按拦截计费。
+				// 同批 review 图的异步取证还在跑，先等它读完源对象再删。
+				moderation.WaitEvidenceUploads(info.RequestId)
 				moderation.DeleteOBSOutputKeys(c.Request.Context(), keys)
 				service.IOCopyBytesGracefully(c, resp, jsonBytes)
 				return layeredPlaceholderUsage(), nil
 			}
 			if mr.Blocked {
+				moderation.WaitEvidenceUploads(info.RequestId)
 				moderation.DeleteOBSOutputKeys(c.Request.Context(), keys)
 				relaycommon.MarkOutputModerationBlocked(c)
 				return layeredPlaceholderUsage(), types.NewErrorWithStatusCode(

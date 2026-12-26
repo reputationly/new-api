@@ -702,7 +702,12 @@ func recordMediaLog(
 		Detail:      buildDetail(v, mode),
 		ContentHash: mediaHash(item),
 	}
-	// 被判违规的留一份可复核的凭据。只有真判了 block 的才走这条路，pass 与 review 不留存。
+	// block 与 review 都留一份可复核的凭据。
+	//
+	// block 沿用原口径：误杀复核 + 合规取证（observe 下 enforced=false 也留，
+	// 见 prepareEvidence）。review 也必须留：文本侧的待复核有 ContentEnc 原文可看，
+	// 媒体侧没有 preview 这种折中形态，不留证的话「待复核」就只剩一个标签，
+	// 根本没法判断是误杀还是漏放。pass 不留。
 	//
 	// **key 先算、记录先落、上传后做。** 取证 key 是确定性的（BuildKey 只依赖
 	// userID + 内容 hash + 扩展名 + 日期），不必等上传完成才知道它是什么。
@@ -711,16 +716,17 @@ func recordMediaLog(
 	// 它后面意味着——记录页要几十秒才看得到刚被拒的那条；CreatedAt 由入队时刻决定，
 	// 时间戳跟着偏移，和用户报障的时间对不上；进程重启时后台任务被直接丢弃，
 	// 连**记录本身**都跟着丢，而记录是这套系统存在的首要理由（§1.0）。
-	var upload func(bool)
-	if v.Action == ActionBlock {
+	var upload func()
+	if mediaLogRetainsEvidence(v.Action) {
 		entry.ObjectKey, upload = prepareEvidence(item, entry.ContentHash, req.UserId, req.Stage == StageOutput)
 	}
 	model.RecordModerationLog(entry)
 	if upload != nil {
-		if req.SyncEvidence {
-			// 产物审核命中后会马上删除 OBS 原对象：先同步完成取证拷贝，
-			// 不能走异步队列和删除竞速。只有 block 会走到这里，不影响正常请求。
-			upload(true)
+		if req.SyncEvidence && v.Action == ActionBlock {
+			// 产物审核判 block 后会马上删除 OBS 原对象：先同步完成取证拷贝，
+			// 不能走异步队列和删除竞速。只有 block 会走到这里——review 放行时会走
+			// 异步上传（多图整批删除前，调用方会先等这段在途上传读完源对象）。
+			upload()
 			return
 		}
 		// 刻意**不**登记成 common.GoCritical，理由不是"它不是钱"，而是登了也白登：
@@ -732,8 +738,30 @@ func recordMediaLog(
 		// 而且上面那段注释本来就写明：这条上传是尽力而为（key 先算、记录先落、上传后做），
 		// 唯一被保证的是**记录本身**——记录走审核日志队列，收尾会排空它，这个保证不受影响。
 		// 进程被 kill 时这张证据图丢失是既有且已知的取舍，不是这次要改的东西。
-		gopool.Go(func() { upload(false) })
+		//
+		// 多图请求会在后面的图判 block 时删掉整批源对象，所以这里登记在途上传，
+		// 删除前由调用方 WaitEvidenceUploads 等它读完源对象。
+		done := beginEvidenceUpload(req.RequestId)
+		if !enqueueEvidenceUpload(func() {
+			defer done()
+			upload()
+		}, v.Action == ActionBlock, len(item.URL)) {
+			done()
+			common.SysLog("moderation: 取证待上传队列已满，跳过一份留存（" + entry.ObjectKey + "）")
+		}
 	}
+}
+
+// mediaLogRetainsEvidence 这条媒体判定要不要留一份可复核的取证对象。
+//
+// block 与 review 都留：
+//   - block：既有口径，误杀复核 + 合规取证（observe 下 enforced=false 也留）；
+//   - review：已放行但待人工复核。文本侧的 review 留了 ContentEnc 原文，媒体侧没有
+//     preview 这种折中形态，不留证的话「待复核」只是一个标签，判断不了误杀。
+//
+// pass 不留；error 是审核没做完，不是判决，也不该拿一份证据冒充结论。
+func mediaLogRetainsEvidence(action Action) bool {
+	return action == ActionBlock || action == ActionReview
 }
 
 // 取证对象的存放位置标记。
@@ -941,11 +969,11 @@ func SignEvidenceURL(ctx context.Context, objectKey string) (string, error) {
 // 拆成两步是为了让记录能先落库——key 是确定性的，上传是慢的。
 // 第二个返回值为 nil 表示不需要上传（对象已经在桶里，或者根本没配存储）。
 //
-// 只对 action=block 留存，与 §10.1 的分档一致。但**不看 enforced** —— 这一点与
-// 文本侧相反，是有意的：observe 期判了 block 却没拦的，恰恰是最需要人去看一眼的
-// 那批（「模型判错了没有」正是灰度期要回答的问题），而图片没有「160 字符预览」
-// 这种折中形态可用，不存原图就等于复核不了。
-func prepareEvidence(item *MediaItem, hash string, userID int, forceCopyArgs ...bool) (string, func(bool)) {
+// 对 action=block 与 action=review 留存（见 recordMediaLog）。**不看 enforced** ——
+// 这一点与文本侧相反，是有意的：observe 期判了 block 却没拦的，恰恰是最需要人去看
+// 一眼的那批（「模型判错了没有」正是灰度期要回答的问题），而图片没有「160 字符预览」
+// 这种折中形态可用，不存原图就等于复核不了。review 同理。
+func prepareEvidence(item *MediaItem, hash string, userID int, forceCopyArgs ...bool) (string, func()) {
 	forceCopy := len(forceCopyArgs) > 0 && forceCopyArgs[0]
 	ext := evidenceExt(item)
 
@@ -954,8 +982,8 @@ func prepareEvidence(item *MediaItem, hash string, userID int, forceCopyArgs ...
 		// 而主桶挂着整桶 7 天的生命周期规则，第 8 天就没了。取证材料要活到记录保留期，
 		// 只能自己复制一份进这个桶——多花一次拷贝，换的是证据真的还在。
 		key := mediastore.BuildKey("evidence", "", userID, hash, ext, time.Now())
-		return evidenceSchemeDedicated + key, func(wait bool) {
-			uploadEvidence(item, key, mediastore.ModerationPersist, wait)
+		return evidenceSchemeDedicated + key, func() {
+			uploadEvidence(item, key, mediastore.ModerationPersist)
 		}
 	}
 
@@ -968,8 +996,8 @@ func prepareEvidence(item *MediaItem, hash string, userID int, forceCopyArgs ...
 		return evidenceSchemeShared + key, nil
 	}
 	key := mediastore.BuildKey("moderation", "", userID, hash, ext, time.Now())
-	return evidenceSchemeShared + key, func(wait bool) {
-		uploadEvidence(item, key, mediastore.Persist, wait)
+	return evidenceSchemeShared + key, func() {
+		uploadEvidence(item, key, mediastore.Persist)
 	}
 }
 
@@ -981,17 +1009,12 @@ type persistFunc func(ctx context.Context, key string, src mediastore.PersistSou
 //
 // 失败的后果是记录指向一个不存在的对象——SignEvidenceURL 会在签名前确认存在性，
 // 给出「留存失败」而不是一个打不开的链接。
-func uploadEvidence(item *MediaItem, key string, persist persistFunc, wait bool) {
-	if wait {
-		if !acquireEvidenceSlotWait() {
-			common.SysLog("moderation: 同步取证等待名额超时，跳过一份留存（" + key + "）")
-			return
-		}
-	} else if !acquireEvidenceSlot() {
-		// 拿不到名额说明后台已经堆了太多留存任务。放弃这一个而不是排队：
-		// 每个任务最多占 MaxObjectSizeMB 的内存，无界排队会把进程拖垮，
-		// 而丢一份取证材料的代价远小于 OOM。
-		common.SysLog("moderation: 取证留存并发已满，跳过一份留存（" + key + "）")
+func uploadEvidence(item *MediaItem, key string, persist persistFunc) {
+	// 同步 block 与异步队列都等槽位，不再"拿不到就丢"。所有异步队列由同一个
+	// worker 串行消费，同一时刻最多占 1 个槽，另一个槽留给马上要删原对象的 block；
+	// 队列有界（条数 + 字节，见 enqueueEvidenceUpload）。
+	if !acquireEvidenceSlotWait() {
+		common.SysLog("moderation: 取证等待名额超时，跳过一份留存（" + key + "）")
 		return
 	}
 	defer releaseEvidenceSlot()
@@ -1065,12 +1088,179 @@ const evidenceConcurrency = 2
 
 var evidenceSlots = make(chan struct{}, evidenceConcurrency)
 
-func acquireEvidenceSlot() bool {
+// evidenceAsyncQueueSize / evidenceBlockQueueSize 异步取证上传的排队上限。
+//
+// 以前每条异步取证各起一个 goroutine，拿不到槽位就丢。review 也开始留证后，
+// 一次 3 张图的 review 会同时抢 2 个槽，第 3 份就静默丢失。现在异步上传走
+// 固定 worker + 有界队列：
+//   - 排队而不是抢不到就丢（同一次请求的多张图按序做完）；
+//   - 输入侧 block 有自己的队列，条数与字节额度都独立（review 挤不满它），
+//     worker 优先消费它；
+//     同一时刻只跑一个异步上传，另一个槽始终留给产物 block 的同步取证；
+//   - 每个队列同时限制条数和字节数（evidenceQueueMaxBytes）。data-url 可能带几十 MB
+//     的 base64，只限条数挡不住内存放大；满了仍然显式丢弃并记日志。
+const (
+	evidenceAsyncQueueSize = 32
+	evidenceBlockQueueSize = 16
+	evidenceQueueMaxBytes  = 128 << 20 // 单个队列的额度，两个队列合计 256 MB
+)
+
+type evidenceUploadJob struct {
+	upload func()
+	size   int64
+}
+
+type evidenceQueue struct {
+	jobs chan evidenceUploadJob
+	// bytes 已入队、尚未执行完的任务大小之和（按入队时 item.URL 的字节数计）。
+	bytes atomic.Int64
+}
+
+var (
+	evidenceAsyncQueue = &evidenceQueue{jobs: make(chan evidenceUploadJob, evidenceAsyncQueueSize)}
+	evidenceBlockQueue = &evidenceQueue{jobs: make(chan evidenceUploadJob, evidenceBlockQueueSize)}
+	evidenceWorkerOnce sync.Once
+)
+
+// enqueueEvidenceUpload 把异步取证任务交给对应队列。
+// block=true 的输入侧 block 用专属队列（容量独立，不会被 review 挤满）；
+// 返回 false 表示队列已满、这份证据会被丢弃（调用方负责 done + 记日志）。
+func enqueueEvidenceUpload(upload func(), block bool, size int) bool {
+	evidenceWorkerOnce.Do(func() {
+		gopool.Go(drainEvidenceQueues)
+	})
+	q := evidenceAsyncQueue
+	if block {
+		q = evidenceBlockQueue
+	}
+	n := int64(size)
+	// 队列空着时不看字节额度：单个超额任务的内存本来就由请求体上限兜住，
+	// 在这里拒掉等于让大文件永远留不下证据。
+	if total := q.bytes.Add(n); total > evidenceQueueMaxBytes && total != n {
+		q.bytes.Add(-n)
+		return false
+	}
 	select {
-	case evidenceSlots <- struct{}{}:
+	case q.jobs <- evidenceUploadJob{upload: upload, size: n}:
 		return true
 	default:
+		q.bytes.Add(-n)
 		return false
+	}
+}
+
+// drainEvidenceQueues 是异步取证队列唯一的消费者。block 队列优先，避免堵在
+// review 后面；消费完一个再取下个，保证同一时刻只有一个异步上传占槽。
+// 每个任务单独 recover：一次上传 panic 只能丢那一份，不能让 worker 退出——
+// worker 靠 sync.Once 启动，退出了就再也起不来，之后所有 WaitEvidenceUploads
+// 会永远等下去。
+func drainEvidenceQueues() {
+	for {
+		select {
+		case job := <-evidenceBlockQueue.jobs:
+			evidenceBlockQueue.run(job)
+			continue
+		default:
+		}
+		select {
+		case job := <-evidenceBlockQueue.jobs:
+			evidenceBlockQueue.run(job)
+		case job := <-evidenceAsyncQueue.jobs:
+			evidenceAsyncQueue.run(job)
+		}
+	}
+}
+
+func (q *evidenceQueue) run(job evidenceUploadJob) {
+	defer func() {
+		q.bytes.Add(-job.size)
+		if r := recover(); r != nil {
+			common.SysError(fmt.Sprintf("moderation: 取证上传 panic，已跳过该任务: %v", r))
+		}
+	}()
+	job.upload()
+}
+
+// evidenceInflight 按请求登记尚未完成的异步取证上传。
+//
+// 一批多图里，前面判 review 的证据上传是异步的；后面任一张判 block / 审核不可用，
+// 调用方会删掉整批源 OBS 对象。删之前必须 WaitEvidenceUploads，否则上传还没读完
+// 源对象就被删掉，记录里只留下一个打不开的 object_key。正常放行不会调用等待。
+var evidenceInflight = struct {
+	sync.Mutex
+	count map[string]int
+	wake  map[string]chan struct{}
+}{
+	count: make(map[string]int),
+	wake:  make(map[string]chan struct{}),
+}
+
+// beginEvidenceUpload 在异步取证入队前按请求登记；返回的 done 必须在任务结束后调用。
+func beginEvidenceUpload(owner string) func() {
+	if owner == "" {
+		return func() {}
+	}
+	evidenceInflight.Lock()
+	evidenceInflight.count[owner]++
+	evidenceInflight.Unlock()
+
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			evidenceInflight.Lock()
+			evidenceInflight.count[owner]--
+			if evidenceInflight.count[owner] == 0 {
+				delete(evidenceInflight.count, owner)
+				if ch, ok := evidenceInflight.wake[owner]; ok {
+					close(ch)
+					delete(evidenceInflight.wake, owner)
+				}
+			}
+			evidenceInflight.Unlock()
+		})
+	}
+}
+
+// evidenceWaitTimeout 删除源对象前等在途取证的总时长上限。
+//
+// 不能无限等：所有请求共用一个 review worker，前面排着别的请求时最坏要等十几分钟。
+// 超时就记日志并继续删——宁可留一个打不开的 object_key，也不能让用户响应卡住。
+const evidenceWaitTimeout = 30 * time.Second
+
+// WaitEvidenceUploads 等这个请求已登记的异步取证都结束（成功或失败都算结束），
+// 最多等 evidenceWaitTimeout。返回 true 表示已等到，false 表示超时。
+// 只在即将删掉整批源 OBS 对象前调用；owner 是请求的 RequestId。
+//
+// 刻意不收请求的 ctx：客户端断开不该让等待提前结束——源对象随后照样会被删，
+// 提前结束只会白白丢掉证据。
+func WaitEvidenceUploads(owner string) bool {
+	return waitEvidenceUploads(owner, evidenceWaitTimeout)
+}
+
+func waitEvidenceUploads(owner string, timeout time.Duration) bool {
+	if owner == "" {
+		return true
+	}
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+	for {
+		evidenceInflight.Lock()
+		if evidenceInflight.count[owner] == 0 {
+			evidenceInflight.Unlock()
+			return true
+		}
+		ch, ok := evidenceInflight.wake[owner]
+		if !ok {
+			ch = make(chan struct{})
+			evidenceInflight.wake[owner] = ch
+		}
+		evidenceInflight.Unlock()
+		select {
+		case <-ch:
+		case <-timer.C:
+			common.SysLog("moderation: 等待在途取证超时（" + owner + "），继续删除源对象（可能留下打不开的 object_key）")
+			return false
+		}
 	}
 }
 
@@ -1081,11 +1271,11 @@ func releaseEvidenceSlot() {
 	}
 }
 
-// acquireEvidenceSlotWait 给「马上要删除原对象的产物取证」用：不能因为普通
-// 异步取证占满槽位就静默丢掉唯一副本。最多等一个 persistMediaTimeout。
+// acquireEvidenceSlotWait 等一个取证槽位：同步 block 与异步队列都走这里，不再
+// 因为普通异步取证占满槽位就静默丢掉唯一副本。最多等两个 persistMediaTimeout。
 func acquireEvidenceSlotWait() bool {
 	// 两个槽位的上传各自最多 persistMediaTimeout；等上两轮确保不会因为槽位满
-	// 把「马上要删原件的产物取证」直接丢掉。只有同步拦截路径会等，正常请求不走。
+	// 把「马上要删原件的产物取证」直接丢掉。
 	timer := time.NewTimer(2 * persistMediaTimeout)
 	defer timer.Stop()
 	select {
@@ -1096,8 +1286,8 @@ func acquireEvidenceSlotWait() bool {
 	}
 }
 
-// persistMediaTimeout 留存一份违规媒体的超时。
-// 只对 block 的媒体走这条路，量很小；给足时间但不能无界。
+// persistMediaTimeout 留存一份取证媒体的超时（block 与 review 都走）。
+// 给足时间但不能无界。
 const persistMediaTimeout = 30 * time.Second
 
 // persistSourceFor 把待审媒体转成 mediastore 能吃的来源。

@@ -97,12 +97,15 @@ func persistGeminiInlineImages(c *gin.Context, info *relaycommon.RelayInfo, cand
 			if mr := moderation.ModerateOBSImageOutput(ctx, modReq, key); mr.Unavailable {
 				// 审核能力不可用：删掉已落盘的全部对象，返回 (nil, nil) 让调用方
 				// 退回 b64 交付（本来就是非 OBS 形态），不拒单也不计费拦截。
+				// 同批 review 图的异步取证还在跑，先等它读完源对象再删。
+				moderation.WaitEvidenceUploads(info.RequestId)
 				moderation.DeleteOBSOutputKeys(ctx, writtenKeys)
 				logger.LogWarn(c, "output moderation unavailable ("+mr.Reason+"), falling back to b64 delivery")
 				return nil, nil
 			} else if mr.Blocked {
 				// 整单失败，不交付任何一张；把前面已经审过并落盘的 OBS 也一起清掉，
 				// 否则请求失败后它们成了没有引用、也没人赔的孤儿对象。
+				moderation.WaitEvidenceUploads(info.RequestId)
 				moderation.DeleteOBSOutputKeys(ctx, writtenKeys)
 				return nil, &mr
 			}

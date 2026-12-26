@@ -726,6 +726,11 @@ func ClearModerationObjectKeysByIDs(ids []int) error {
 		Update("object_key", "").Error
 }
 
+// moderationEvidenceActions 会留 object_key 的判定动作（写侧见
+// service/moderation/media.go 的 recordMediaLog）。两处必须同一组：从 2026-12 起
+// review 也会留证，漏了任何一边，证据要么永远不被清理，要么还没到期就被当过期删掉。
+var moderationEvidenceActions = []string{ModerationActionBlock, ModerationActionReview}
+
 // LiveModerationEvidenceRefs 这批 key 里，哪些还被**未到期**的记录引用着。
 //
 // 删对象之前必须问一次：key 是内容寻址的，同一个对象可能被多条记录共享，
@@ -744,8 +749,8 @@ func LiveModerationEvidenceRefs(keys []string) (map[string]bool, error) {
 	_, blockCutoff := ModerationRetentionCutoffs()
 	var found []string
 	err := DB.Model(&ModerationLog{}).
-		Where("action = ? AND created_at >= ? AND object_key IN ?",
-			ModerationActionBlock, blockCutoff, keys).
+		Where("action IN ? AND created_at >= ? AND object_key IN ?",
+			moderationEvidenceActions, blockCutoff, keys).
 		Distinct().
 		Pluck("object_key", &found).Error
 	if err != nil {
@@ -765,16 +770,16 @@ func LiveModerationEvidenceRefs(keys []string) (map[string]bool, error) {
 func ExpiredModerationEvidence(limit int) ([]ModerationEvidenceRef, error) {
 	_, blockCutoff := ModerationRetentionCutoffs()
 	var refs []ModerationEvidenceRef
-	// 只有 block 记录会留取证对象（prepareEvidence 只对它留存），
+	// 只有 block 与 review 记录会留取证对象（recordMediaLog 只对这两类留存），
 	// 所以界值用 block 那一档——用 pass 那档会把还没到期的证据删掉。
-	// 带上 action = block：object_key 没有索引（varchar(512) 全长索引会超过
-	// MySQL 5.7 的 key 长度上限），而 action 有。只有 block 记录会留取证对象
-	// （prepareEvidence 只对它留存），所以这个条件是等价的，却能让优化器
+	// 带上 action IN：object_key 没有索引（varchar(512) 全长索引会超过
+	// MySQL 5.7 的 key 长度上限），而 action 有。只有这两类记录会留取证对象，
+	// 所以这个条件是等价的，却能让优化器
 	// 先按索引把范围缩到极小的一撮，而不是扫遍整个 created_at 区间——
 	// observe 期这张表会被 pass 记录灌得很大，差别是数量级的。
 	err := DB.Model(&ModerationLog{}).
 		Select("id, object_key").
-		Where("action = ? AND created_at < ? AND object_key <> ''", ModerationActionBlock, blockCutoff).
+		Where("action IN ? AND created_at < ? AND object_key <> ''", moderationEvidenceActions, blockCutoff).
 		Limit(limit).
 		Scan(&refs).Error
 	return refs, err

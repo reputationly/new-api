@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -152,6 +153,9 @@ func DeleteOBSOutputRefs(ctx context.Context, refs []string) {
 	DeleteOBSOutputKeys(ctx, keys)
 }
 
+// obsOutputDeleteTimeout 删除被拒产物的时长上限。
+const obsOutputDeleteTimeout = 15 * time.Second
+
 // DeleteOBSOutputKeys 删除主媒体 OBS 里的对象 key。调用方拿的是持久化旁路返回的
 // key（而不是已经变成签名 URL 的字串）时用这个入口。
 func DeleteOBSOutputKeys(ctx context.Context, keys []string) {
@@ -159,6 +163,10 @@ func DeleteOBSOutputKeys(ctx context.Context, keys []string) {
 	if len(all) == 0 {
 		return
 	}
+	// 不跟随请求取消：客户端断开时 ctx 已取消，照用会让删除直接失败，
+	// 被拒的产物就留在主桶里了。
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), obsOutputDeleteTimeout)
+	defer cancel()
 	if err := mediastore.DeleteObjects(ctx, all); err != nil {
 		common.SysError("moderation: 删除被拒的 OBS 产物失败: " + err.Error())
 	}

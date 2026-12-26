@@ -671,6 +671,8 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 						// 审核能力不可用：删掉 OBS 产物、降级回原始响应交付
 						// （上游 url / b64 不经过我方 OBS），不按基础设施失败拒单，
 						// 也不按内容拦截计费（不调用 MarkOutputModerationBlocked）。
+						// 前面 review 图的异步取证还在跑，先等它读完源对象再删。
+						moderation.WaitEvidenceUploads(info.RequestId)
 						moderation.DeleteOBSOutputKeys(c.Request.Context(), obsKeys)
 						responseBody = originalBody
 						logger.LogWarn(c, fmt.Sprintf("output moderation unavailable (%s), falling back to original response delivery", mr.Reason))
@@ -680,6 +682,8 @@ func OpenaiHandlerWithUsage(c *gin.Context, info *relaycommon.RelayInfo, resp *h
 					if mr.Blocked {
 						// 整个请求失败时不交付任何一张图；所有已写入的对象都删掉，
 						// 不能留下 idx 2 被拒、idx 1 还挂在我们 OBS 的孤儿对象。
+						// 同批 review 图的异步取证要先读完源对象，否则证据被删成死链。
+						moderation.WaitEvidenceUploads(info.RequestId)
 						moderation.DeleteOBSOutputKeys(c.Request.Context(), obsKeys)
 						relaycommon.MarkOutputModerationBlocked(c)
 						return &usageResp.Usage, types.NewErrorWithStatusCode(

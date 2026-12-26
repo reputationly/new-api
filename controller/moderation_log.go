@@ -214,9 +214,9 @@ func GetModerationLogMedia(c *gin.Context) {
 		return
 	}
 	if objectKey == "" {
-		// 三种成因：这条不是媒体记录；是媒体但没判 block（只有 block 才留存）；
+		// 三种成因：这条不是媒体记录；是媒体但没被判 block / review（只有这两类才留存）；
 		// 或者留存时媒体存储没配好。都不写审计——什么都没泄露出去。
-		common.ApiErrorMsg(c, "该记录未留存可复核的媒体：只有被判违规的图片/视频才会留存，且需要已配置媒体存储")
+		common.ApiErrorMsg(c, "该记录未留存可复核的媒体：只有判定为拦截或待复核的图片/视频才会留存，且需要已配置媒体存储")
 		return
 	}
 

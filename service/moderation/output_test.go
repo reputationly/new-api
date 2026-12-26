@@ -2,7 +2,10 @@ package moderation
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -278,4 +281,34 @@ func TestModerateTaskOutputSkipsAudioProduct(t *testing.T) {
 		t.Fatalf("非 OBS 产物不该进入音频跳过计数，计数 %d → %d", before, got)
 	}
 	// 音频不进视觉模型的约束仍由 isAudioProduct 的用例覆盖。
+}
+
+// TestDeleteOBSOutputKeysSurvivesClientDisconnect 客户端断开后被拒产物仍要删掉。
+//
+// 调用方传的是请求 ctx，断开即取消；照用会让删除请求根本发不出去，
+// 违规产物就留在主桶里。
+func TestDeleteOBSOutputKeysSurvivesClientDisconnect(t *testing.T) {
+	var deletes atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost && r.URL.Query().Has("delete") {
+			deletes.Add(1)
+		}
+		w.Header().Set("Content-Type", "application/xml")
+		_, _ = w.Write([]byte(`<?xml version="1.0" encoding="UTF-8"?><DeleteResult></DeleteResult>`))
+	}))
+	defer srv.Close()
+
+	t.Setenv("OBS_AK", "test-ak")
+	t.Setenv("OBS_SK", "test-sk")
+	s := system_setting.GetMediaStorageSettings()
+	saved := *s
+	defer func() { *s = saved }()
+	s.Endpoint, s.Bucket, s.Region = srv.URL, "test-bucket", "test-region"
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	DeleteOBSOutputKeys(ctx, []string{"images/a.png"})
+	if got := deletes.Load(); got != 1 {
+		t.Fatalf("请求已取消时仍应发出 1 次删除，得到 %d", got)
+	}
 }

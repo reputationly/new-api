@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/QuantumNous/new-api/types"
@@ -382,18 +384,17 @@ func TestEvidenceConcurrencyIsBounded(t *testing.T) {
 		}
 	}()
 	for i := 0; i < evidenceConcurrency; i++ {
-		if !acquireEvidenceSlot() {
+		if !acquireEvidenceSlotWait() {
 			t.Fatalf("占满闸之前第 %d 个就拿不到名额", i)
 		}
 		held++
 	}
-	if acquireEvidenceSlot() {
-		held++
-		t.Fatal("超过上限时必须拿不到名额，否则并发无界")
+	if len(evidenceSlots) != evidenceConcurrency {
+		t.Fatal("并发闸占满后槽位数应等于上限")
 	}
 	releaseEvidenceSlot()
 	held--
-	if !acquireEvidenceSlot() {
+	if !acquireEvidenceSlotWait() {
 		t.Fatal("释放后应能再次获取")
 	}
 	held++
@@ -480,5 +481,164 @@ func TestOutputEvidenceForcesCopyBeforeOBSDelete(t *testing.T) {
 	}
 	if !strings.Contains(k, "def456") {
 		t.Fatalf("取证 key 应包含内容 hash，得到 %q", k)
+	}
+}
+
+// TestMediaLogRetainsEvidenceForReview 待复核的媒体必须留证。
+//
+// review 与 pass 一样会被放行，但它是「已放行、等人复核」：文本侧 review 留了
+// ContentEnc 原文，媒体侧没有 preview，不留 object_key 就只剩一个「待复核」标签，
+// 复核的人看不到图，也没法判断是不是误杀。
+func TestMediaLogRetainsEvidenceForReview(t *testing.T) {
+	cases := []struct {
+		action Action
+		want   bool
+	}{
+		{ActionBlock, true},
+		{ActionReview, true},
+		{ActionPass, false},
+		{ActionMask, false},  // 目前只有文本会产生 mask
+		{ActionError, false}, // 审核没做完，不是判决
+	}
+	for _, c := range cases {
+		if got := mediaLogRetainsEvidence(c.action); got != c.want {
+			t.Errorf("mediaLogRetainsEvidence(%q) = %v, want %v", c.action, got, c.want)
+		}
+	}
+}
+
+// TestWaitEvidenceUploadsWaitsForInflight 删整批 OBS 原对象前必须能等在途的 review 取证。
+//
+// 多图请求里前面 review 的取证是异步的；不等它读完源对象就 DeleteOBSOutputKeys，
+// 记录会留下一个打不开的 object_key。
+func TestWaitEvidenceUploadsWaitsForInflight(t *testing.T) {
+	const owner = "wait-evidence-test-request"
+	done := beginEvidenceUpload(owner)
+	returned := make(chan struct{})
+	go func() {
+		WaitEvidenceUploads(owner)
+		close(returned)
+	}()
+
+	select {
+	case <-returned:
+		t.Fatal("上传还没结束，WaitEvidenceUploads 不该返回")
+	case <-time.After(30 * time.Millisecond):
+	}
+
+	done()
+	select {
+	case <-returned:
+	case <-time.After(time.Second):
+		t.Fatal("上传结束后 WaitEvidenceUploads 应被唤醒")
+	}
+
+	// 同一请求的两个上传必须等两份都结束。
+	done1 := beginEvidenceUpload(owner)
+	done2 := beginEvidenceUpload(owner)
+	done1()
+	stillWaiting := make(chan struct{})
+	go func() {
+		WaitEvidenceUploads(owner)
+		close(stillWaiting)
+	}()
+	select {
+	case <-stillWaiting:
+		t.Fatal("还有一份上传没结束，不能提前放行")
+	case <-time.After(30 * time.Millisecond):
+	}
+	done2()
+	select {
+	case <-stillWaiting:
+	case <-time.After(time.Second):
+		t.Fatal("两份上传结束后应返回")
+	}
+}
+
+// TestWaitEvidenceUploadsTimesOut 等待必须有上限：别人的上传排在同一个 worker 前面时，
+// 不能把删除路径（以及用户响应）永远卡住。超时要返回 false，调用方继续删。
+func TestWaitEvidenceUploadsTimesOut(t *testing.T) {
+	const owner = "wait-evidence-timeout-request"
+	done := beginEvidenceUpload(owner)
+	defer done()
+
+	start := time.Now()
+	if waitEvidenceUploads(owner, 20*time.Millisecond) {
+		t.Fatal("还有在途上传时不该返回 true")
+	}
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("等待没有按上限超时，耗时 %v", elapsed)
+	}
+}
+
+// TestEvidenceWorkerSurvivesUploadPanic 单个任务 panic 不能带走 worker。
+// worker 由 sync.Once 启动，once 不会重跑——它一死，之后所有等待都会永远卡住。
+func TestEvidenceWorkerSurvivesUploadPanic(t *testing.T) {
+	if !enqueueEvidenceUpload(func() { panic("evidence upload boom") }, false, 0) {
+		t.Fatal("enqueue panic job failed")
+	}
+	ok := make(chan struct{})
+	if !enqueueEvidenceUpload(func() { close(ok) }, false, 0) {
+		t.Fatal("enqueue follow-up job failed")
+	}
+	select {
+	case <-ok:
+	case <-time.After(2 * time.Second):
+		t.Fatal("panic 之后 worker 没再消费下一个任务")
+	}
+}
+
+// TestEvidenceQueueKeepsAllThreeReviewUploads 同一请求 3 张 review 图的三份上传都要
+// 被队列收下并执行完，不能像改前那样直接挤掉 1 份。
+func TestEvidenceQueueKeepsAllThreeReviewUploads(t *testing.T) {
+	const owner = "three-review-images-request"
+	var ran atomic.Int32
+	for i := 0; i < 3; i++ {
+		done := beginEvidenceUpload(owner)
+		if !enqueueEvidenceUpload(func() {
+			defer done()
+			ran.Add(1)
+		}, false, 0) {
+			done()
+			t.Fatal("队列不该收不下 3 份 review 上传")
+		}
+	}
+	if !WaitEvidenceUploads(owner) {
+		t.Fatal("三份 review 上传应在上限内全部完成")
+	}
+	if got := ran.Load(); got != 3 {
+		t.Fatalf("跑完的 review 上传 = %d, want 3", got)
+	}
+}
+
+// TestEvidenceQueueByteBudget 队列不能只限条数：data-url 可能带几十 MB 的 base64。
+// 额度按队列独立，review 占满自己的额度时 block 证据仍要收得下；
+// 单个超额任务在队列空时放行，否则大文件永远留不下证据。
+func TestEvidenceQueueByteBudget(t *testing.T) {
+	release := make(chan struct{})
+	reviewDone, blockDone := make(chan struct{}), make(chan struct{})
+	if !enqueueEvidenceUpload(func() { <-release; close(reviewDone) }, false, evidenceQueueMaxBytes+1) {
+		t.Fatal("队列空时单个超额任务应当放行")
+	}
+	if enqueueEvidenceUpload(func() {}, false, 1) {
+		t.Error("review 额度已满，不该再收 review")
+	}
+	if !enqueueEvidenceUpload(func() { close(blockDone) }, true, 10<<20) {
+		t.Fatal("review 占满额度时不该挤掉 block 证据")
+	}
+	close(release)
+	for _, ch := range []chan struct{}{reviewDone, blockDone} {
+		select {
+		case <-ch:
+		case <-time.After(2 * time.Second):
+			t.Fatal("已入队的任务没有被执行")
+		}
+	}
+	// 额度在任务返回之后才归还，等它归零，免得影响后面的用例。
+	for deadline := time.Now().Add(2 * time.Second); evidenceAsyncQueue.bytes.Load() != 0 || evidenceBlockQueue.bytes.Load() != 0; {
+		if time.Now().After(deadline) {
+			t.Fatal("任务执行完后字节额度没有归还")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

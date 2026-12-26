@@ -654,3 +654,75 @@ func TestModerationLogCarriesJudgedPreview(t *testing.T) {
 		t.Fatal("preview 不能因为有了 judged_preview 就丢掉——上下文还要靠它")
 	}
 }
+
+// TestModerationEvidenceQueriesCoverReview 取证清理与「仍被引用」都必须算上 review。
+//
+// 2026-12 起 review 的媒体也会留 object_key：待复核要能看原图才能判断误杀。
+// 如果这两个查询仍写死 action='block'：
+//   - 过期的 review 取证对象永远不会被清（桶里一直留着已放行的内容）；
+//   - 未到期的 review 引用不算数，同 key 的 block 证据到期时会把仍被 review
+//     记录指向的对象删掉，记录页「查看媒体」变成死链。
+func TestModerationEvidenceQueriesCoverReview(t *testing.T) {
+	if err := DB.AutoMigrate(&ModerationLog{}); err != nil {
+		t.Fatalf("建表失败: %v", err)
+	}
+	if err := DB.Where("1 = 1").Delete(&ModerationLog{}).Error; err != nil {
+		t.Fatalf("清表失败: %v", err)
+	}
+
+	_, cutoff := ModerationRetentionCutoffs()
+	seed := []struct {
+		requestID string
+		action    string
+		objectKey string
+		createdAt int64
+	}{
+		{"ev-review-expired", ModerationActionReview, "key-review-expired", cutoff - 10},
+		{"ev-block-expired", ModerationActionBlock, "key-block-expired", cutoff - 10},
+		// 同 key 的 block 已到期、review 还没到期：不能把对象删掉。
+		{"ev-block-shared", ModerationActionBlock, "key-shared", cutoff - 10},
+		{"ev-review-shared", ModerationActionReview, "key-shared", cutoff + 10},
+		// 非 block/review 的记录即使碰巧带 object_key 也不算取证引用。
+		{"ev-pass", ModerationActionPass, "key-pass", cutoff - 10},
+		{"ev-error", ModerationActionError, "key-error", cutoff - 10},
+	}
+	for _, s := range seed {
+		if err := DB.Create(&ModerationLog{
+			RequestId: s.requestID,
+			Action:    s.action,
+			ObjectKey: s.objectKey,
+			CreatedAt: s.createdAt,
+		}).Error; err != nil {
+			t.Fatalf("造数据 %s: %v", s.requestID, err)
+		}
+	}
+
+	refs, err := ExpiredModerationEvidence(100)
+	if err != nil {
+		t.Fatalf("查过期取证失败: %v", err)
+	}
+	gotExpired := map[string]bool{}
+	for _, r := range refs {
+		gotExpired[r.ObjectKey] = true
+	}
+	if !gotExpired["key-review-expired"] {
+		t.Error("已过期的 review 取证对象没被 ExpiredModerationEvidence 捞出来，永远不会被清理")
+	}
+	if !gotExpired["key-block-expired"] || !gotExpired["key-shared"] {
+		t.Errorf("block 的过期取证被漏了: %v", gotExpired)
+	}
+	if gotExpired["key-pass"] || gotExpired["key-error"] {
+		t.Errorf("非 block/review 的记录不该当取证清理: %v", gotExpired)
+	}
+
+	live, err := LiveModerationEvidenceRefs([]string{"key-shared", "key-review-expired"})
+	if err != nil {
+		t.Fatalf("查取证引用失败: %v", err)
+	}
+	if !live["key-shared"] {
+		t.Error("还有未到期的 review 记录引用 key-shared，不能当无引用删掉")
+	}
+	if live["key-review-expired"] {
+		t.Error("已过期的 review 记录不应算作仍被引用")
+	}
+}
