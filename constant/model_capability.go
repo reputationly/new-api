@@ -52,21 +52,28 @@ var AudioCapabilities = []string{
 	"声音设计",
 }
 
-// MusicCapabilities 涵盖 ACE-Step 文生音乐/音乐改编/音乐重绘 —— 归入体验区
-// 「音乐模型」下的子标签页,并在模型广场同归「音乐」能力分类。
+// MusicCapabilities 涵盖 ACE-Step 文生音乐/音乐改编/音乐重绘,以及 SoulX-Singer 的
+// 歌声合成/歌声转换 —— 归入体验区「音乐模型」下的子标签页,并在模型广场同归
+// 「音乐」能力分类。
 // 文生音乐这个 tab 另可挂 MiniMax-Music3(按模型声明的引擎族分流,不占新能力词)。
 //
 // 2026-07 下线:视频生音/视频配音效/视频配乐(AudioX v2a/tv2a)——视频配乐产品线移交
 // LTX-2.3(task_type=v2a 契约改判,产物为配好音的视频),标签迁入 VideoCapabilities。
-// 2026-08 下线:AudioX(文生音效 t2a、视频生音乐 v2m/tv2m)与 SoulX-Singer(歌声合成
-// svs),实例已收到 0。**这里删掉「文生音效」「歌声合成」只影响写入侧**:存量
-// MusicModelConfig 里若还挂着这两个标签,它们会掉出「模型能力」分类、变成普通标签,
-// 清理时把模型上的标签一并摘掉即可。任务日志对这几个 task_type 的中文标签是另一处,
-// 刻意保留(见 web TaskLogsColumnDefs)。
+// 2026-08 下线:AudioX(文生音效 t2a、视频生音乐 v2m/tv2m),实例已收到 0。**这里
+// 删掉「文生音效」只影响写入侧**:存量 MusicModelConfig 里若还挂着这个标签,它会
+// 掉出「模型能力」分类、变成普通标签,清理时把模型上的标签一并摘掉即可。
+// SoulX-Singer 的「歌声合成」(svs)同期下线后于 2026-12 随后端 svs/svc 支持恢复,
+// 并新增「歌声转换」(svc)。注意这两项目前**只开放 API**:体验区和管理页还没有
+// svs/svc 入口,前端 MUSIC_CAPABILITIES 未同步是有意的;也不进 playground tab
+// 迁移种子(避免把 maxChars 复制成 tab 级、盖过运营的模型级配置)。要开体验区
+// 入口时一起补。
+// 任务日志对这几个 task_type 的中文标签见 web TaskLogsColumnDefs。
 var MusicCapabilities = []string{
 	"文生音乐",
 	"音乐改编",
 	"音乐重绘",
+	"歌声合成",
+	"歌声转换",
 }
 
 // IsCapabilityTag 判断某个标签词是否属于能力词表（图片、视频、语音或音乐）。

@@ -7,6 +7,8 @@
 // 2026-08 下线:AudioX(文生音效 t2a、视频生音乐 v2m/tv2m)与 SoulX-Singer(歌声合成 svs)
 // —— 实例已收到 0,体验区入口、参数与模板一并摘除。任务日志仍保留这几个 task_type
 // 的中文标签,以免历史记录只显示原始值。
+// 2026-12 后端恢复了 svs 并新增 svc(歌声转换),但**只开放 API**:体验区与管理页
+// 目前没有 svs/svc 入口,下面的 MUSIC_CAPABILITIES / MUSIC_TAB_ORDER 未同步是有意的。
 // 通用状态机/轮询/内容地址等工具直接复用 videoPlayground.constants;结果播放/下载按返回的
 // content-url + media-type 处理,格式无关(见 MusicChatArea)。
 
@@ -39,6 +41,8 @@ export const MUSIC_QUEUE_POLL_MAX_TIMES = 600;
 // 三个能力标签(= 体验区子标签页名;中文即值),都由 ACE-Step 承载;文生音乐另可挂
 // MiniMax-Music3(按引擎族分流,不占新能力词)。
 // 与后端 constant/model_capability.go 的 MusicCapabilities 保持一致(新增能力两处同步)。
+// 例外:歌声合成(SVS)/歌声转换(SVC)后端有标签、但体验区还没有入口,故意不在这里
+// 列出;开放体验区入口时再把它们同步进来。
 export const MUSIC_T2M_CAPABILITY = '文生音乐';
 export const MUSIC_COVER_CAPABILITY = '音乐改编';
 export const MUSIC_REPAINT_CAPABILITY = '音乐重绘';

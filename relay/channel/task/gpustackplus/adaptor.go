@@ -84,6 +84,9 @@ var validTaskTypes = map[string]bool{
 	"v2a": true,
 	// 音乐生成(ACE-Step):t2m 纯文本、cover 参考音频、repaint 源音频。
 	"t2m": true, "cover": true, "repaint": true,
+	// 歌声(vLLM-Omni audiogen):SVS 歌声合成、SVC 歌声转换。两者输入相同(音色参考 +
+	// 目标演唱/目标曲),区别在加载的模型视图(pipeline 由模型 config.json 决定)。
+	"svs": true, "svc": true,
 }
 
 // legacyInputKeys 旧的原始输入 / 引擎原生路径字段:输入统一走 input_refs,这些键
@@ -370,7 +373,7 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	// task_type 白名单校验(§N2):它可能来自 metadata,非法值既会让 NFS 写盘路径异常,
 	// 也会被门面拒;就地本地 400,不进后续物化 / 提交。
 	if !validTaskTypes[taskType] {
-		return nil, localBadRequest(fmt.Errorf("不支持的 task_type: %q(允许:t2i/i2i/t2v/i2v/l2va/flf2v/tts/s2v/r2va/sr/v2a/v2v/rv2v/r2v/mv2v/ads2v/t2m/cover/repaint)", taskType))
+		return nil, localBadRequest(fmt.Errorf("不支持的 task_type: %q(允许:t2i/i2i/t2v/i2v/l2va/flf2v/tts/s2v/r2va/sr/v2a/v2v/rv2v/r2v/mv2v/ads2v/t2m/cover/repaint/svs/svc)", taskType))
 	}
 	// vLLM-Omni 音乐引擎(MiniMax-Music3 / ACE-Music)借用 task_type=tts 抵达引擎的
 	// /v1/tasks/audio/(它本就是 /v1/audio/speech 的异步孪生),但**它不是语音模型** ——
@@ -404,11 +407,11 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if imageShapeTaskTypes[taskType] {
 		applyImageShape(body, strings.TrimSpace(req.Size))
 	}
-	// SoulX svs 的文本仅占位(引擎按 prompt_audio/target_audio 生成歌声),但引擎 input 需非空、
-	// 且真机验证过的请求带 "soulx-singer" 标签。ValidateBasicTaskRequest 已豁免 svs 的空 prompt,
-	// 这里为空时兜底一个 label,避免直连空 prompt 传到引擎(v2a/v2m 纯视频输入,空 prompt 是正确
-	// 语义,不兜底)。
-	if taskType == "svs" && strings.TrimSpace(req.Prompt) == "" {
+	// SoulX svs/svc 的文本仅占位(引擎按 prompt_audio/target_audio 生成歌声),但引擎 input
+	// 需非空、且真机验证过的请求带 "soulx-singer" 标签。ValidateBasicTaskRequest 已豁免
+	// svs/svc 的空 prompt,这里为空时兜底一个 label,避免直连空 prompt 传到引擎(v2a/v2m
+	// 纯视频输入,空 prompt 是正确语义,不兜底)。
+	if (taskType == "svs" || taskType == "svc") && strings.TrimSpace(req.Prompt) == "" {
 		req.Prompt = "soulx-singer"
 		body["prompt"] = req.Prompt
 	}
@@ -525,10 +528,11 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 			return nil, localBadRequest(err)
 		}
 	}
-	if taskType == "t2m" || taskType == "cover" || taskType == "repaint" {
+	if taskType == "t2m" || taskType == "cover" || taskType == "repaint" || taskType == "svs" || taskType == "svc" {
 		// 字数上限(MusicModelConfig,按模型/全局默认;0=不限制):就地本地 400,防前端(含
-		// 直连 /pg/videos)绕过。ACE-Step 校验 prompt/lyrics/sample_query;AudioX 文本类
-		// (t2a/tv2m)也归「音乐」大类,同样受 MusicModelConfig 字数限制,只有 prompt。
+		// 直连 /pg/videos)绕过。ACE-Step 与 svs/svc 校验 prompt(svs/svc 的 prompt 通常
+		// 是兜底占位词;AudioX 文本类 (t2a/tv2m) 也归「音乐」大类,同样受
+		// MusicModelConfig 字数限制,只有 prompt。
 		// (tv2a 已随 AudioX 视频配乐下线;v2a 现属视频大类,不走音乐字数限制。)
 		// 任一字段超限即拒。
 		//
@@ -620,6 +624,10 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		// 音乐生成:t2m 无输入;cover 需参考音频(metadata.reference_audio);
 		// repaint 需源音频(metadata.src_audio)。
 		refs, err = materializeMusicInputs(c, info, taskType, modelName, req)
+	case "svs", "svc":
+		// SoulX-Singer 歌声合成(SVS)/歌声转换(SVC):集成 preprocess 的
+		// prompt_audio(音色参考)+ target_audio(目标曲/目标演唱)各一条,均必填。
+		refs, err = materializeSingingInputs(c, info, taskType, modelName, req)
 	case "v2a":
 		// 视频配乐(LTX-2.3 首发):源视频(metadata.video)+ 可选 prompt(透传)。
 		// 归视频大类 → 走 VideoModelConfig 上限(newVideoMaterializer),与下线的
@@ -1116,6 +1124,12 @@ func InferTaskType(modelName string) string { return inferTaskType(modelName) }
 func inferTaskType(modelName string) string {
 	m := strings.ToLower(modelName)
 	switch {
+	// 歌声: SoulX-Singer SVS 与 SoulX-Singer-SVC SVC。SVC 的模型名带 -svc 后缀,
+	// 必须先判,否则会被下面的 soulx/singer 分支误判成 svs。
+	case (strings.Contains(m, "soulx") || strings.Contains(m, "singer")) && strings.Contains(m, "svc"):
+		return "svc"
+	case strings.Contains(m, "soulx") || strings.Contains(m, "singer"):
+		return "svs"
 	// 视频配乐(v2a,LTX-2.3 首发):只匹配任务 token(v2a/dub,如部署名 ltx2-v2a),
 	// 不匹配模型家族名——裸 "ltx" 会把 LTX-Video t2v/i2v、ltx2 t2av 等生成类部署
 	// 误判成配音。生成类 LTX 落 t2v 兜底;不带任务后缀的配音部署用显式
@@ -1917,6 +1931,34 @@ func materializeMusicInputs(c *gin.Context, info *relaycommon.RelayInfo, taskTyp
 	}
 	// 单值音频(必填),失败回滚。
 	if err := m.AddString(c.Request.Context(), field, 0, false, audio); err != nil {
+		m.Cleanup()
+		return nil, err
+	}
+	return m.Refs(), nil
+}
+
+// materializeSingingInputs 物化 SoulX-Singer 的集成 preprocess 输入:prompt_audio(音色
+// 参考人声,必填)与 target_audio(目标曲/伴奏/目标演唱,必填)。SVS 与 SVC 共用这两个
+// 输入;服务器内联抽歌词/音符/音高,免预计算元数据。门面把 prompt_audio/target_audio
+// 原样(引擎 extra_args 同名键)映射给引擎;language/control/num_inference_steps 等
+// 标量随 metadata 透传。
+func materializeSingingInputs(c *gin.Context, info *relaycommon.RelayInfo, taskType, modelName string, req relaycommon.TaskSubmitReq) (map[string][]string, error) {
+	promptAudio := metadataString(req.Metadata, "prompt_audio")
+	targetAudio := metadataString(req.Metadata, "target_audio")
+	if promptAudio == "" || targetAudio == "" {
+		return nil, fmt.Errorf("模型 %s 的任务类型 %s(歌声)需要 metadata.prompt_audio(音色参考)与 metadata.target_audio(目标曲/目标演唱)", modelName, taskType)
+	}
+	m := nfsinput.NewMaterializer(taskType, modelName, fmt.Sprintf("%d", info.UserId), inputGroupID(info))
+	// SoulX 归「音乐」大类,参考音上限配在 MusicModelConfig.refAudioMaxMB(不是 AudioModelConfig)。
+	if maxBytes, ok := common.MusicRefAudioMaxBytesForModel(taskType, req.Model, info.OriginModelName, modelName); ok {
+		m.SetMaxBytes(maxBytes)
+	}
+	ctx := c.Request.Context()
+	if err := m.AddString(ctx, nfsinput.FieldPromptAudio, 0, false, promptAudio); err != nil {
+		m.Cleanup()
+		return nil, err
+	}
+	if err := m.AddString(ctx, nfsinput.FieldTargetAudio, 0, false, targetAudio); err != nil {
 		m.Cleanup()
 		return nil, err
 	}

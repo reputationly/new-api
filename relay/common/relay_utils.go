@@ -265,11 +265,11 @@ func ValidateBasicTaskRequest(c *gin.Context, info *RelayInfo, action string, op
 	// 这些任务类型的输出不依赖提示词,允许空 prompt:
 	//   sr —— 视频超分,输出由源视频(metadata.video)决定;
 	//   v2a/v2m —— AudioX 视频→音效/音乐,纯视频输入(metadata.video),无需文本;
-	//   svs —— SoulX 歌声合成,输入是参考音+目标曲(metadata.prompt_audio/target_audio),
-	//          文本仅占位(gpustackplus adaptor 会为空时兜底一个 label)。
+	//   svs/svc —— SoulX 歌声合成/歌声转换,输入是参考音+目标曲(metadata.prompt_audio/
+	//              target_audio),文本仅占位(gpustackplus adaptor 会为空时兜底一个 label)。
 	// 其余任务类型仍必填提示词。
 	promptOptionalTaskTypes := map[string]bool{
-		"sr": true, "v2a": true, "v2m": true, "svs": true,
+		"sr": true, "v2a": true, "v2m": true, "svs": true, "svc": true,
 	}
 	// 有效 task_type:显式 metadata.task_type 优先;缺失时对靠模型名推断的场景做最小兜底,
 	// 避免直连(省略 task_type)的空 prompt 请求在 gpustackplus adaptor 推断出 task_type
@@ -284,7 +284,12 @@ func ValidateBasicTaskRequest(c *gin.Context, info *RelayInfo, action string, op
 	if effectiveTaskType == "" {
 		m := strings.ToLower(req.Model)
 		if strings.Contains(m, "soulx") || strings.Contains(m, "singer") {
-			effectiveTaskType = "svs"
+			// SVC 的模型名(soulx-singer-svc)也带 soulx/singer,SVC 后缀要先判。
+			if strings.Contains(m, "svc") {
+				effectiveTaskType = "svc"
+			} else {
+				effectiveTaskType = "svs"
+			}
 		} else if strings.Contains(m, "v2a") || strings.Contains(m, "dub") {
 			effectiveTaskType = "v2a"
 		}

@@ -115,7 +115,7 @@ const facadeTaskType = (record) => {
 // constant/playground_tab.go 的 task_type→tab 表),否则日志里的「类型」与模型广场
 // 的能力标签、体验区玩法三者对不上号。新增 task_type 时三处同步。
 // 颜色分大类:视频蓝、图片青、语音紫、音乐橙。
-const FACADE_TASK_TYPE_META = {
+export const FACADE_TASK_TYPE_META = {
   // 图片。i2i 覆盖「图生图/图像编辑/局部重绘/扩图/高清放大」五个能力标签,任务数据
   // 里无从区分,取大类泛称。
   t2i: { label: '文生图', color: 'cyan' },
@@ -153,12 +153,15 @@ const FACADE_TASK_TYPE_META = {
   t2m: { label: '文生音乐', color: 'orange' },
   cover: { label: '音乐改编', color: 'orange' },
   repaint: { label: '音乐重绘', color: 'orange' },
-  // ── 已下线玩法的只读标签 ─────────────────────────────────────────
-  // AudioX(t2a/v2m/tv2m)与 SoulX-Singer(svs)已于 2026-08 下线,写入侧全部摘除,
-  // 新任务不会再产生这几个 task_type。**这几行刻意保留**:删了的话历史记录就只显示
-  // 原始的 t2a/svs,谁也看不懂那是什么玩法 —— 读侧兼容的成本只有几行映射。
-  t2a: { label: '文生音效', color: 'orange' },
+  // 歌声(SoulX-Singer):svs 歌声合成、svc 歌声转换。svs 曾于 2026-08 下线，现已恢复；
+  // svc 是新增的 task_type。
   svs: { label: '歌声合成', color: 'orange' },
+  svc: { label: '歌声转换', color: 'orange' },
+  // ── 已下线玩法的只读标签 ─────────────────────────────────────────
+  // AudioX(t2a/v2m/tv2m)已于 2026-08 下线，写入侧全部摘除，新任务不会再产生这几个
+  // task_type。**这几行刻意保留**:删了的话历史记录就只显示原始的 t2a,谁也看不懂
+  // 那是什么玩法 —— 读侧兼容的成本只有几行映射。
+  t2a: { label: '文生音效', color: 'orange' },
   // AudioX 视频生音:已无前端入口,但 task_type 仍有效,直连仍可能产生记录。
   // 能力词表里没有对应标签(已随产品线下线),按其契约据实显示。
   v2m: { label: '视频生音乐', color: 'orange' },

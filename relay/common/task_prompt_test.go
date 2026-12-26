@@ -1,9 +1,12 @@
 package common
 
 import (
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/gin-gonic/gin"
 )
@@ -61,6 +64,41 @@ func TestTaskPromptFromRequest(t *testing.T) {
 	}
 	if got := TaskPromptFromRequest(&dto.GeneralOpenAIRequest{}); got != "" {
 		t.Errorf("没有消息的请求应返回空: %q", got)
+	}
+}
+
+// SoulX 歌声合成/转换的文本只是占位（输入是 prompt_audio + target_audio），
+// ValidateBasicTaskRequest 必须放行空 prompt；模型名要能推断出 svc，不能被 svs 吃掉。
+func TestValidateBasicTaskRequestAllowsEmptyPromptForSinging(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"svs 模型名推断", `{"model":"soulx-singer"}`},
+		{"svc 模型名推断", `{"model":"soulx-singer-svc"}`},
+		{"显式 task_type svs", `{"model":"my-deploy","metadata":{"task_type":"svs"}}`},
+		{"显式 task_type svc", `{"model":"my-deploy","metadata":{"task_type":"svc"}}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(tc.body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			info := &RelayInfo{TaskRelayInfo: &TaskRelayInfo{}}
+			if taskErr := ValidateBasicTaskRequest(c, info, constant.TaskActionGenerate); taskErr != nil {
+				t.Fatalf("歌声任务不该要求 prompt: %s", taskErr.Message)
+			}
+		})
+	}
+
+	// 对照：普通任务空 prompt 仍必须被拒，证明上面的放行不是把校验整个关掉。
+	c, _ := gin.CreateTestContext(httptest.NewRecorder())
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", strings.NewReader(`{"model":"some-video-model"}`))
+	c.Request.Header.Set("Content-Type", "application/json")
+	info := &RelayInfo{TaskRelayInfo: &TaskRelayInfo{}}
+	if taskErr := ValidateBasicTaskRequest(c, info, constant.TaskActionGenerate); taskErr == nil {
+		t.Fatal("普通视频任务空 prompt 应当仍被拒绝")
 	}
 }
 
