@@ -347,24 +347,17 @@ func UpdateOption(key string, value string) error {
 		return fmt.Errorf("配置 %s 不可修改，请使用全局模型源汇率", key)
 	}
 	// Save to database first
-	option := Option{
-		Key: key,
-	}
-	// https://gorm.io/docs/update.html#Save-All-Fields
-	if err := DB.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
-		return err
-	}
-	option.Value = value
-	// Save is a combination function.
-	// If save value does not contain primary key, it will execute Create,
-	// otherwise it will execute Update (with all fields).
-	//
-	// **写库失败必须报出去，不能只是更新内存。** 以前这里两次写库的错误都丢了：
-	// 库里没写进去，内存却换成了新值，接口照样回 success。管理员看到「保存成功」，
-	// 而 60 秒后 SyncOptions 从库里重新加载，那份旧值又把内存盖回去 ——
-	// 表现就是「保存完过一会儿刷新又还原了」，且日志里一个字都没有。
-	// 报错之后最后一道防线还在：updateOptionMap 不会被调用，内存和库保持一致。
-	if err := DB.Save(&option).Error; err != nil {
+	// 新键首次保存时 FirstOrCreate 与 Save 必须同事务：Save 失败要回滚掉刚插入的
+	// 空值行，否则其他副本后续重放会把空配置当成真实值。写库失败必须报出去，
+	// 不能更新内存并回 success；报错后 updateOptionMap 不执行，内存与库保持一致。
+	if err := DB.Transaction(func(tx *gorm.DB) error {
+		option := Option{Key: key}
+		if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
+			return err
+		}
+		option.Value = value
+		return tx.Save(&option).Error
+	}); err != nil {
 		return err
 	}
 	// 库已写入：即使下面的内存应用失败，其他副本也必须能感知到这次改动。
