@@ -71,6 +71,7 @@ const (
 	ContextKeyUserId      ContextKey = "id"
 	ContextKeyUserSetting ContextKey = "user_setting"
 	ContextKeyUserQuota   ContextKey = "user_quota"
+	ContextKeyUserPoints  ContextKey = "user_points"
 	ContextKeyUserStatus  ContextKey = "user_status"
 	ContextKeyUserEmail   ContextKey = "user_email"
 	ContextKeyUserGroup   ContextKey = "user_group"
@@ -142,6 +143,9 @@ const (
 	// controller 搬进 task.Properties.Continuation —— 轮询发生在几百秒之后,那时既
 	// 没有请求体也没有 ffprobe 结果,回显与对账都只能靠这份快照。
 	ContextKeyContinuationSnapshot ContextKey = "continuation_snapshot"
+
+	// ContextKeyPreferPointsChannel 缓存本次请求积分优先选路的判定结果。
+	ContextKeyPreferPointsChannel ContextKey = "prefer_points_channel"
 )
 
 // 聚合流水线的自调用归类头。

@@ -373,6 +373,13 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			newAPIError = channelErr
 			break
 		}
+		// 每次尝试都要调用：auto 分组跨组时 getChannel 可能把重试计数清零，
+		// 不能据此判断是否重定资金；渠道积分资格未变时函数本身是空操作。
+		if reconcileErr := service.ReconcileBillingForChannelRetry(c, relayInfo, channel.Id); reconcileErr != nil {
+			logger.LogError(c, reconcileErr.Error())
+			newAPIError = retryAPIErrorAfterReconcile(newAPIError, reconcileErr)
+			break
+		}
 
 		addUsedChannel(c, channel.Id)
 		bodyStorage, bodyErr := common.GetBodyStorage(c)
@@ -717,6 +724,12 @@ func RelayTask(c *gin.Context) {
 				taskErr = service.TaskErrorWrapperLocal(channelErr.Err, "get_channel_failed", http.StatusInternalServerError)
 				break
 			}
+		}
+		// 同上：auto 分组可能已把 retry 清零，这里必须无条件重定一次。
+		if reconcileErr := service.ReconcileBillingForChannelRetry(c, relayInfo, channel.Id); reconcileErr != nil {
+			logger.LogError(c, reconcileErr.Error())
+			taskErr = retryTaskErrorAfterReconcile(taskErr, reconcileErr)
+			break
 		}
 
 		addUsedChannel(c, channel.Id)

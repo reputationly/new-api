@@ -27,6 +27,7 @@ import (
 type BillingSession struct {
 	relayInfo        *relaycommon.RelayInfo
 	funding          FundingSource
+	requestedQuota   int // 创建会话时的预扣额度参数（信任旁路时 preConsumedQuota 为 0，重定资金需用原估算）
 	preConsumedQuota int // 实际预扣额度（信任用户可能为 0）
 	tokenConsumed    int // 令牌额度实际扣减量
 	extraReserved    int // 发送前补充预扣的额度（订阅退款时需要单独回滚）
@@ -99,18 +100,28 @@ func (s *BillingSession) Settle(actualQuota int) error {
 
 // Refund 退还所有预扣费，幂等安全，异步执行。
 func (s *BillingSession) Refund(c *gin.Context) {
-	s.startRefund(c)
+	s.startRefund(c, "请求失败")
 }
 
 func (s *BillingSession) RefundAndWait(c *gin.Context) error {
-	if done := s.startRefund(c); done != nil {
+	return s.refundAndWait(c, "请求失败")
+}
+
+// RefundAndWaitForRetry 在重试切换渠道、重建资金前退还旧预扣。请求还会继续，
+// 日志不能沿用“请求失败”，否则排查时会把正常重试误判成请求失败退款。
+func (s *BillingSession) RefundAndWaitForRetry(c *gin.Context) error {
+	return s.refundAndWait(c, "重试切换渠道（请求继续）")
+}
+
+func (s *BillingSession) refundAndWait(c *gin.Context, reason string) error {
+	if done := s.startRefund(c, reason); done != nil {
 		<-done
 		return s.refundErr
 	}
 	return nil
 }
 
-func (s *BillingSession) startRefund(c *gin.Context) <-chan struct{} {
+func (s *BillingSession) startRefund(c *gin.Context, reason string) <-chan struct{} {
 	s.mu.Lock()
 	if s.refunded || !s.needsRefundLocked() {
 		done := s.refundDone
@@ -122,8 +133,9 @@ func (s *BillingSession) startRefund(c *gin.Context) <-chan struct{} {
 	s.refundDone = done
 	s.mu.Unlock()
 
-	logger.LogInfo(c, fmt.Sprintf("用户 %d 请求失败, 返还预扣费（token_quota=%s, funding=%s）",
+	logger.LogInfo(c, fmt.Sprintf("用户 %d %s, 返还预扣费（token_quota=%s, funding=%s）",
 		s.relayInfo.UserId,
+		reason,
 		logger.FormatQuota(s.tokenConsumed),
 		s.funding.Source(),
 	))
@@ -526,10 +538,9 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		// 取不到时得 0，白名单非空则判定为不允许——降级方向是「不用积分、扣余额」，
 		// 保守且不漏钱。
 		//
-		// ⚠️ 已知边界：这里判的是**预扣费时**选中的渠道。跨渠道重试若从自建切到
-		// 外采，本次仍按预扣时的 funding 类型结算，会出现用积分付外采的钱。
-		// 同分组内重试才可能触发、且单笔封顶在预扣额度，暂不处理；真要堵需要把
-		// funding 类型的决策推迟到结算，那会改动 BillingSession 的核心时序。
+		// 这里判的是本次创建会话时选中的渠道。跨渠道重试若改变积分资格，控制器
+		// 会在下一轮发送前调用 ReconcileBillingForChannelRetry，按新渠道重建
+		// 钱包/混扣资金，不会出现用积分付非白名单渠道的钱。
 		channelId := common.GetContextKeyInt(c, constant.ContextKeyChannelId)
 		useHybrid := operation_setting.GetPointsSetting().Enabled &&
 			operation_setting.IsPointsEnabledForGroup(relayInfo.UsingGroup) &&
@@ -573,8 +584,9 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 		}
 
 		session := &BillingSession{
-			relayInfo: relayInfo,
-			funding:   funding,
+			relayInfo:      relayInfo,
+			funding:        funding,
+			requestedQuota: preConsumedQuota,
 		}
 		if apiErr := session.preConsume(c, preConsumedQuota); apiErr != nil {
 			return nil, apiErr
@@ -613,8 +625,9 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 			match:  match,
 		}
 		session := &BillingSession{
-			relayInfo: relayInfo,
-			funding:   funding,
+			relayInfo:      relayInfo,
+			funding:        funding,
+			requestedQuota: preConsumedQuota,
 		}
 		if apiErr := session.preConsume(c, preConsumedQuota); apiErr != nil {
 			if reason, need := funding.FailReason(); reason != "" {
@@ -632,7 +645,8 @@ func NewBillingSession(c *gin.Context, relayInfo *relaycommon.RelayInfo, preCons
 			subConsume = 1
 		}
 		session := &BillingSession{
-			relayInfo: relayInfo,
+			relayInfo:      relayInfo,
+			requestedQuota: preConsumedQuota,
 			funding: &SubscriptionFunding{
 				requestId: relayInfo.RequestId,
 				userId:    relayInfo.UserId,
