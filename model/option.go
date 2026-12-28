@@ -264,12 +264,14 @@ func loadOptionsFromDatabase(startup bool) {
 		if option.Key == pricingWriteLockKey || option.Key == legacyModelSourceRateKey || isRetiredFXOption(option.Key) || option.Key == legacySiteFXBackupKey || IsFixedQuotaDisplayOption(option.Key) {
 			continue
 		}
-		// 兜底重放每 60 秒跑一遍，绝大多数配置都没变。未变化时连 updateOptionMap
-		// 都不要进入：否则会原地改写包级配置结构体，与无锁读取的热路径形成数据竞争。
+		// 启动首次加载时 OptionMap 只是预填的占位值，不能据此断定运行时配置已生效：
+		// 例如 ServerAddress 的运行时默认值非空，而占位值是空串。必须按数据库重放一次。
+		// 之后的兜底重放每 60 秒跑一遍，绝大多数配置都没变；未变化时连 updateOptionMap
+		// 都不要进入，否则会原地改写包级配置结构体，与无锁读取的热路径形成数据竞争。
 		common.OptionMapRWMutex.RLock()
 		current, known := common.OptionMap[option.Key]
 		common.OptionMapRWMutex.RUnlock()
-		if known && common.Interface2String(current) == option.Value {
+		if !startup && known && common.Interface2String(current) == option.Value {
 			continue
 		}
 		err := updateOptionMap(option.Key, option.Value)
