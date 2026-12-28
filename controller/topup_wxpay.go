@@ -32,11 +32,20 @@ func init() {
 
 // ---- singleton ----
 
+type wxpayClientConfig struct {
+	appId       string
+	mchId       string
+	privateKey  string
+	certSerial  string
+	publicKey   string
+	publicKeyId string
+	apiV3Key    string
+}
+
 var (
 	wxpayMu            sync.Mutex
-	wxpayOnce          sync.Once
-	wxpayCoreClient    *core.Client
-	wxpayNotifyHandler *notify.Handler
+	wxpayCachedConfig  *wxpayClientConfig
+	wxpayCachedClients *wxpayClients
 	wxpayErr           error
 )
 
@@ -45,49 +54,64 @@ type wxpayClients struct {
 	handler *notify.Handler
 }
 
-func getWxpayClient() (*wxpayClients, error) {
-	wxpayOnce.Do(func() {
-		cfg := setting.WxpayPrivateKey
-		privKey, err := utils.LoadPrivateKey(formatWxpayPEM(cfg, "PRIVATE KEY"))
-		if err != nil {
-			wxpayErr = fmt.Errorf("wxpay load private key: %w", err)
-			return
-		}
-		pubKey, err := utils.LoadPublicKey(formatWxpayPEM(setting.WxpayPublicKey, "PUBLIC KEY"))
-		if err != nil {
-			wxpayErr = fmt.Errorf("wxpay load public key: %w", err)
-			return
-		}
-		verifier := verifiers.NewSHA256WithRSAPubkeyVerifier(setting.WxpayPublicKeyId, *pubKey)
-		client, err := core.NewClient(context.Background(),
-			option.WithMerchantCredential(setting.WxpayMchId, setting.WxpayCertSerial, privKey),
-			option.WithVerifier(verifier),
-		)
-		if err != nil {
-			wxpayErr = fmt.Errorf("wxpay init client: %w", err)
-			return
-		}
-		handler, err := notify.NewRSANotifyHandler(setting.WxpayApiV3Key, verifier)
-		if err != nil {
-			wxpayErr = fmt.Errorf("wxpay init notify handler: %w", err)
-			return
-		}
-		wxpayCoreClient = client
-		wxpayNotifyHandler = handler
-	})
-	if wxpayErr != nil {
-		return nil, wxpayErr
+var wxpayClientBuilder = func(cfg wxpayClientConfig) (*wxpayClients, error) {
+	privKey, err := utils.LoadPrivateKey(formatWxpayPEM(cfg.privateKey, "PRIVATE KEY"))
+	if err != nil {
+		return nil, fmt.Errorf("wxpay load private key: %w", err)
 	}
-	return &wxpayClients{client: wxpayCoreClient, handler: wxpayNotifyHandler}, nil
+	pubKey, err := utils.LoadPublicKey(formatWxpayPEM(cfg.publicKey, "PUBLIC KEY"))
+	if err != nil {
+		return nil, fmt.Errorf("wxpay load public key: %w", err)
+	}
+	verifier := verifiers.NewSHA256WithRSAPubkeyVerifier(cfg.publicKeyId, *pubKey)
+	client, err := core.NewClient(context.Background(),
+		option.WithMerchantCredential(cfg.mchId, cfg.certSerial, privKey),
+		option.WithVerifier(verifier),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("wxpay init client: %w", err)
+	}
+	handler, err := notify.NewRSANotifyHandler(cfg.apiV3Key, verifier)
+	if err != nil {
+		return nil, fmt.Errorf("wxpay init notify handler: %w", err)
+	}
+	return &wxpayClients{client: client, handler: handler}, nil
+}
+
+func currentWxpayClientConfig() wxpayClientConfig {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	return wxpayClientConfig{
+		appId:       setting.WxpayAppId,
+		mchId:       setting.WxpayMchId,
+		privateKey:  setting.WxpayPrivateKey,
+		certSerial:  setting.WxpayCertSerial,
+		publicKey:   setting.WxpayPublicKey,
+		publicKeyId: setting.WxpayPublicKeyId,
+		apiV3Key:    setting.WxpayApiV3Key,
+	}
+}
+
+func getWxpayClient() (*wxpayClients, error) {
+	cfg := currentWxpayClientConfig()
+	wxpayMu.Lock()
+	defer wxpayMu.Unlock()
+	if wxpayCachedConfig != nil && *wxpayCachedConfig == cfg {
+		return wxpayCachedClients, wxpayErr
+	}
+	clients, err := wxpayClientBuilder(cfg)
+	configCopy := cfg
+	wxpayCachedConfig = &configCopy
+	wxpayCachedClients, wxpayErr = clients, err
+	return wxpayCachedClients, wxpayErr
 }
 
 // ResetWxpayClient is called when admin saves new WeChat Pay config.
 func ResetWxpayClient() {
 	wxpayMu.Lock()
 	defer wxpayMu.Unlock()
-	wxpayOnce = sync.Once{}
-	wxpayCoreClient = nil
-	wxpayNotifyHandler = nil
+	wxpayCachedConfig = nil
+	wxpayCachedClients = nil
 	wxpayErr = nil
 }
 

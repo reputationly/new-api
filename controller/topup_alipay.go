@@ -39,28 +39,55 @@ func LogAlipaySandboxStatus() {
 
 // ---- singleton ----
 
+type alipayClientConfig struct {
+	appId      string
+	privateKey string
+	publicKey  string
+	sandbox    bool
+}
+
 var (
-	alipayMu   sync.Mutex
-	alipayOnce sync.Once
-	alipayInst *alipay.Client
-	alipayErr  error
+	alipayMu           sync.Mutex
+	alipayCachedConfig *alipayClientConfig
+	alipayInst         *alipay.Client
+	alipayErr          error
 )
 
+var alipayClientBuilder = func(cfg alipayClientConfig) (*alipay.Client, error) {
+	// 第三个参数为 isProduction：true 走生产网关，false 走沙箱网关。
+	// 由 setting.AlipaySandbox 反向控制。
+	client, err := alipay.New(cfg.appId, cfg.privateKey, !cfg.sandbox)
+	if err != nil {
+		return nil, fmt.Errorf("alipay init: %w", err)
+	}
+	if err := client.LoadAliPayPublicKey(cfg.publicKey); err != nil {
+		return nil, fmt.Errorf("alipay pubkey: %w", err)
+	}
+	return client, nil
+}
+
+func currentAlipayClientConfig() alipayClientConfig {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	return alipayClientConfig{
+		appId:      setting.AlipayAppId,
+		privateKey: setting.AlipayPrivateKey,
+		publicKey:  setting.AlipayPublicKey,
+		sandbox:    setting.AlipaySandbox,
+	}
+}
+
 func getAlipayClient() (*alipay.Client, error) {
-	alipayOnce.Do(func() {
-		// 第三个参数为 isProduction：true 走生产网关，false 走沙箱网关。
-		// 由 setting.AlipaySandbox 反向控制。
-		client, err := alipay.New(setting.AlipayAppId, setting.AlipayPrivateKey, !setting.AlipaySandbox)
-		if err != nil {
-			alipayErr = fmt.Errorf("alipay init: %w", err)
-			return
-		}
-		if err := client.LoadAliPayPublicKey(setting.AlipayPublicKey); err != nil {
-			alipayErr = fmt.Errorf("alipay pubkey: %w", err)
-			return
-		}
-		alipayInst = client
-	})
+	cfg := currentAlipayClientConfig()
+	alipayMu.Lock()
+	defer alipayMu.Unlock()
+	if alipayCachedConfig != nil && *alipayCachedConfig == cfg {
+		return alipayInst, alipayErr
+	}
+	client, err := alipayClientBuilder(cfg)
+	configCopy := cfg
+	alipayCachedConfig = &configCopy
+	alipayInst, alipayErr = client, err
 	return alipayInst, alipayErr
 }
 
@@ -68,7 +95,7 @@ func getAlipayClient() (*alipay.Client, error) {
 func ResetAlipayClient() {
 	alipayMu.Lock()
 	defer alipayMu.Unlock()
-	alipayOnce = sync.Once{}
+	alipayCachedConfig = nil
 	alipayInst = nil
 	alipayErr = nil
 }

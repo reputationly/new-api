@@ -817,62 +817,35 @@ func updateOptionMap(key string, value string) (err error) {
 	case "WaffoPancakeMinTopUp":
 		setting.WaffoPancakeMinTopUp, _ = strconv.Atoi(value)
 	case "AlipayAppId":
-		setting.AlipayAppId = value
-		if AlipayClientResetHook != nil {
-			AlipayClientResetHook()
-		}
+		updatePaymentSettingString(&setting.AlipayAppId, value, AlipayClientResetHook)
 	case "AlipayPrivateKey":
-		setting.AlipayPrivateKey = value
-		if AlipayClientResetHook != nil {
-			AlipayClientResetHook()
-		}
+		updatePaymentSettingString(&setting.AlipayPrivateKey, value, AlipayClientResetHook)
 	case "AlipayPublicKey":
-		setting.AlipayPublicKey = value
-		if AlipayClientResetHook != nil {
-			AlipayClientResetHook()
-		}
+		updatePaymentSettingString(&setting.AlipayPublicKey, value, AlipayClientResetHook)
 	case "AlipayMinTopUp":
 		setting.AlipayMinTopUp, _ = strconv.Atoi(value)
 	case "AlipaySandbox":
-		setting.AlipaySandbox, _ = strconv.ParseBool(value)
-		if AlipayClientResetHook != nil {
-			AlipayClientResetHook()
+		sandbox, _ := strconv.ParseBool(value)
+		if setting.AlipaySandbox != sandbox {
+			setting.AlipaySandbox = sandbox
+			if AlipayClientResetHook != nil {
+				AlipayClientResetHook()
+			}
 		}
 	case "WxpayAppId":
-		setting.WxpayAppId = value
-		if WxpayClientResetHook != nil {
-			WxpayClientResetHook()
-		}
+		updatePaymentSettingString(&setting.WxpayAppId, value, WxpayClientResetHook)
 	case "WxpayMchId":
-		setting.WxpayMchId = value
-		if WxpayClientResetHook != nil {
-			WxpayClientResetHook()
-		}
+		updatePaymentSettingString(&setting.WxpayMchId, value, WxpayClientResetHook)
 	case "WxpayPrivateKey":
-		setting.WxpayPrivateKey = value
-		if WxpayClientResetHook != nil {
-			WxpayClientResetHook()
-		}
+		updatePaymentSettingString(&setting.WxpayPrivateKey, value, WxpayClientResetHook)
 	case "WxpayApiV3Key":
-		setting.WxpayApiV3Key = value
-		if WxpayClientResetHook != nil {
-			WxpayClientResetHook()
-		}
+		updatePaymentSettingString(&setting.WxpayApiV3Key, value, WxpayClientResetHook)
 	case "WxpayCertSerial":
-		setting.WxpayCertSerial = value
-		if WxpayClientResetHook != nil {
-			WxpayClientResetHook()
-		}
+		updatePaymentSettingString(&setting.WxpayCertSerial, value, WxpayClientResetHook)
 	case "WxpayPublicKey":
-		setting.WxpayPublicKey = value
-		if WxpayClientResetHook != nil {
-			WxpayClientResetHook()
-		}
+		updatePaymentSettingString(&setting.WxpayPublicKey, value, WxpayClientResetHook)
 	case "WxpayPublicKeyId":
-		setting.WxpayPublicKeyId = value
-		if WxpayClientResetHook != nil {
-			WxpayClientResetHook()
-		}
+		updatePaymentSettingString(&setting.WxpayPublicKeyId, value, WxpayClientResetHook)
 	case "WxpayMinTopUp":
 		setting.WxpayMinTopUp, _ = strconv.Atoi(value)
 	case "TopupGroupRatio":
@@ -1017,6 +990,18 @@ func updateOptionMap(key string, value string) (err error) {
 		// No additional in-memory variable to update.
 	}
 	return err
+}
+
+// updatePaymentSettingString 只在配置值真的变化时更新并通知支付客户端重建。
+// options 每 60 秒全量重放，值没变也必须跳过，避免反复销毁正在使用的客户端。
+func updatePaymentSettingString(target *string, value string, reset func()) {
+	if *target == value {
+		return
+	}
+	*target = value
+	if reset != nil {
+		reset()
+	}
 }
 
 // handleConfigUpdate 处理分层配置更新，返回是否已处理
