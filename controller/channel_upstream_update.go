@@ -41,6 +41,7 @@ var channelUpstreamModelUpdateSelectFields = []string{
 	"base_url",
 	"models",
 	"model_mapping",
+	"model_alias",
 	"settings",
 	"setting",
 	"other",

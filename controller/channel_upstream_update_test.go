@@ -91,6 +91,10 @@ func TestChannelUpstreamModelUpdateSelectFieldsIncludeModelMapping(t *testing.T)
 	require.Contains(t, channelUpstreamModelUpdateSelectFields, "model_mapping")
 }
 
+func TestChannelUpstreamModelUpdateSelectFieldsIncludeModelAlias(t *testing.T) {
+	require.Contains(t, channelUpstreamModelUpdateSelectFields, "model_alias")
+}
+
 func TestNormalizeChannelModelMapping(t *testing.T) {
 	modelMapping := `{
 		" alias-model ": " upstream-model ",
@@ -120,6 +124,21 @@ func TestCollectPendingUpstreamModelChangesFromModels_WithModelMapping(t *testin
 
 	require.Equal(t, []string{}, pendingAddModels)
 	require.Equal(t, []string{"stale-model"}, pendingRemoveModels)
+}
+
+func TestCollectPendingUpstreamModelChangesFromModels_WithModelAlias(t *testing.T) {
+	pendingAddModels, pendingRemoveModels := collectPendingUpstreamModelChangesFromModels(
+		[]string{"public-model"},
+		[]string{"public-model", "internal-model"},
+		nil,
+		nil,
+		map[string]string{
+			"public-model": "internal-model",
+		},
+	)
+
+	require.Empty(t, pendingAddModels, "别名右侧的内部名不能被当成可新增的公开模型")
+	require.Empty(t, pendingRemoveModels)
 }
 
 func TestCollectPendingUpstreamModelChangesFromModels_WithIgnoredRegexPatterns(t *testing.T) {

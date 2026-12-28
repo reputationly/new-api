@@ -173,9 +173,7 @@ func main() {
 	model.InitModelVisibilityCache()
 	go model.SyncModelVisibilityCache(common.SyncFrequency)
 
-	// 模型别名（内部名隐藏）：决定「哪些模型名不该对用户出现」，列表与响应改写都读它，
-	// 因此与内存缓存开关无关，无条件初始化 + 轮询。
-	model.InitModelAliasCache()
+	// 模型别名缓存已在 InitResources 中先于首次定价构建完成初始化，这里只启动轮询。
 	go model.SyncModelAliasCache(common.SyncFrequency)
 
 	// 热更新配置
@@ -707,6 +705,10 @@ func InitResources() error {
 
 	// 清理旧的磁盘缓存文件
 	common.CleanupOldCacheFiles()
+
+	// 先加载模型别名缓存，确保后面的首次定价构建能过滤掉内部名；否则启动后
+	// 最长一个同步周期内，内部名会出现在公开模型广场。
+	model.InitModelAliasCache()
 
 	// 初始化模型
 	model.GetPricing()

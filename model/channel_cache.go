@@ -61,6 +61,9 @@ func InitChannelCache() {
 			}
 			models := strings.Split(channel.Models, ",")
 			for _, model := range models {
+				if IsHiddenModelName(strings.TrimSpace(model)) {
+					continue
+				}
 				if _, ok := newGroup2model2channels[group][model]; !ok {
 					newGroup2model2channels[group][model] = make([]int, 0)
 				}

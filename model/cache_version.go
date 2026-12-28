@@ -191,10 +191,14 @@ func defaultCacheReloaders() map[string]func() {
 			InvalidatePricingCache()
 		},
 		CacheDomainChannels: func() {
+			// 别名缓存必须先于渠道缓存重建，否则 InitChannelCache 会按旧的隐藏名单
+			// 把内部名重新塞进内存路由索引。
+			changedAliases := InitModelAliasCache()
 			InitChannelCache()
-			// 这里只能 InitModelAliasCache，不能 refreshModelAliasCache：后者会重建
-			// abilities（写共享库）并通知，只能由写方执行（见 model_alias.go 的注释）。
-			InitModelAliasCache()
+			// 非写副本看到 alias 变更后也要核对受影响渠道的 abilities，否则共享库里
+			// 被移除的内部名 ability 会残留在 routing 视图之外。这里不能调用
+			// refreshModelAliasCache：它会再次 NotifyCacheChanged，形成通知风暴。
+			ReconcileHiddenModelAbilities(changedAliases)
 			InitChannelModelCostCache()
 			InvalidatePricingCache()
 		},

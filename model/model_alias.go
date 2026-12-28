@@ -164,18 +164,25 @@ func InitModelAliasCache() []string {
 	return changed
 }
 
+// syncModelAliasCacheOnce 刷新别名缓存，并在隐藏名集合相对上次变化时对账 abilities。
+// 供版本 watcher 之外的 60 秒兜底/无 Redis 场景使用，与 channels 域重载保持同一语义。
+func syncModelAliasCacheOnce() {
+	changed := InitModelAliasCache()
+	ReconcileHiddenModelAbilities(changed)
+}
+
 // SyncModelAliasCache 周期性重建，供多节点部署感知其他节点的改动。
 //
-// 与 InitChannelCache 同频即可：两者都在等「别的节点改了库」。
-// 这里**不做** abilities 重建 —— abilities 存在库里、是共享的，重建只该由写操作触发，
-// 否则多节点会同时重建同一批渠道，删除与插入交错时会出现 abilities 短暂缺失。
+// 与 InitChannelCache 同频即可：两者都在等「别的节点改了库」。隐藏名集合变化时，
+// 不只更新本副本的名字缓存，也对账受影响渠道的 abilities，避免旧副本后续写渠道时
+// 继续携带已被删除的内部名记录。
 func SyncModelAliasCache(frequency int) {
 	if frequency <= 0 {
 		return
 	}
 	for {
 		time.Sleep(time.Duration(frequency) * time.Second)
-		InitModelAliasCache()
+		syncModelAliasCacheOnce()
 	}
 }
 
