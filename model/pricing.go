@@ -137,11 +137,11 @@ func InvalidatePricingCache() {
 
 // GetVendors 返回当前定价接口使用到的供应商信息
 func GetVendors() []PricingVendor {
-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		// 保证先刷新一次
-		GetPricing()
-	}
-	return vendorsList
+	// 先确保当前定价快照存在；GetPricing 内部会按 TTL 决定是否重建。
+	_ = GetPricing()
+	updatePricingLock.Lock()
+	defer updatePricingLock.Unlock()
+	return append([]PricingVendor(nil), vendorsList...)
 }
 
 func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
@@ -572,5 +572,11 @@ func updatePricing(imgRaw, vidRaw, audRaw, musRaw string) {
 
 // GetSupportedEndpointMap 返回全局端点到路径的映射
 func GetSupportedEndpointMap() map[string]common.EndpointInfo {
-	return supportedEndpointMap
+	modelSupportEndpointsLock.RLock()
+	defer modelSupportEndpointsLock.RUnlock()
+	result := make(map[string]common.EndpointInfo, len(supportedEndpointMap))
+	for key, value := range supportedEndpointMap {
+		result[key] = value
+	}
+	return result
 }
