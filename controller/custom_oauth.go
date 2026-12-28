@@ -256,8 +256,8 @@ func CreateCustomOAuthProvider(c *gin.Context) {
 		return
 	}
 
-	// Register the provider in the OAuth registry
-	oauth.RegisterOrUpdateCustomProvider(provider)
+	// 按数据库重建本副本注册表；模型层已递增 custom_oauth 版本通知其他副本。
+	_ = oauth.ReloadCustomProviders()
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -309,8 +309,6 @@ func UpdateCustomOAuthProvider(c *gin.Context) {
 		common.ApiErrorMsg(c, "未找到该 OAuth 提供商")
 		return
 	}
-
-	oldSlug := provider.Slug
 
 	// Check if new slug is taken by another provider
 	if req.Slug != "" && req.Slug != provider.Slug {
@@ -386,11 +384,8 @@ func UpdateCustomOAuthProvider(c *gin.Context) {
 		return
 	}
 
-	// Update the provider in the OAuth registry
-	if oldSlug != provider.Slug {
-		oauth.UnregisterCustomProvider(oldSlug)
-	}
-	oauth.RegisterOrUpdateCustomProvider(provider)
+	// 按数据库重建本副本注册表；模型层已递增 custom_oauth 版本通知其他副本。
+	_ = oauth.ReloadCustomProviders()
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -408,9 +403,8 @@ func DeleteCustomOAuthProvider(c *gin.Context) {
 		return
 	}
 
-	// Get existing provider to get slug
-	provider, err := model.GetCustomOAuthProviderById(id)
-	if err != nil {
+	// 先确认 Provider 存在。
+	if _, err := model.GetCustomOAuthProviderById(id); err != nil {
 		common.ApiErrorMsg(c, "未找到该 OAuth 提供商")
 		return
 	}
@@ -432,8 +426,8 @@ func DeleteCustomOAuthProvider(c *gin.Context) {
 		return
 	}
 
-	// Unregister the provider from the OAuth registry
-	oauth.UnregisterCustomProvider(provider.Slug)
+	// 按数据库重建本副本注册表；模型层已递增 custom_oauth 版本通知其他副本。
+	_ = oauth.ReloadCustomProviders()
 
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

@@ -44,10 +44,11 @@ func GetStatus(c *gin.Context) {
 	sourceRate, _ := billing_setting.GetModelSourceRate()
 
 	cs := console_setting.GetConsoleSetting()
+	// GetPasskeySettings 自己会取 OptionMap 读锁，必须在下面持有读锁之前调用。
+	passkeySetting := system_setting.GetPasskeySettings()
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 
-	passkeySetting := system_setting.GetPasskeySettings()
 	legalSetting := system_setting.GetLegalSettings()
 
 	data := gin.H{

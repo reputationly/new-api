@@ -13,13 +13,14 @@ import (
 // # 为什么需要它
 //
 // 现网 1 master + 3 slave 挂在同一个 Service 后面。写操作只刷新**处理该请求的那个
-// Pod** 的进程内缓存（options / channels+abilities+别名+成本 / 模型可见性），其余
-// Pod 只能等 SYNC_FREQUENCY（默认 60 秒）全量重建 —— 负载均衡下表现成"时灵时不灵"。
+// Pod** 的进程内缓存（options / channels+abilities+别名+成本 / 模型可见性 / 自定义
+// OAuth Provider 注册表），其余 Pod 只能等 SYNC_FREQUENCY（默认 60 秒）全量重建 ——
+// 负载均衡下表现成"时灵时不灵"。
 //
 // # 机制
 //
 //   - 写方在**写库提交之后** INCR 对应域的版本号；
-//   - 每个副本每 CACHE_VERSION_POLL_INTERVAL 秒 MGET 三个版本号，
+//   - 每个副本每 CACHE_VERSION_POLL_INTERVAL 秒 MGET 各域版本号，
 //     与自己上次看到的**不相等**就整类重建；
 //   - 60 秒全量轮询（SyncOptions / SyncChannelCache / …）保留作兜底。
 //
@@ -31,9 +32,10 @@ import (
 //  3. 比较用 `!=` 而不是 `>`：DCS 主备切换（异步复制）可能让计数回退，key 被淘汰/删除
 //     会变成不存在，任何"不相等"都该触发重建，自愈。
 const (
-	CacheDomainOptions   = "options"
-	CacheDomainChannels  = "channels"
-	CacheDomainModelMeta = "model_meta"
+	CacheDomainOptions     = "options"
+	CacheDomainChannels    = "channels"
+	CacheDomainModelMeta   = "model_meta"
+	CacheDomainCustomOAuth = "custom_oauth"
 )
 
 const cacheVersionKeyPrefix = "cache_version:"
@@ -48,7 +50,17 @@ const cacheVersionNotifyTimeout = 500 * time.Millisecond
 const cacheVersionPollTimeout = 2 * time.Second
 
 // cacheVersionDomains 固定顺序，保证一次 poll 内的重建顺序可预测。
-var cacheVersionDomains = []string{CacheDomainOptions, CacheDomainChannels, CacheDomainModelMeta}
+var cacheVersionDomains = []string{
+	CacheDomainOptions,
+	CacheDomainChannels,
+	CacheDomainModelMeta,
+	CacheDomainCustomOAuth,
+}
+
+// CustomOAuthReloadHook 由 oauth 包在 init 中注入，避免 model → oauth 的循环依赖。
+// 仅在版本 watcher 的 custom_oauth 域需要重建时调用；实现方必须原子替换注册表，
+// 查库失败时保留旧表，且绝不能再次 NotifyCacheChanged（防风暴）。
+var CustomOAuthReloadHook func() error
 
 // NotifyCacheChanged 在**写库提交成功之后**调用，通知其他副本重建该域缓存。
 //
@@ -172,6 +184,14 @@ func defaultCacheReloaders() map[string]func() {
 			InitModelVisibilityCache()
 			// 与写方 controller/model_meta.go 一致：立即重建定价缓存，不依赖 1 分钟 TTL。
 			RefreshPricing()
+		},
+		CacheDomainCustomOAuth: func() {
+			if CustomOAuthReloadHook == nil {
+				common.SysError("custom OAuth cache reloader hook is not registered")
+				return
+			}
+			// 重载函数自己会记录查库错误并保留旧表。
+			_ = CustomOAuthReloadHook()
 		},
 	}
 }

@@ -181,6 +181,9 @@ func main() {
 	// 热更新配置
 	go model.SyncOptions(common.SyncFrequency)
 
+	// 自定义 OAuth 注册表的 60 秒数据库兜底：Redis 关闭或版本通知失败时仍能收敛。
+	go oauth.SyncCustomProviders(common.SyncFrequency)
+
 	// 跨副本秒级失效：写方 INCR 版本号，各副本轮询发现变化即重建；60 秒全量同步保留作兜底。
 	model.StartCacheVersionWatcher(time.Duration(common.CacheVersionPollInterval) * time.Second)
 

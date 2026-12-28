@@ -172,6 +172,27 @@ func TestCacheVersionWatcherReloadsWhenCounterGoesBackwards(t *testing.T) {
 	assert.Equal(t, 1, fake.calls[CacheDomainChannels])
 }
 
+// W5b custom_oauth 域变化会调用 OAuth 包注入的重载函数。
+func TestCacheVersionWatcherReloadsCustomOAuthDomain(t *testing.T) {
+	mr := withCacheVersionRedis(t)
+	previousHook := CustomOAuthReloadHook
+	calls := 0
+	CustomOAuthReloadHook = func() error {
+		calls++
+		return nil
+	}
+	t.Cleanup(func() { CustomOAuthReloadHook = previousHook })
+
+	w := newCacheVersionWatcher(defaultCacheReloaders())
+	pollOnce(t, w)
+	mr.Incr(versionKey(CacheDomainCustomOAuth), 1)
+	pollOnce(t, w)
+	assert.Equal(t, 1, calls)
+
+	pollOnce(t, w)
+	assert.Equal(t, 1, calls, "版本没再变就不该重复重载")
+}
+
 // W6 MGET 失败：不重建、不推进 seen；恢复后照常发现期间的改动。
 func TestCacheVersionWatcherKeepsSeenOnRedisError(t *testing.T) {
 	mr := withCacheVersionRedis(t)
@@ -246,18 +267,23 @@ func TestStartCacheVersionWatcherDisabled(t *testing.T) {
 	assert.NotPanics(t, func() { StartCacheVersionWatcher(0) }, "interval=0 是应急关闭开关")
 }
 
-// M1 三个域的通知落在**字面量** key 上（防止常量打错字导致写读两侧对不上）。
+// M1 各域通知落在**字面量** key 上（防止常量打错字导致写读两侧对不上）。
 func TestCacheVersionKeyNames(t *testing.T) {
 	mr := withCacheVersionRedis(t)
 	for _, domain := range cacheVersionDomains {
 		NotifyCacheChanged(domain)
 	}
-	for _, key := range []string{"cache_version:options", "cache_version:channels", "cache_version:model_meta"} {
+	for _, key := range []string{
+		"cache_version:options",
+		"cache_version:channels",
+		"cache_version:model_meta",
+		"cache_version:custom_oauth",
+	} {
 		assert.True(t, mr.Exists(key), "缺少版本 key: %s", key)
 	}
 }
 
-// M2 生产重建表必须恰好覆盖三个域（多一个/少一个都说明写读两侧脱节）。
+// M2 生产重建表必须恰好覆盖所有域（多一个/少一个都说明写读两侧脱节）。
 func TestDefaultCacheReloadersCoverAllDomains(t *testing.T) {
 	reloaders := defaultCacheReloaders()
 	require.Len(t, reloaders, len(cacheVersionDomains))
@@ -276,6 +302,9 @@ func TestCacheVersionReloadersNeverNotify(t *testing.T) {
 	withOptionMap(t)
 	withMemoryCache(t)
 	seedCacheVersionChannel(t)
+	previousHook := CustomOAuthReloadHook
+	CustomOAuthReloadHook = func() error { return nil }
+	t.Cleanup(func() { CustomOAuthReloadHook = previousHook })
 
 	for _, domain := range cacheVersionDomains {
 		reloader := defaultCacheReloaders()[domain]
