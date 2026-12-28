@@ -27,8 +27,9 @@ var defaultFetchSetting = FetchSetting{
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("fetch_setting", &defaultFetchSetting)
+	config.GlobalConfig.RegisterSnapshot("fetch_setting")
 }
 
 func GetFetchSetting() *FetchSetting {
-	return &defaultFetchSetting
+	return config.GetSnapshot[FetchSetting]("fetch_setting")
 }

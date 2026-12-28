@@ -88,9 +88,10 @@ var arkAssetLibrarySettings = ArkAssetLibrarySettings{
 
 func init() {
 	config.GlobalConfig.Register("ark_asset_library", &arkAssetLibrarySettings)
+	config.GlobalConfig.RegisterSnapshot("ark_asset_library")
 }
 
-// GetArkAssetLibrarySettings 返回全局单例（config manager 已按 DB 覆盖）。
+// GetArkAssetLibrarySettings 返回当前配置快照（config manager 已按 DB 覆盖）。
 func GetArkAssetLibrarySettings() *ArkAssetLibrarySettings {
-	return &arkAssetLibrarySettings
+	return config.GetSnapshot[ArkAssetLibrarySettings]("ark_asset_library")
 }

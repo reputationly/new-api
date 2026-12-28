@@ -52,10 +52,11 @@ var watermarkColorPattern = regexp.MustCompile(`^#[0-9a-fA-F]{6}$`)
 
 func init() {
 	config.GlobalConfig.Register("watermark", &watermarkSettings)
+	config.GlobalConfig.RegisterSnapshot("watermark")
 }
 
 func GetWatermarkSettings() *WatermarkSettings {
-	return &watermarkSettings
+	return config.GetSnapshot[WatermarkSettings]("watermark")
 }
 
 func (s *WatermarkSettings) ResolveTemplate(group string, kind MediaKind) *WatermarkTemplate {

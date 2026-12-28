@@ -677,8 +677,9 @@ func EncryptModerationEndpoints(raw string) (string, error) {
 		return "", err
 	}
 
-	existing := make(map[string]string, len(moderationSettings.Endpoints))
-	for _, e := range moderationSettings.Endpoints {
+	currentEndpoints := GetModerationSettings().Endpoints
+	existing := make(map[string]string, len(currentEndpoints))
+	for _, e := range currentEndpoints {
 		existing[e.Name] = e.APIKey
 	}
 
@@ -907,11 +908,12 @@ var moderationSettings = ModerationSettings{
 
 func init() {
 	config.GlobalConfig.Register("moderation", &moderationSettings)
+	config.GlobalConfig.RegisterSnapshot("moderation")
 }
 
 // GetModerationSettings 返回全局单例（config manager 已按 DB 覆盖）。
 func GetModerationSettings() *ModerationSettings {
-	return &moderationSettings
+	return config.GetSnapshot[ModerationSettings]("moderation")
 }
 
 func firstChannelID(ids []int) int {

@@ -6,7 +6,6 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/system_setting"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
@@ -29,17 +28,11 @@ func TestLoadOptionsFromDatabaseSkipsUnchangedConfigWrites(t *testing.T) {
 	})
 	withOptionMap(t)
 
-	settings := system_setting.GetModerationSettings()
-	common.OptionMapRWMutex.Lock()
-	previousMode := settings.Mode
-	settings.Mode = system_setting.ModerationModeObserve
-	common.OptionMap["moderation.mode"] = "observe"
-	common.OptionMapRWMutex.Unlock()
+	originalMode := system_setting.GetModerationSettings().Mode
 	t.Cleanup(func() {
-		common.OptionMapRWMutex.Lock()
-		settings.Mode = previousMode
-		common.OptionMapRWMutex.Unlock()
+		require.NoError(t, updateOptionMap("moderation.mode", string(originalMode)))
 	})
+	require.NoError(t, updateOptionMap("moderation.mode", "observe"))
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -52,7 +45,7 @@ func TestLoadOptionsFromDatabaseSkipsUnchangedConfigWrites(t *testing.T) {
 				case <-stop:
 					return
 				default:
-					_ = settings.Mode
+					_ = system_setting.GetModerationSettings().Mode
 				}
 			}
 		}()
@@ -67,5 +60,5 @@ func TestLoadOptionsFromDatabaseSkipsUnchangedConfigWrites(t *testing.T) {
 		Where("`key` = ?", "moderation.mode").
 		Update("value", "blocking").Error)
 	loadOptionsFromDatabase(false)
-	require.Equal(t, system_setting.ModerationModeBlocking, settings.Mode, "实际变化的配置仍必须重放生效")
+	require.Equal(t, system_setting.ModerationModeBlocking, system_setting.GetModerationSettings().Mode, "实际变化的配置仍必须重放生效")
 }
