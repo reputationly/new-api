@@ -104,6 +104,12 @@ func setupLogin(user *model.User, c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgUserSessionSaveFailed)
 		return
 	}
+	hasPassword, err := model.UserHasPassword(user.Id)
+	if err != nil {
+		// 拿不到密码状态时不要误报“未设置密码”；登录本身已经成功。
+		common.SysError(fmt.Sprintf("failed to check password state for user %d: %s", user.Id, err.Error()))
+		hasPassword = true
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"message": "",
 		"success": true,
@@ -114,6 +120,7 @@ func setupLogin(user *model.User, c *gin.Context) {
 			"role":         user.Role,
 			"status":       user.Status,
 			"group":        user.Group,
+			"has_password": hasPassword,
 			// 前端 userState 直接来源于本响应（localStorage 'user'）。侧边栏的子账户
 			// 视图覆盖与「子账户管理」入口依赖这三个字段，登录即下发，避免要等
 			// 个人设置/钱包页拉 /self 才生效。
@@ -431,6 +438,12 @@ func GetSelf(c *gin.Context) {
 
 	// 获取用户设置并提取sidebar_modules
 	userSetting := user.GetSetting()
+	hasPassword, err := model.UserHasPassword(user.Id)
+	if err != nil {
+		// 无法判断时按已设置处理，避免把数据库错误变成错误的设置密码提醒。
+		common.SysError(fmt.Sprintf("failed to check password state for user %d: %s", user.Id, err.Error()))
+		hasPassword = true
+	}
 
 	// 构建响应数据，包含用户信息和权限
 	responseData := map[string]interface{}{
@@ -468,6 +481,7 @@ func GetSelf(c *gin.Context) {
 		"kyc_status":        user.KycStatus,
 		"enterprise_status": user.EnterpriseStatus,
 		"parent_user_id":    user.ParentUserId,
+		"has_password":      hasPassword,
 	}
 
 	c.JSON(http.StatusOK, gin.H{

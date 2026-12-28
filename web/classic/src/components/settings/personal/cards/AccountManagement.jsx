@@ -167,6 +167,9 @@ const AccountManagement = ({
   const lastUsedLabel = passkeyStatus?.last_used_at
     ? new Date(passkeyStatus.last_used_at).toLocaleString()
     : t('尚未使用');
+  const passwordUnset =
+    userState?.user?.has_password === false &&
+    (userState?.user?.parent_user_id || 0) === 0;
 
   return (
     <Card className='!rounded-2xl'>
@@ -641,8 +644,15 @@ const AccountManagement = ({
                         <Typography.Title heading={6} className='mb-1'>
                           {t('密码管理')}
                         </Typography.Title>
-                        <Typography.Text type='tertiary' className='text-sm'>
-                          {t('定期更改密码可以提高账户安全性')}
+                        <Typography.Text
+                          type={passwordUnset ? 'warning' : 'tertiary'}
+                          className='text-sm'
+                        >
+                          {passwordUnset
+                            ? t(
+                                '尚未设置本地密码，设置后可直接使用用户名或邮箱登录',
+                              )
+                            : t('定期更改密码可以提高账户安全性')}
                         </Typography.Text>
                       </div>
                     </div>
@@ -653,7 +663,7 @@ const AccountManagement = ({
                       className='!bg-slate-600 hover:!bg-slate-700 w-full sm:w-auto'
                       icon={<IconLock />}
                     >
-                      {t('修改密码')}
+                      {passwordUnset ? t('设置密码') : t('修改密码')}
                     </Button>
                   </div>
                 </Card>

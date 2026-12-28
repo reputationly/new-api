@@ -103,6 +103,8 @@ const PersonalSetting = () => {
 
   // 企业子账户：消费走主账户令牌，不是计费主体（额度提醒也按主账户算）。
   const isSubAccount = (userState?.user?.parent_user_id || 0) > 0;
+  const passwordUnset =
+    userState?.user?.has_password === false && !isSubAccount;
 
   const {
     isModalVisible: isPasskeyVerificationModalVisible,
@@ -148,6 +150,14 @@ const PersonalSetting = () => {
     setSearchParams(searchParams, { replace: true });
     return () => clearTimeout(timer);
   }, [searchParams]);
+
+  // Handle ?tab=password deep link from the password reminder.
+  useEffect(() => {
+    if (searchParams.get('tab') !== 'password') return;
+    setShowChangePasswordModal(true);
+    searchParams.delete('tab');
+    setSearchParams(searchParams, { replace: true });
+  }, [searchParams, setSearchParams]);
 
   useEffect(() => {
     let saved = localStorage.getItem('status');
@@ -452,7 +462,8 @@ const PersonalSetting = () => {
       showError(t('密码长度需为 8-20 位！'));
       return;
     }
-    if (inputs.original_password === inputs.set_new_password) {
+    const originalPassword = passwordUnset ? '' : inputs.original_password;
+    if (originalPassword === inputs.set_new_password) {
       showError(t('新密码需要和原密码不一致！'));
       return;
     }
@@ -461,13 +472,24 @@ const PersonalSetting = () => {
       return;
     }
     const res = await API.put(`/api/user/self`, {
-      original_password: inputs.original_password,
+      original_password: originalPassword,
       password: inputs.set_new_password,
     });
     const { success, message } = res.data;
     if (success) {
       showSuccess(t('密码修改成功！'));
       setShowWeChatBindModal(false);
+      if (userState?.user) {
+        const nextUser = { ...userState.user, has_password: true };
+        userDispatch({ type: 'login', payload: nextUser });
+        setUserData(nextUser);
+      }
+      setInputs((prev) => ({
+        ...prev,
+        original_password: '',
+        set_new_password: '',
+        set_new_password_confirmation: '',
+      }));
     } else {
       showError(message);
     }
@@ -700,6 +722,7 @@ const PersonalSetting = () => {
         inputs={inputs}
         handleInputChange={handleInputChange}
         changePassword={changePassword}
+        passwordUnset={passwordUnset}
         turnstileEnabled={turnstileEnabled}
         turnstileSiteKey={turnstileSiteKey}
         setTurnstileToken={setTurnstileToken}

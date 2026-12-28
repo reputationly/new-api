@@ -29,6 +29,7 @@ const ChangePasswordModal = ({
   inputs,
   handleInputChange,
   changePassword,
+  passwordUnset = false,
   turnstileEnabled,
   turnstileSiteKey,
   setTurnstileToken,
@@ -38,7 +39,7 @@ const ChangePasswordModal = ({
       title={
         <div className='flex items-center'>
           <IconLock className='mr-2 text-orange-500' />
-          {t('修改密码')}
+          {passwordUnset ? t('设置本地密码') : t('修改密码')}
         </div>
       }
       visible={showChangePasswordModal}
@@ -49,21 +50,31 @@ const ChangePasswordModal = ({
       className='modern-modal'
     >
       <div className='space-y-4 py-4'>
-        <div>
-          <Typography.Text strong className='block mb-2'>
-            {t('原密码')}
+        {passwordUnset ? (
+          <Typography.Text type='tertiary' className='block text-sm'>
+            {t(
+              '设置后可直接在登录页使用用户名或邮箱加密码登录，不必依赖第三方登录入口。',
+            )}
           </Typography.Text>
-          <Input
-            name='original_password'
-            placeholder={t('请输入原密码')}
-            type='password'
-            value={inputs.original_password}
-            onChange={(value) => handleInputChange('original_password', value)}
-            size='large'
-            className='!rounded-lg'
-            prefix={<IconLock />}
-          />
-        </div>
+        ) : (
+          <div>
+            <Typography.Text strong className='block mb-2'>
+              {t('原密码')}
+            </Typography.Text>
+            <Input
+              name='original_password'
+              placeholder={t('请输入原密码')}
+              type='password'
+              value={inputs.original_password}
+              onChange={(value) =>
+                handleInputChange('original_password', value)
+              }
+              size='large'
+              className='!rounded-lg'
+              prefix={<IconLock />}
+            />
+          </div>
+        )}
 
         <div>
           <Typography.Text strong className='block mb-2'>

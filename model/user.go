@@ -428,6 +428,22 @@ func GetUserById(id int, selectAll bool) (*User, error) {
 	return &user, err
 }
 
+// UserHasPassword reports whether the user already has a local password.
+// Only the boolean is exposed to callers; the stored hash never leaves the model layer.
+func UserHasPassword(id int) (bool, error) {
+	if id == 0 {
+		return false, errors.New("id 为空！")
+	}
+	if DB == nil {
+		return false, errors.New("database is not initialized")
+	}
+	var user User
+	if err := DB.Select("password").First(&user, "id = ?", id).Error; err != nil {
+		return false, err
+	}
+	return user.Password != "", nil
+}
+
 func GetUserIdByAffCode(affCode string) (int, error) {
 	if affCode == "" {
 		return 0, errors.New("affCode 为空！")

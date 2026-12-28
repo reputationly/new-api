@@ -127,6 +127,12 @@ func TestOAuthLoginSuccessCreatesUserAndClearsRequestState(t *testing.T) {
 	if session.Username != username {
 		t.Fatalf("session username = %v, want %s", session.Username, username)
 	}
+	if got, ok := result.Data["has_password"].(bool); !ok || got {
+		t.Fatalf("new OAuth user has_password = %v, want false", result.Data["has_password"])
+	}
+	if _, ok := result.Data["password"]; ok {
+		t.Fatal("login response must not expose password hash")
+	}
 
 	var user model.User
 	if err := db.Where("username = ?", username).First(&user).Error; err != nil {
