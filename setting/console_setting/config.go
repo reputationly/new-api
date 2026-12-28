@@ -31,9 +31,10 @@ var consoleSetting = defaultConsoleSetting
 func init() {
 	// 注册到全局配置管理器，键名为 console_setting
 	config.GlobalConfig.Register("console_setting", &consoleSetting)
+	config.GlobalConfig.RegisterSnapshot("console_setting")
 }
 
 // GetConsoleSetting 获取 ConsoleSetting 配置实例
 func GetConsoleSetting() *ConsoleSetting {
-	return &consoleSetting
+	return config.GetSnapshot[ConsoleSetting]("console_setting")
 }

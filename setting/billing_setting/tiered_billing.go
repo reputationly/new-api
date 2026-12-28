@@ -34,6 +34,7 @@ var billingSetting = BillingSetting{
 
 func init() {
 	config.GlobalConfig.Register("billing_setting", &billingSetting)
+	config.GlobalConfig.RegisterSnapshot("billing_setting")
 }
 
 // ---------------------------------------------------------------------------
@@ -41,7 +42,7 @@ func init() {
 // ---------------------------------------------------------------------------
 
 func GetBillingMode(model string) string {
-	if mode, ok := billingSetting.BillingMode[model]; ok {
+	if mode, ok := config.GetSnapshot[BillingSetting]("billing_setting").BillingMode[model]; ok {
 		return mode
 	}
 	return BillingModeRatio
@@ -140,16 +141,16 @@ func ResolveModelPriceConversion(name string) (currency string, factor float64, 
 }
 
 func GetBillingExpr(model string) (string, bool) {
-	expr, ok := billingSetting.BillingExpr[model]
+	expr, ok := config.GetSnapshot[BillingSetting]("billing_setting").BillingExpr[model]
 	return expr, ok
 }
 
 func GetBillingModeCopy() map[string]string {
-	return lo.Assign(billingSetting.BillingMode)
+	return lo.Assign(config.GetSnapshot[BillingSetting]("billing_setting").BillingMode)
 }
 
 func GetBillingExprCopy() map[string]string {
-	return lo.Assign(billingSetting.BillingExpr)
+	return lo.Assign(config.GetSnapshot[BillingSetting]("billing_setting").BillingExpr)
 }
 
 func GetPricingSyncData(base map[string]any) map[string]any {

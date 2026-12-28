@@ -21,15 +21,17 @@ var monitorSetting = MonitorSetting{
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("monitor_setting", &monitorSetting)
+	config.GlobalConfig.RegisterSnapshot("monitor_setting")
 }
 
 func GetMonitorSetting() *MonitorSetting {
+	settings := *config.GetSnapshot[MonitorSetting]("monitor_setting")
 	if os.Getenv("CHANNEL_TEST_FREQUENCY") != "" {
 		frequency, err := strconv.Atoi(os.Getenv("CHANNEL_TEST_FREQUENCY"))
 		if err == nil && frequency > 0 {
-			monitorSetting.AutoTestChannelEnabled = true
-			monitorSetting.AutoTestChannelMinutes = float64(frequency)
+			settings.AutoTestChannelEnabled = true
+			settings.AutoTestChannelMinutes = float64(frequency)
 		}
 	}
-	return &monitorSetting
+	return &settings
 }

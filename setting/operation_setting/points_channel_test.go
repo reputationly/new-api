@@ -11,9 +11,10 @@ import (
 
 func withPoints(t *testing.T, mutate func(ps *PointsSetting)) {
 	t.Helper()
-	backup := pointsSetting
-	t.Cleanup(func() { pointsSetting = backup })
-	mutate(&pointsSetting)
+	settings := GetPointsSetting()
+	backup := *settings
+	t.Cleanup(func() { *GetPointsSetting() = backup })
+	mutate(GetPointsSetting())
 }
 
 // 最要害的一条：这个字段是后加的，空值必须等价于「没有这层过滤」。

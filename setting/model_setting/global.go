@@ -95,10 +95,11 @@ var globalSettings = defaultOpenaiSettings
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("global", &globalSettings)
+	config.GlobalConfig.RegisterSnapshot("global")
 }
 
 func GetGlobalSettings() *GlobalSettings {
-	return &globalSettings
+	return config.GetSnapshot[GlobalSettings]("global")
 }
 
 // ShouldPreserveThinkingSuffix 判断模型是否配置为保留 thinking/-nothinking/-low/-high/-medium 后缀
@@ -108,7 +109,7 @@ func ShouldPreserveThinkingSuffix(modelName string) bool {
 		return false
 	}
 
-	for _, entry := range globalSettings.ThinkingModelBlacklist {
+	for _, entry := range GetGlobalSettings().ThinkingModelBlacklist {
 		if strings.TrimSpace(entry) == target {
 			return true
 		}

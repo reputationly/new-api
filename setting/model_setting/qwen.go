@@ -33,16 +33,17 @@ var qwenSettings = defaultQwenSettings
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("qwen", &qwenSettings)
+	config.GlobalConfig.RegisterSnapshot("qwen")
 }
 
 // GetQwenSettings
 func GetQwenSettings() *QwenSettings {
-	return &qwenSettings
+	return config.GetSnapshot[QwenSettings]("qwen")
 }
 
 // IsSyncImageModel
 func IsSyncImageModel(model string) bool {
-	for _, m := range qwenSettings.SyncImageModels {
+	for _, m := range GetQwenSettings().SyncImageModels {
 		if strings.Contains(model, m) {
 			return true
 		}

@@ -35,11 +35,12 @@ var computePointSetting = ComputePointSetting{
 
 func init() {
 	config.GlobalConfig.Register("compute_point_setting", &computePointSetting)
+	config.GlobalConfig.RegisterSnapshot("compute_point_setting")
 	// 依赖倒置：把实时换算率注入 common 换算层（common 不能 import 本包）
-	common.QuotaPerComputePointFunc = func() float64 { return computePointSetting.QuotaPerComputePoint }
+	common.QuotaPerComputePointFunc = func() float64 { return GetComputePointSetting().QuotaPerComputePoint }
 }
 
 // GetComputePointSetting 获取算力点配置。
 func GetComputePointSetting() *ComputePointSetting {
-	return &computePointSetting
+	return config.GetSnapshot[ComputePointSetting]("compute_point_setting")
 }

@@ -120,8 +120,9 @@ func GetChannelPointsReward(inviterId int) (*ChannelPointsReward, bool) {
 	if inviterId <= 0 {
 		return nil, false
 	}
-	for i := range pointsSetting.ChannelRewards {
-		r := &pointsSetting.ChannelRewards[i]
+	settings := GetPointsSetting()
+	for i := range settings.ChannelRewards {
+		r := &settings.ChannelRewards[i]
 		if r.Enabled && r.InviterId == inviterId {
 			return r, true
 		}
@@ -145,22 +146,24 @@ var pointsSetting = PointsSetting{
 func init() {
 	// 注册到全局配置管理器（option 表持久化，key 形如 points_setting.enabled）
 	config.GlobalConfig.Register("points_setting", &pointsSetting)
+	config.GlobalConfig.RegisterSnapshot("points_setting")
 	// 依赖倒置：把实时 QuotaPerPoint 注入 common 换算层（common 不能 import 本包）
-	common.QuotaPerPointFunc = func() float64 { return pointsSetting.QuotaPerPoint }
+	common.QuotaPerPointFunc = func() float64 { return GetPointsSetting().QuotaPerPoint }
 }
 
 // GetPointsSetting 获取积分配置
 func GetPointsSetting() *PointsSetting {
-	return &pointsSetting
+	return config.GetSnapshot[PointsSetting]("points_setting")
 }
 
 // IsPointsEnabledForGroup 判断某分组是否允许积分抵扣（白名单）。
 // 总开关关闭或分组不在白名单 → false（采购分组 fail-safe 只扣余额）。
 func IsPointsEnabledForGroup(group string) bool {
-	if !pointsSetting.Enabled {
+	settings := GetPointsSetting()
+	if !settings.Enabled {
 		return false
 	}
-	for _, g := range pointsSetting.EnabledGroups {
+	for _, g := range settings.EnabledGroups {
 		if g == group {
 			return true
 		}
@@ -176,10 +179,11 @@ func IsPointsEnabledForGroup(group string) bool {
 // 与 IsPointsEnabledForGroup 是 AND 关系：分组管「谁能用积分」，渠道管
 // 「积分能买什么」。两层都过才允许混扣。
 func IsPointsEnabledForChannel(channelId int) bool {
-	if len(pointsSetting.EnabledChannels) == 0 {
+	settings := GetPointsSetting()
+	if len(settings.EnabledChannels) == 0 {
 		return true
 	}
-	for _, id := range pointsSetting.EnabledChannels {
+	for _, id := range settings.EnabledChannels {
 		if id == channelId {
 			return true
 		}

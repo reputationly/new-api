@@ -34,18 +34,17 @@ var defaultClaudeSettings = ClaudeSettings{
 // 全局实例
 var claudeSettings = defaultClaudeSettings
 
+const defaultClaudeMaxTokens = 8192
+
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("claude", &claudeSettings)
+	config.GlobalConfig.RegisterSnapshot("claude")
 }
 
 // GetClaudeSettings 获取Claude配置
 func GetClaudeSettings() *ClaudeSettings {
-	// check default max tokens must have default key
-	if _, ok := claudeSettings.DefaultMaxTokens["default"]; !ok {
-		claudeSettings.DefaultMaxTokens["default"] = 8192
-	}
-	return &claudeSettings
+	return config.GetSnapshot[ClaudeSettings]("claude")
 }
 
 func (c *ClaudeSettings) WriteHeaders(originModel string, httpHeader *http.Header) {
@@ -82,8 +81,14 @@ func normalizeHeaderListValues(values []string) []string {
 }
 
 func (c *ClaudeSettings) GetDefaultMaxTokens(model string) int {
+	if c == nil {
+		return defaultClaudeMaxTokens
+	}
 	if maxTokens, ok := c.DefaultMaxTokens[model]; ok {
 		return maxTokens
 	}
-	return c.DefaultMaxTokens["default"]
+	if maxTokens, ok := c.DefaultMaxTokens["default"]; ok {
+		return maxTokens
+	}
+	return defaultClaudeMaxTokens
 }

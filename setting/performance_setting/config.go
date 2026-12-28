@@ -42,30 +42,32 @@ var performanceSetting = PerformanceSetting{
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("performance_setting", &performanceSetting)
+	config.GlobalConfig.RegisterSnapshot("performance_setting")
 	// 同步初始配置到 common 包
 	syncToCommon()
 }
 
 // syncToCommon 将配置同步到 common 包
 func syncToCommon() {
+	settings := GetPerformanceSetting()
 	common.SetDiskCacheConfig(common.DiskCacheConfig{
-		Enabled:     performanceSetting.DiskCacheEnabled,
-		ThresholdMB: performanceSetting.DiskCacheThresholdMB,
-		MaxSizeMB:   performanceSetting.DiskCacheMaxSizeMB,
-		Path:        performanceSetting.DiskCachePath,
+		Enabled:     settings.DiskCacheEnabled,
+		ThresholdMB: settings.DiskCacheThresholdMB,
+		MaxSizeMB:   settings.DiskCacheMaxSizeMB,
+		Path:        settings.DiskCachePath,
 	})
 
 	common.SetPerformanceMonitorConfig(common.PerformanceMonitorConfig{
-		Enabled:         performanceSetting.MonitorEnabled,
-		CPUThreshold:    performanceSetting.MonitorCPUThreshold,
-		MemoryThreshold: performanceSetting.MonitorMemoryThreshold,
-		DiskThreshold:   performanceSetting.MonitorDiskThreshold,
+		Enabled:         settings.MonitorEnabled,
+		CPUThreshold:    settings.MonitorCPUThreshold,
+		MemoryThreshold: settings.MonitorMemoryThreshold,
+		DiskThreshold:   settings.MonitorDiskThreshold,
 	})
 }
 
 // GetPerformanceSetting 获取性能设置
 func GetPerformanceSetting() *PerformanceSetting {
-	return &performanceSetting
+	return config.GetSnapshot[PerformanceSetting]("performance_setting")
 }
 
 // UpdateAndSync 更新配置并同步到 common 包

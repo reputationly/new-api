@@ -14,12 +14,14 @@ var subAccountSetting = SubAccountSetting{
 
 func init() {
 	config.GlobalConfig.Register("sub_account_setting", &subAccountSetting)
+	config.GlobalConfig.RegisterSnapshot("sub_account_setting")
 }
 
 // GetSubAccountMaxCount 返回子账户数量上限；非法配置回退到默认 10，避免上限被误设为 0 后无法创建。
 func GetSubAccountMaxCount() int {
-	if subAccountSetting.MaxCount <= 0 {
+	maxCount := config.GetSnapshot[SubAccountSetting]("sub_account_setting").MaxCount
+	if maxCount <= 0 {
 		return 10
 	}
-	return subAccountSetting.MaxCount
+	return maxCount
 }

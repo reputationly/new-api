@@ -16,8 +16,9 @@ var paymentSetting = PaymentSetting{
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("payment_setting", &paymentSetting)
+	config.GlobalConfig.RegisterSnapshot("payment_setting")
 }
 
 func GetPaymentSetting() *PaymentSetting {
-	return &paymentSetting
+	return config.GetSnapshot[PaymentSetting]("payment_setting")
 }
