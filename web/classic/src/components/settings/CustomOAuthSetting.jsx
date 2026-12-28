@@ -765,7 +765,7 @@ const CustomOAuthSetting = ({ serverAddress }) => {
                   field="well_known"
                   label={t('发现文档地址（Discovery URL，可选）')}
                   placeholder={t('例如：https://example.com/.well-known/openid-configuration')}
-                  extraText={t('可留空；留空时会尝试使用 Issuer URL + /.well-known/openid-configuration')}
+                  extraText={t('可留空；留空时会尝试使用 Issuer URL + /.well-known/openid-configuration。配置后登录会启用 OIDC nonce 与 id_token 验签。')}
                 />
               </Col>
             </Row>

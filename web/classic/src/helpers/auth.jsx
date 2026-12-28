@@ -18,8 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import React from 'react';
-import { Navigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { history } from './history';
+import { LOGIN_REDIRECT_PARAM, safeRedirectTarget } from './authRedirect';
 
 export function authHeader() {
   // return authorization header with jwt token
@@ -34,9 +35,19 @@ export function authHeader() {
 
 export const AuthRedirect = ({ children }) => {
   const user = localStorage.getItem('user');
+  const location = useLocation();
 
   if (user) {
-    return <Navigate to='/console' replace />;
+    const redirectTarget = safeRedirectTarget(
+      new URLSearchParams(location.search).get(LOGIN_REDIRECT_PARAM),
+    );
+    const targetPath = redirectTarget.split(/[?#]/, 1)[0];
+    // 目标是当前登录页本身时回默认页，避免已登录用户被 redirect 自己转成死循环。
+    const target =
+      redirectTarget && targetPath !== location.pathname
+        ? redirectTarget
+        : '/console';
+    return <Navigate to={target} replace />;
   }
 
   return children;

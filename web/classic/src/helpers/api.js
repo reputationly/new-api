@@ -24,6 +24,7 @@ import {
   formatMessageForAPI,
   isValidMessage,
 } from './utils';
+import { rememberOAuthRedirect } from './oauthRedirect';
 import axios from 'axios';
 import { MESSAGE_ROLES } from '../constants/playground.constants';
 
@@ -286,32 +287,51 @@ export const processGroupsData = (data, userGroup) => {
 
 // 原来components中的utils.js
 
-export async function getOAuthState() {
-  let path = '/api/oauth/state';
+async function fetchOAuthState() {
+  let path = '/api/oauth/state?include_nonce=1';
   let affCode = localStorage.getItem('aff');
   if (affCode && affCode.length > 0) {
-    path += `?aff=${affCode}`;
+    path += `&aff=${affCode}`;
   }
   const res = await API.get(path);
   const { success, message, data } = res.data;
-  if (success) {
-    return data;
-  } else {
+  if (!success) {
     showError(message);
-    return '';
+    return null;
   }
+  return {
+    state: typeof data === 'string' ? data : data?.state || '',
+    nonce: typeof data === 'object' && data ? data.nonce || '' : '',
+  };
+}
+
+export async function getOAuthState() {
+  const payload = await fetchOAuthState();
+  return payload?.state || '';
+}
+
+async function logoutForOAuth() {
+  try {
+    await API.get('/api/user/logout', { skipErrorHandler: true });
+  } catch (err) {}
+  localStorage.removeItem('user');
+  updateAPI();
 }
 
 async function prepareOAuthState(options = {}) {
   const { shouldLogout = false } = options;
   if (shouldLogout) {
-    try {
-      await API.get('/api/user/logout', { skipErrorHandler: true });
-    } catch (err) {}
-    localStorage.removeItem('user');
-    updateAPI();
+    await logoutForOAuth();
   }
   return await getOAuthState();
+}
+
+async function prepareOAuthStateWithNonce(options = {}) {
+  const { shouldLogout = false } = options;
+  if (shouldLogout) {
+    await logoutForOAuth();
+  }
+  return await fetchOAuthState();
 }
 
 export async function onDiscordOAuthClicked(client_id, options = {}) {
@@ -370,42 +390,52 @@ export async function onLinuxDOOAuthClicked(
  * @param {string} provider.scopes - OAuth scopes (space-separated)
  * @param {Object} options - Options
  * @param {boolean} options.shouldLogout - Whether to logout first
+ * @param {string} options.redirectTarget - Safe in-app path to land on after login
  */
+export function buildCustomOAuthAuthorizationUrl(
+  provider,
+  { state, nonce, redirectUri },
+) {
+  if (
+    !provider.authorization_endpoint?.startsWith('http://') &&
+    !provider.authorization_endpoint?.startsWith('https://')
+  ) {
+    throw new Error(
+      'OAuth 配置错误：授权端点必须是完整的 URL（以 http:// 或 https:// 开头）',
+    );
+  }
+
+  const authUrl = new URL(provider.authorization_endpoint);
+  authUrl.searchParams.set('client_id', provider.client_id);
+  authUrl.searchParams.set('redirect_uri', redirectUri);
+  authUrl.searchParams.set('response_type', 'code');
+  authUrl.searchParams.set('scope', provider.scopes || 'openid profile email');
+  authUrl.searchParams.set('state', state);
+  if (provider.oidc) {
+    authUrl.searchParams.set('nonce', nonce);
+  }
+  return authUrl;
+}
+
 export async function onCustomOAuthClicked(provider, options = {}) {
-  const state = await prepareOAuthState(options);
-  if (!state) return;
+  const { shouldLogout = false, redirectTarget = '' } = options;
+  const payload = await prepareOAuthStateWithNonce({ shouldLogout });
+  if (!payload?.state) return;
+  const { state, nonce } = payload;
+
+  if (provider.oidc && !nonce) {
+    showError('OIDC 登录初始化失败，请稍后重试');
+    return;
+  }
 
   try {
-    const redirect_uri = `${window.location.origin}/oauth/${provider.slug}`;
+    const authUrl = buildCustomOAuthAuthorizationUrl(provider, {
+      state,
+      nonce,
+      redirectUri: `${window.location.origin}/oauth/${provider.slug}`,
+    });
 
-    // Check if authorization_endpoint is a full URL or relative path
-    let authUrl;
-    if (
-      provider.authorization_endpoint.startsWith('http://') ||
-      provider.authorization_endpoint.startsWith('https://')
-    ) {
-      authUrl = new URL(provider.authorization_endpoint);
-    } else {
-      // Relative path - this is a configuration error, show error message
-      console.error(
-        'Custom OAuth authorization_endpoint must be a full URL:',
-        provider.authorization_endpoint,
-      );
-      showError(
-        'OAuth 配置错误：授权端点必须是完整的 URL（以 http:// 或 https:// 开头）',
-      );
-      return;
-    }
-
-    authUrl.searchParams.set('client_id', provider.client_id);
-    authUrl.searchParams.set('redirect_uri', redirect_uri);
-    authUrl.searchParams.set('response_type', 'code');
-    authUrl.searchParams.set(
-      'scope',
-      provider.scopes || 'openid profile email',
-    );
-    authUrl.searchParams.set('state', state);
-
+    rememberOAuthRedirect(state, redirectTarget);
     redirectToOAuthUrl(authUrl);
   } catch (error) {
     console.error('Failed to initiate custom OAuth:', error);

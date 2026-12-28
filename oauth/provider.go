@@ -34,3 +34,9 @@ type Provider interface {
 	// GetProviderPrefix returns the prefix for auto-generated usernames (e.g., "github_")
 	GetProviderPrefix() string
 }
+
+// IDTokenVerifier is implemented by providers that can validate an OIDC
+// id_token in addition to the standard OAuth2 token exchange.
+type IDTokenVerifier interface {
+	VerifyIDToken(ctx context.Context, token *OAuthToken, nonce string) error
+}

@@ -23,21 +23,49 @@ func providerParams(name string) map[string]any {
 func GenerateOAuthCode(c *gin.Context) {
 	session := sessions.Default(c)
 	state := common.GetRandomString(12)
+	nonce := common.GetRandomString(32)
 	affCode := c.Query("aff")
 	if affCode != "" {
 		session.Set("aff", affCode)
 	}
 	session.Set("oauth_state", state)
+	session.Set("oauth_nonce", nonce)
 	err := session.Save()
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
+	responseData := any(state)
+	if c.Query("include_nonce") == "1" {
+		responseData = gin.H{
+			"state": state,
+			"nonce": nonce,
+		}
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
-		"data":    state,
+		"data":    responseData,
 	})
+}
+
+// exchangeOAuthToken exchanges the authorization code and, for OIDC custom
+// providers, verifies the returned id_token before the identity is used.
+func exchangeOAuthToken(c *gin.Context, provider oauth.Provider, session sessions.Session) (*oauth.OAuthToken, error) {
+	token, err := provider.ExchangeToken(c.Request.Context(), c.Query("code"), c)
+	if err != nil {
+		return nil, err
+	}
+	verifier, ok := provider.(oauth.IDTokenVerifier)
+	if !ok {
+		return token, nil
+	}
+	nonce, _ := session.Get("oauth_nonce").(string)
+	if err := verifier.VerifyIDToken(c.Request.Context(), token, nonce); err != nil {
+		common.SysLog(fmt.Sprintf("[OAuth] %s id_token verification failed: %s", provider.GetName(), err.Error()))
+		return nil, oauth.NewOAuthError(i18n.MsgOAuthIDTokenInvalid, nil)
+	}
+	return token, nil
 }
 
 // HandleOAuth handles OAuth callback for all standard OAuth providers
@@ -88,9 +116,8 @@ func HandleOAuth(c *gin.Context) {
 		return
 	}
 
-	// 5. Exchange code for token
-	code := c.Query("code")
-	token, err := provider.ExchangeToken(c.Request.Context(), code, c)
+	// 5. Exchange code for token and verify id_token for OIDC providers
+	token, err := exchangeOAuthToken(c, provider, session)
 	if err != nil {
 		handleOAuthError(c, err)
 		return
@@ -134,9 +161,10 @@ func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
 		return
 	}
 
+	session := sessions.Default(c)
+
 	// Exchange code for token
-	code := c.Query("code")
-	token, err := provider.ExchangeToken(c.Request.Context(), code, c)
+	token, err := exchangeOAuthToken(c, provider, session)
 	if err != nil {
 		handleOAuthError(c, err)
 		return
@@ -163,7 +191,6 @@ func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
 	}
 
 	// Get current user from session
-	session := sessions.Default(c)
 	id := session.Get("id")
 	user := model.User{Id: id.(int)}
 	err = user.FillUserById()

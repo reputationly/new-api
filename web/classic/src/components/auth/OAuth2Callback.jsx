@@ -24,9 +24,11 @@ import {
   API,
   showError,
   showSuccess,
+  takeOAuthRedirect,
   updateAPI,
   setUserData,
 } from '../../helpers';
+import { LOGIN_REDIRECT_PARAM } from '../../helpers/authRedirect';
 import { UserContext } from '../../context/User';
 import Loading from '../common/ui/Loading';
 
@@ -35,7 +37,7 @@ const OAuth2Callback = (props) => {
   const [searchParams] = useSearchParams();
   const [, userDispatch] = useContext(UserContext);
   const navigate = useNavigate();
-  
+
   // 防止 React 18 Strict Mode 下重复执行
   const hasExecuted = useRef(false);
 
@@ -52,20 +54,23 @@ const OAuth2Callback = (props) => {
 
       if (!success) {
         // 业务错误不重试，直接显示错误
+        takeOAuthRedirect(state);
         showError(message || t('授权失败'));
         return;
       }
 
       if (data?.action === 'bind') {
+        takeOAuthRedirect(state);
         showSuccess(t('绑定成功！'));
         navigate('/console/personal');
       } else {
+        const redirectTarget = takeOAuthRedirect(state);
         userDispatch({ type: 'login', payload: data });
         localStorage.setItem('user', JSON.stringify(data));
         setUserData(data);
         updateAPI();
         showSuccess(t('登录成功！'));
-        navigate('/console/token');
+        navigate(redirectTarget || '/console/token');
       }
     } catch (error) {
       // 网络错误等可重试
@@ -77,6 +82,7 @@ const OAuth2Callback = (props) => {
 
       // 重试次数耗尽，提示错误并返回设置页面
       showError(error.message || t('授权失败'));
+      takeOAuthRedirect(state);
       navigate('/console/personal');
     }
   };
@@ -88,8 +94,29 @@ const OAuth2Callback = (props) => {
     }
     hasExecuted.current = true;
 
-    const code = searchParams.get('code');
     const state = searchParams.get('state');
+    const code = searchParams.get('code');
+    const error = searchParams.get('error');
+
+    if (error) {
+      const redirectTarget = takeOAuthRedirect(state);
+      showError(
+        error === 'access_denied'
+          ? t('已取消授权')
+          : searchParams.get('error_description') || t('授权失败'),
+      );
+
+      if (localStorage.getItem('user')) {
+        navigate('/console/personal');
+      } else if (redirectTarget) {
+        navigate(
+          `/login?${LOGIN_REDIRECT_PARAM}=${encodeURIComponent(redirectTarget)}`,
+        );
+      } else {
+        navigate('/login');
+      }
+      return;
+    }
 
     // 参数缺失直接返回
     if (!code) {
