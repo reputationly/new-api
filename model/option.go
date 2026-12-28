@@ -269,6 +269,9 @@ func loadOptionsFromDatabase(startup bool) {
 			common.SysLog("failed to update option map: " + err.Error())
 		}
 	}
+	if OptionsReloadHook != nil {
+		OptionsReloadHook()
+	}
 }
 
 // SyncOptions 周期性全量重放 options 表，让多副本最终一致。
@@ -282,6 +285,11 @@ func SyncOptions(frequency int) {
 		loadOptionsFromDatabase(false)
 	}
 }
+
+// OptionsReloadHook 在 options 从数据库全量重放完成后调用（不用于单键 UpdateOption）。
+// 依赖配置重放的进程内派生运行态可通过 init 注入；实现方必须自行比较指纹，
+// 避免 60 秒兜底重放反复清理状态。
+var OptionsReloadHook func()
 
 // OptionValuesFromDatabase 返回一份「以数据库为准」的配置快照。
 //
