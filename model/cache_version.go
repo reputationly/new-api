@@ -86,6 +86,21 @@ func RefreshChannelCache() {
 	NotifyCacheChanged(CacheDomainChannels)
 }
 
+// RefreshModelCatalogCache 供模型元数据写路径使用：本地立即刷新定价与可见性，再通知各副本。
+// 启动、定时同步、版本 watcher 重建不要调用它（会额外 INCR）；它们只调 RefreshPricing /
+// InitModelVisibilityCache 等不通知的函数。
+func RefreshModelCatalogCache() {
+	RefreshPricing()
+	InitModelVisibilityCache()
+	NotifyCacheChanged(CacheDomainModelMeta)
+}
+
+// RefreshVendorCatalogCache 供供应商写路径使用：本地立即刷新定价并通知各副本。
+func RefreshVendorCatalogCache() {
+	RefreshPricing()
+	NotifyCacheChanged(CacheDomainModelMeta)
+}
+
 // cacheVersionWatcher 版本号轮询器。
 //
 // 轮询逻辑与 goroutine 分离：用例直接调 poll，不起后台循环。

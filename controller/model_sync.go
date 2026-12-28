@@ -450,6 +450,13 @@ func SyncUpstreamModels(c *gin.Context) {
 		}
 	}
 
+	// 目录/定价配置只在写库成功后刷新，并通知其他副本重建；纯读取或全部跳过时不做无谓刷新。
+	if createdModels > 0 || updatedModels > 0 {
+		model.RefreshModelCatalogCache()
+	} else if createdVendors > 0 {
+		model.RefreshVendorCatalogCache()
+	}
+
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"data": gin.H{

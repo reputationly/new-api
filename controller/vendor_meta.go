@@ -78,6 +78,7 @@ func CreateVendorMeta(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	model.RefreshVendorCatalogCache()
 	common.ApiSuccess(c, &v)
 }
 
@@ -105,6 +106,7 @@ func UpdateVendorMeta(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	model.RefreshVendorCatalogCache()
 	common.ApiSuccess(c, &v)
 }
 
@@ -120,5 +122,6 @@ func DeleteVendorMeta(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	model.RefreshVendorCatalogCache()
 	common.ApiSuccess(c, nil)
 }
