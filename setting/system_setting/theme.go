@@ -20,7 +20,7 @@ func init() {
 }
 
 func syncThemeToCommon() {
-	common.SetTheme(themeSettings.Frontend)
+	common.SetTheme(GetThemeSettings().Frontend)
 }
 
 func GetThemeSettings() *ThemeSettings {
