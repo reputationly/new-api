@@ -319,11 +319,13 @@ async function logoutForOAuth() {
 }
 
 async function prepareOAuthState(options = {}) {
-  const { shouldLogout = false } = options;
+  const { shouldLogout = false, redirectTarget = '' } = options;
   if (shouldLogout) {
     await logoutForOAuth();
   }
-  return await getOAuthState();
+  const state = await getOAuthState();
+  rememberOAuthRedirect(state, redirectTarget);
+  return state;
 }
 
 async function prepareOAuthStateWithNonce(options = {}) {

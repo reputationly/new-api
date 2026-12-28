@@ -56,5 +56,9 @@ describe('注册页自定义 OAuth', () => {
       shouldLogout: true,
       redirectTarget: '/pricing',
     });
+    expect(screen.getByRole('link', { name: '登录' })).toHaveAttribute(
+      'href',
+      '/login?redirect=%2Fpricing',
+    );
   });
 });

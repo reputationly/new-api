@@ -59,6 +59,7 @@ import {
 import {
   LOGIN_REDIRECT_PARAM,
   safeRedirectTarget,
+  withLoginRedirect,
 } from '../../helpers/authRedirect';
 import OIDCIcon from '../common/logo/OIDCIcon';
 import LinuxDoIcon from '../common/logo/LinuxDoIcon';
@@ -205,7 +206,7 @@ const RegisterForm = () => {
         localStorage.setItem('user', JSON.stringify(data));
         setUserData(data);
         updateAPI();
-        navigate('/');
+        navigate(redirectTarget || '/');
         showSuccess('登录成功！');
         setShowWeChatLoginModal(false);
       } else {
@@ -248,7 +249,7 @@ const RegisterForm = () => {
         );
         const { success, message } = res.data;
         if (success) {
-          navigate('/login');
+          navigate(withLoginRedirect('/login', redirectTarget));
           showSuccess('注册成功！');
         } else {
           showError(message);
@@ -302,7 +303,10 @@ const RegisterForm = () => {
       setGithubButtonDisabled(true);
     }, 20000);
     try {
-      onGitHubOAuthClicked(status.github_client_id, { shouldLogout: true });
+      onGitHubOAuthClicked(status.github_client_id, {
+        shouldLogout: true,
+        redirectTarget,
+      });
     } finally {
       setTimeout(() => setGithubLoading(false), 3000);
     }
@@ -311,7 +315,10 @@ const RegisterForm = () => {
   const handleDiscordClick = () => {
     setDiscordLoading(true);
     try {
-      onDiscordOAuthClicked(status.discord_client_id, { shouldLogout: true });
+      onDiscordOAuthClicked(status.discord_client_id, {
+        shouldLogout: true,
+        redirectTarget,
+      });
     } finally {
       setTimeout(() => setDiscordLoading(false), 3000);
     }
@@ -324,7 +331,7 @@ const RegisterForm = () => {
         status.oidc_authorization_endpoint,
         status.oidc_client_id,
         false,
-        { shouldLogout: true },
+        { shouldLogout: true, redirectTarget },
       );
     } finally {
       setTimeout(() => setOidcLoading(false), 3000);
@@ -334,7 +341,10 @@ const RegisterForm = () => {
   const handleLinuxDOClick = () => {
     setLinuxdoLoading(true);
     try {
-      onLinuxDOOAuthClicked(status.linuxdo_client_id, { shouldLogout: true });
+      onLinuxDOOAuthClicked(status.linuxdo_client_id, {
+        shouldLogout: true,
+        redirectTarget,
+      });
     } finally {
       setTimeout(() => setLinuxdoLoading(false), 3000);
     }
@@ -389,7 +399,7 @@ const RegisterForm = () => {
         showSuccess('登录成功！');
         setUserData(data);
         updateAPI();
-        navigate('/');
+        navigate(redirectTarget || '/');
       } else {
         showError(message);
       }
@@ -547,7 +557,7 @@ const RegisterForm = () => {
                 <Text>
                   {t('已有账户？')}{' '}
                   <Link
-                    to='/login'
+                    to={withLoginRedirect('/login', redirectTarget)}
                     className='text-blue-600 hover:text-blue-800 font-medium'
                   >
                     {t('登录')}
@@ -723,7 +733,7 @@ const RegisterForm = () => {
                 <Text>
                   {t('已有账户？')}{' '}
                   <Link
-                    to='/login'
+                    to={withLoginRedirect('/login', redirectTarget)}
                     className='text-blue-600 hover:text-blue-800 font-medium'
                   >
                     {t('登录')}

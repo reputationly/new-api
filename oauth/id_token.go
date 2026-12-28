@@ -72,9 +72,6 @@ func (p *GenericOAuthProvider) VerifyIDToken(ctx context.Context, token *OAuthTo
 	if err != nil {
 		return "", err
 	}
-	if discovery.Issuer == "" || discovery.JWKSURI == "" {
-		return "", errors.New("OIDC discovery document is missing issuer or jwks_uri")
-	}
 
 	jwksURL := strings.TrimSpace(discovery.JWKSURI)
 	keys, err := getCachedOIDCJWKS(ctx, jwksURL)
@@ -125,19 +122,19 @@ func (p *GenericOAuthProvider) VerifyIDToken(ctx context.Context, token *OAuthTo
 }
 
 // VerifyUserInfoSubject enforces the OIDC requirement that the userinfo subject
-// matches the verified ID token. Non-subject mapping (for example GitLab's
-// /api/v4/user with "id") has no standard sub to compare, so it keeps working.
+// matches the verified ID token. Non-standard userinfo endpoints without a sub
+// claim (for example GitLab's /api/v4/user) have nothing to compare.
 func (p *GenericOAuthProvider) VerifyUserInfoSubject(subject string, user *OAuthUser) error {
-	if strings.TrimSpace(p.config.UserIdField) != "sub" {
-		return nil
-	}
 	if subject == "" {
 		return errors.New("id_token subject is missing")
 	}
 	if user == nil {
 		return errors.New("userinfo is missing")
 	}
-	if subtle.ConstantTimeCompare([]byte(subject), []byte(user.ProviderUserID)) != 1 {
+	if user.Subject == "" {
+		return nil
+	}
+	if subtle.ConstantTimeCompare([]byte(subject), []byte(user.Subject)) != 1 {
 		return errors.New("userinfo subject does not match id_token subject")
 	}
 	return nil
@@ -147,6 +144,11 @@ func fetchOIDCDiscovery(ctx context.Context, rawURL string) (*oidcDiscoveryDocum
 	var document oidcDiscoveryDocument
 	if err := fetchOIDCJSON(ctx, rawURL, &document); err != nil {
 		return nil, fmt.Errorf("fetch OIDC discovery document: %w", err)
+	}
+	document.Issuer = strings.TrimSpace(document.Issuer)
+	document.JWKSURI = strings.TrimSpace(document.JWKSURI)
+	if document.Issuer == "" || document.JWKSURI == "" {
+		return nil, errors.New("OIDC discovery document is missing issuer or jwks_uri")
 	}
 	return &document, nil
 }

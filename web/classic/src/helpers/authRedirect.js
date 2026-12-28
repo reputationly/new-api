@@ -36,10 +36,22 @@ export const safeRedirectTarget = (value, baseOrigin) => {
     if (!HTTP_PROTOCOLS.has(base.protocol)) return '';
     const target = new URL(value, base);
     if (target.origin !== base.origin) return '';
+    // 点段规范化可能把 "/.//evil.com" 变成 "//evil.com"。这种 pathname 再交给
+    // navigate()/location 时会被当成协议相对地址，必须再检查一次。
+    if (!target.pathname.startsWith('/') || target.pathname.startsWith('//')) {
+      return '';
+    }
     return `${target.pathname}${target.search}${target.hash}`;
   } catch {
     return '';
   }
+};
+
+export const withLoginRedirect = (path, redirectTarget) => {
+  const target = safeRedirectTarget(redirectTarget);
+  if (!target) return path;
+  const separator = path.includes('?') ? '&' : '?';
+  return `${path}${separator}${LOGIN_REDIRECT_PARAM}=${encodeURIComponent(target)}`;
 };
 
 // 把浏览器绝对路径转成 react-router 的 navigate() 能吃的路径，即剥掉 basename。

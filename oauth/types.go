@@ -20,6 +20,8 @@ type OAuthUser struct {
 	DisplayName string
 	// Email is the email from the OAuth provider
 	Email string
+	// Subject is the standard OIDC sub claim from userinfo, when present
+	Subject string
 	// Extra contains any additional provider-specific data
 	Extra map[string]any
 }

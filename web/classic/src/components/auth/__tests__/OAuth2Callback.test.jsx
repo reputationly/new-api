@@ -1,7 +1,13 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render, screen } from '@testing-library/react';
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import {
+  MemoryRouter,
+  Route,
+  Routes,
+  useLocation,
+  useNavigationType,
+} from 'react-router-dom';
 
 vi.mock('../../../helpers', async () => {
   const actual = await vi.importActual('../../../helpers');
@@ -22,8 +28,9 @@ import OAuth2Callback from '../OAuth2Callback';
 
 function LocationProbe() {
   const location = useLocation();
+  const navigationType = useNavigationType();
   return (
-    <div data-testid='location'>
+    <div data-testid='location' data-navigation-type={navigationType}>
       {location.pathname}
       {location.search}
     </div>
@@ -81,6 +88,11 @@ describe('OAuth2Callback', () => {
       expect.stringContaining(
         '/api/oauth/whaihub?code=code-1&state=state-login',
       ),
+      { skipErrorHandler: true },
+    );
+    expect(screen.getByTestId('location')).toHaveAttribute(
+      'data-navigation-type',
+      'REPLACE',
     );
   });
 
@@ -124,7 +136,39 @@ describe('OAuth2Callback', () => {
     expect((await screen.findByTestId('location')).textContent).toBe(
       '/login?redirect=%2Fpricing',
     );
+    expect(screen.getByTestId('location')).toHaveAttribute(
+      'data-navigation-type',
+      'REPLACE',
+    );
     expect(showError).toHaveBeenCalledWith('身份令牌校验失败，请重新登录');
+    expect(sessionStorage.length).toBe(0);
+  });
+
+  it('HTTP 4xx 不重试，只提示一次并使用后端错误文案', async () => {
+    API.get.mockRejectedValue(
+      Object.assign(new Error('Request failed with status code 403'), {
+        response: {
+          status: 403,
+          data: { message: 'state 参数为空或不匹配' },
+        },
+      }),
+    );
+    rememberOAuthRedirect('state-4xx', '/pricing');
+
+    renderCallback('/oauth/whaihub?code=code-4xx&state=state-4xx');
+
+    const probe = await screen.findByTestId('location');
+    expect(probe.textContent).toBe('/login?redirect=%2Fpricing');
+    expect(probe).toHaveAttribute('data-navigation-type', 'REPLACE');
+    expect(API.get).toHaveBeenCalledTimes(1);
+    expect(API.get).toHaveBeenCalledWith(
+      expect.stringContaining(
+        '/api/oauth/whaihub?code=code-4xx&state=state-4xx',
+      ),
+      { skipErrorHandler: true },
+    );
+    expect(showError).toHaveBeenCalledTimes(1);
+    expect(showError).toHaveBeenCalledWith('state 参数为空或不匹配');
     expect(sessionStorage.length).toBe(0);
   });
 
@@ -135,6 +179,7 @@ describe('OAuth2Callback', () => {
 
     const probe = await screen.findByTestId('location');
     expect(probe.textContent).toBe('/login?redirect=%2Fpricing');
+    expect(probe).toHaveAttribute('data-navigation-type', 'REPLACE');
     expect(showError.mock.calls[0][0]).toContain('取消');
     expect(API.get).not.toHaveBeenCalled();
   });

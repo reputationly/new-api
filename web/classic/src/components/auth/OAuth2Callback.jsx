@@ -46,13 +46,14 @@ const OAuth2Callback = (props) => {
 
   const navigateAfterOAuthFailure = (redirectTarget) => {
     if (localStorage.getItem('user')) {
-      navigate('/console/personal');
+      navigate('/console/personal', { replace: true });
     } else if (redirectTarget) {
       navigate(
         `/login?${LOGIN_REDIRECT_PARAM}=${encodeURIComponent(redirectTarget)}`,
+        { replace: true },
       );
     } else {
-      navigate('/login');
+      navigate('/login', { replace: true });
     }
   };
 
@@ -60,6 +61,7 @@ const OAuth2Callback = (props) => {
     try {
       const { data: resData } = await API.get(
         `/api/oauth/${props.type}?code=${code}&state=${state}`,
+        { skipErrorHandler: true },
       );
 
       const { success, message, data } = resData;
@@ -74,7 +76,7 @@ const OAuth2Callback = (props) => {
       if (data?.action === 'bind') {
         takeOAuthRedirect(state);
         showSuccess(t('绑定成功！'));
-        navigate('/console/personal');
+        navigate('/console/personal', { replace: true });
       } else {
         const redirectTarget = takeOAuthRedirect(state);
         userDispatch({ type: 'login', payload: data });
@@ -82,18 +84,24 @@ const OAuth2Callback = (props) => {
         setUserData(data);
         updateAPI();
         showSuccess(t('登录成功！'));
-        navigate(redirectTarget || '/console/token');
+        navigate(redirectTarget || '/console/token', { replace: true });
       }
     } catch (error) {
+      const status = error?.response?.status;
+      const isClientError =
+        typeof status === 'number' && status >= 400 && status < 500;
+
       // 网络错误等可重试
-      if (retry < MAX_RETRIES) {
+      if (!isClientError && retry < MAX_RETRIES) {
         // 递增的退避等待
         await new Promise((resolve) => setTimeout(resolve, (retry + 1) * 2000));
         return sendCode(code, state, retry + 1);
       }
 
       // 重试次数耗尽，提示错误并返回设置页面
-      showError(error.message || t('授权失败'));
+      showError(
+        error?.response?.data?.message || error?.message || t('授权失败'),
+      );
       navigateAfterOAuthFailure(takeOAuthRedirect(state));
     }
   };

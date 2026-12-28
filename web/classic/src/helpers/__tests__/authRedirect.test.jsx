@@ -4,7 +4,7 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 import { AuthRedirect } from '../auth';
-import { safeRedirectTarget } from '../authRedirect';
+import { safeRedirectTarget, withLoginRedirect } from '../authRedirect';
 
 function LocationProbe() {
   const location = useLocation();
@@ -71,6 +71,17 @@ describe('已登录用户访问登录页', () => {
     );
   });
 
+  it.each(['/.//evil.example', '/x/..//evil.example', '/%2e//evil.example'])(
+    '拒绝规范化后指向站外的 redirect: %s',
+    async (target) => {
+      renderLogin(`/login?redirect=${encodeURIComponent(target)}`);
+
+      expect((await screen.findByTestId('location')).textContent).toBe(
+        '/console',
+      );
+    },
+  );
+
   it('未登录时仍然展示登录表单', () => {
     renderLogin('/login?redirect=%2Fpricing', false);
 
@@ -94,10 +105,31 @@ describe('safeRedirectTarget', () => {
     '/\\evil.example',
     '/\t/evil.example',
     '/\n/evil.example',
+    '/.//evil.example',
+    '/x/..//evil.example',
+    '/%2e//evil.example',
     'pricing',
     '',
     null,
   ])('拒绝站外地址、控制字符或非路径值: %s', (target) => {
     expect(safeRedirectTarget(target, origin)).toBe('');
   });
+});
+
+describe('withLoginRedirect', () => {
+  it('只附加安全的回跳目标', () => {
+    expect(withLoginRedirect('/register', '/pricing')).toBe(
+      '/register?redirect=%2Fpricing',
+    );
+    expect(withLoginRedirect('/login?expired=true', '/pricing')).toBe(
+      '/login?expired=true&redirect=%2Fpricing',
+    );
+  });
+
+  it.each(['https://evil.example', '//evil.example', '/.//evil.example'])(
+    '不安全的目标不会附加: %s',
+    (target) => {
+      expect(withLoginRedirect('/login', target)).toBe('/login');
+    },
+  );
 });

@@ -305,50 +305,103 @@ func TestVerifyIDTokenRejectsUnavailableDiscovery(t *testing.T) {
 	}
 }
 
+func TestVerifyIDTokenDoesNotCacheInvalidDiscovery(t *testing.T) {
+	resetOIDCCacheForTest()
+	t.Cleanup(resetOIDCCacheForTest)
+
+	privateKey := getOIDCTestKey(t)
+	var invalid atomic.Bool
+	invalid.Store(true)
+	var discoveryHits atomic.Int32
+	mux := http.NewServeMux()
+	var server *httptest.Server
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		discoveryHits.Add(1)
+		if invalid.Load() {
+			writeOIDCTestJSON(w, map[string]any{"code": 500})
+			return
+		}
+		writeOIDCTestJSON(w, map[string]any{
+			"issuer":   server.URL,
+			"jwks_uri": server.URL + "/jwks",
+		})
+	})
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+		publicKey := &privateKey.PublicKey
+		writeOIDCTestJSON(w, map[string]any{
+			"keys": []map[string]any{{
+				"kty": "RSA",
+				"use": "sig",
+				"alg": "RS256",
+				"kid": oidcTestKeyID,
+				"n":   base64.RawURLEncoding.EncodeToString(publicKey.N.Bytes()),
+				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(publicKey.E)).Bytes()),
+			}},
+		})
+	})
+	server = httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	provider := newOIDCTestProvider(server.URL)
+	now := time.Now()
+	token := &OAuthToken{IDToken: signOIDCTestToken(t, privateKey, oidcTestKeyID,
+		oidcTestClaims(server.URL, "nonce-123", now.Add(5*time.Minute), now))}
+
+	if _, err := provider.VerifyIDToken(context.Background(), token, "nonce-123"); err == nil {
+		t.Fatal("invalid discovery document should reject login")
+	}
+	invalid.Store(false)
+	subject, err := provider.VerifyIDToken(context.Background(), token, "nonce-123")
+	if err != nil {
+		t.Fatalf("valid discovery should not be blocked by previously cached invalid document: %v", err)
+	}
+	if subject != "u12" {
+		t.Fatalf("verified subject = %q, want u12", subject)
+	}
+	if discoveryHits.Load() != 2 {
+		t.Fatalf("invalid discovery must not be cached; discovery hits = %d, want 2", discoveryHits.Load())
+	}
+}
+
 func TestVerifyUserInfoSubject(t *testing.T) {
 	tests := []struct {
-		name        string
-		userIdField string
-		subject     string
-		user        *OAuthUser
-		wantErr     bool
+		name    string
+		subject string
+		user    *OAuthUser
+		wantErr bool
 	}{
 		{
-			name:        "matching subject",
-			userIdField: "sub",
-			subject:     "u12",
-			user:        &OAuthUser{ProviderUserID: "u12"},
+			name:    "matching subject with non-sub mapping",
+			subject: "u12",
+			user:    &OAuthUser{ProviderUserID: "tester@example.com", Subject: "u12"},
 		},
 		{
-			name:        "mismatched subject",
-			userIdField: "sub",
-			subject:     "u12",
-			user:        &OAuthUser{ProviderUserID: "u99"},
-			wantErr:     true,
+			name:    "mismatched subject with non-sub mapping",
+			subject: "u12",
+			user:    &OAuthUser{ProviderUserID: "tester@example.com", Subject: "u99"},
+			wantErr: true,
 		},
 		{
-			name:        "missing id_token subject",
-			userIdField: "sub",
-			user:        &OAuthUser{ProviderUserID: "u12"},
-			wantErr:     true,
+			name:    "missing id_token subject",
+			subject: "",
+			user:    &OAuthUser{Subject: "u12"},
+			wantErr: true,
 		},
 		{
-			name:        "missing userinfo",
-			userIdField: "sub",
-			subject:     "u12",
-			wantErr:     true,
+			name:    "missing userinfo",
+			subject: "u12",
+			wantErr: true,
 		},
 		{
-			name:        "non-sub user id mapping is unchanged",
-			userIdField: "id",
-			subject:     "u12",
-			user:        &OAuthUser{ProviderUserID: "12"},
+			name:    "non-standard userinfo without sub is unchanged",
+			subject: "u12",
+			user:    &OAuthUser{ProviderUserID: "12"},
 		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			provider := NewGenericOAuthProvider(&model.CustomOAuthProvider{UserIdField: tc.userIdField})
+			provider := NewGenericOAuthProvider(&model.CustomOAuthProvider{})
 			err := provider.VerifyUserInfoSubject(tc.subject, tc.user)
 			if (err != nil) != tc.wantErr {
 				t.Fatalf("VerifyUserInfoSubject() error = %v, wantErr = %v", err, tc.wantErr)
