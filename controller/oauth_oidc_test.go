@@ -45,7 +45,9 @@ func (p *oidcHandlerTestProvider) IsUserIDTaken(string) bool { return false }
 
 func (p *oidcHandlerTestProvider) FillUserByProviderID(*model.User, string) error { return nil }
 
-func (p *oidcHandlerTestProvider) SetProviderUserID(*model.User, string) {}
+func (p *oidcHandlerTestProvider) SetProviderUserID(user *model.User, providerUserID string) {
+	user.OidcId = providerUserID
+}
 
 func (p *oidcHandlerTestProvider) VerifyIDToken(_ context.Context, _ *oauth.OAuthToken, nonce string) (string, error) {
 	p.gotNonce = nonce
@@ -65,8 +67,9 @@ func newOAuthTestEngine() *gin.Engine {
 }
 
 type oauthHandlerTestResult struct {
-	Success bool   `json:"success"`
-	Message string `json:"message"`
+	Success bool           `json:"success"`
+	Message string         `json:"message"`
+	Data    map[string]any `json:"data"`
 }
 
 func runOAuthCallback(t *testing.T, provider *oidcHandlerTestProvider, slug string, bind bool) oauthHandlerTestResult {

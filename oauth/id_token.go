@@ -68,7 +68,7 @@ func (p *GenericOAuthProvider) VerifyIDToken(ctx context.Context, token *OAuthTo
 		return "", errors.New("nonce is missing from the login session")
 	}
 
-	discovery, err := fetchOIDCDiscovery(ctx, wellKnownURL)
+	discovery, err := getCachedOIDCDiscovery(ctx, wellKnownURL)
 	if err != nil {
 		return "", err
 	}
@@ -76,7 +76,8 @@ func (p *GenericOAuthProvider) VerifyIDToken(ctx context.Context, token *OAuthTo
 		return "", errors.New("OIDC discovery document is missing issuer or jwks_uri")
 	}
 
-	keys, err := fetchOIDCJWKS(ctx, discovery.JWKSURI)
+	jwksURL := strings.TrimSpace(discovery.JWKSURI)
+	keys, err := getCachedOIDCJWKS(ctx, jwksURL)
 	if err != nil {
 		return "", err
 	}
@@ -90,6 +91,15 @@ func (p *GenericOAuthProvider) VerifyIDToken(ctx context.Context, token *OAuthTo
 				return nil, fmt.Errorf("unexpected signing method: %s", t.Method.Alg())
 			}
 			kid, _ := t.Header["kid"].(string)
+			publicKey, err := selectRSAPublicKey(keys, kid)
+			if err == nil {
+				return publicKey, nil
+			}
+			// Key rotation can introduce a new kid before the cache TTL expires.
+			keys, err = fetchAndCacheOIDCJWKS(ctx, jwksURL)
+			if err != nil {
+				return nil, fmt.Errorf("refresh JWKS after key lookup failed: %w", err)
+			}
 			return selectRSAPublicKey(keys, kid)
 		},
 		jwt.WithValidMethods([]string{jwt.SigningMethodRS256.Alg()}),

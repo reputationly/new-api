@@ -8,7 +8,9 @@ import (
 	"math/big"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -51,6 +53,7 @@ func writeOIDCTestJSON(w http.ResponseWriter, value any) {
 
 func newOIDCTestServer(t *testing.T, privateKey *rsa.PrivateKey) string {
 	t.Helper()
+	t.Cleanup(resetOIDCCacheForTest)
 	var server *httptest.Server
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
@@ -75,6 +78,13 @@ func newOIDCTestServer(t *testing.T, privateKey *rsa.PrivateKey) string {
 	server = httptest.NewServer(mux)
 	t.Cleanup(server.Close)
 	return server.URL
+}
+
+func resetOIDCCacheForTest() {
+	oidcMetadataCacheMu.Lock()
+	oidcDiscoveryCache = make(map[string]cachedOIDCDiscovery)
+	oidcJWKSCache = make(map[string]cachedOIDCJWKS)
+	oidcMetadataCacheMu.Unlock()
 }
 
 func newOIDCTestProvider(issuerURL string) *GenericOAuthProvider {
@@ -344,5 +354,106 @@ func TestVerifyUserInfoSubject(t *testing.T) {
 				t.Fatalf("VerifyUserInfoSubject() error = %v, wantErr = %v", err, tc.wantErr)
 			}
 		})
+	}
+}
+
+func TestVerifyIDTokenCachesMetadataAndRefreshesForRotatedKey(t *testing.T) {
+	resetOIDCCacheForTest()
+	t.Cleanup(resetOIDCCacheForTest)
+
+	keyA := getOIDCTestKey(t)
+	keyB, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatalf("generate rotated RSA key: %v", err)
+	}
+
+	var (
+		discoveryHits atomic.Int32
+		jwksHits      atomic.Int32
+		keyMu         sync.Mutex
+		currentKey    = keyA
+		currentKid    = "key-a"
+	)
+	var server *httptest.Server
+	mux := http.NewServeMux()
+	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		discoveryHits.Add(1)
+		writeOIDCTestJSON(w, map[string]any{
+			"issuer":   server.URL,
+			"jwks_uri": server.URL + "/jwks",
+		})
+	})
+	mux.HandleFunc("/jwks", func(w http.ResponseWriter, _ *http.Request) {
+		jwksHits.Add(1)
+		keyMu.Lock()
+		key := currentKey
+		kid := currentKid
+		keyMu.Unlock()
+		publicKey := &key.PublicKey
+		writeOIDCTestJSON(w, map[string]any{
+			"keys": []map[string]any{{
+				"kty": "RSA",
+				"use": "sig",
+				"alg": "RS256",
+				"kid": kid,
+				"n":   base64.RawURLEncoding.EncodeToString(publicKey.N.Bytes()),
+				"e":   base64.RawURLEncoding.EncodeToString(big.NewInt(int64(publicKey.E)).Bytes()),
+			}},
+		})
+	})
+	server = httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+
+	provider := newOIDCTestProvider(server.URL)
+	now := time.Now()
+	tokenA := &OAuthToken{IDToken: signOIDCTestToken(t, keyA, "key-a",
+		oidcTestClaims(server.URL, "nonce-123", now.Add(5*time.Minute), now))}
+	for i := 0; i < 2; i++ {
+		subject, err := provider.VerifyIDToken(context.Background(), tokenA, "nonce-123")
+		if err != nil {
+			t.Fatalf("valid cached verification %d failed: %v", i+1, err)
+		}
+		if subject != "u12" {
+			t.Fatalf("verified subject = %q, want u12", subject)
+		}
+	}
+	if discoveryHits.Load() != 1 || jwksHits.Load() != 1 {
+		t.Fatalf("metadata should be cached after first login: discovery=%d jwks=%d",
+			discoveryHits.Load(), jwksHits.Load())
+	}
+
+	keyMu.Lock()
+	currentKey = keyB
+	currentKid = "key-b"
+	keyMu.Unlock()
+	tokenB := &OAuthToken{IDToken: signOIDCTestToken(t, keyB, "key-b",
+		oidcTestClaims(server.URL, "nonce-123", now.Add(5*time.Minute), now))}
+	if _, err := provider.VerifyIDToken(context.Background(), tokenB, "nonce-123"); err != nil {
+		t.Fatalf("rotated key should trigger a JWKS refresh and verify: %v", err)
+	}
+	if discoveryHits.Load() != 1 {
+		t.Fatalf("discovery should still come from cache, got %d hits", discoveryHits.Load())
+	}
+	if jwksHits.Load() != 2 {
+		t.Fatalf("new kid should refresh JWKS once, got %d hits", jwksHits.Load())
+	}
+
+	oidcMetadataCacheMu.Lock()
+	discoveryKey := strings.TrimSpace(provider.GetConfig().WellKnown)
+	discoveryEntry := oidcDiscoveryCache[discoveryKey]
+	discoveryEntry.expiresAt = time.Now().Add(-time.Second)
+	oidcDiscoveryCache[discoveryKey] = discoveryEntry
+	jwksKey := strings.TrimSpace(server.URL + "/jwks")
+	jwksEntry := oidcJWKSCache[jwksKey]
+	jwksEntry.expiresAt = time.Now().Add(-time.Second)
+	oidcJWKSCache[jwksKey] = jwksEntry
+	oidcMetadataCacheMu.Unlock()
+
+	if _, err := provider.VerifyIDToken(context.Background(), tokenB, "nonce-123"); err != nil {
+		t.Fatalf("expired cache should refresh and verify: %v", err)
+	}
+	if discoveryHits.Load() != 2 || jwksHits.Load() != 3 {
+		t.Fatalf("expired metadata should be refreshed: discovery=%d jwks=%d",
+			discoveryHits.Load(), jwksHits.Load())
 	}
 }

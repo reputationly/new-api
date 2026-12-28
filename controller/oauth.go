@@ -81,6 +81,12 @@ func authorizeOAuthUser(c *gin.Context, provider oauth.Provider, session session
 	return oauthUser, nil
 }
 
+func clearOAuthRequestState(session sessions.Session) {
+	// A successful callback must not be replayable by browser back/refresh.
+	session.Delete("oauth_state")
+	session.Delete("oauth_nonce")
+}
+
 // HandleOAuth handles OAuth callback for all standard OAuth providers
 func HandleOAuth(c *gin.Context) {
 	providerName := c.Param("provider")
@@ -157,6 +163,7 @@ func HandleOAuth(c *gin.Context) {
 	}
 
 	// 8. Setup login
+	clearOAuthRequestState(session)
 	setupLogin(user, c)
 }
 
@@ -216,6 +223,10 @@ func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
 		}
 	}
 
+	clearOAuthRequestState(session)
+	if err := session.Save(); err != nil {
+		common.SysLog(fmt.Sprintf("[OAuth] failed to clear OAuth request state: %s", err.Error()))
+	}
 	common.ApiSuccessI18n(c, i18n.MsgOAuthBindSuccess, gin.H{
 		"action": "bind",
 	})

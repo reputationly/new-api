@@ -56,6 +56,10 @@ import {
   onLinuxDOOAuthClicked,
   onOIDCClicked,
 } from '../../helpers';
+import {
+  LOGIN_REDIRECT_PARAM,
+  safeRedirectTarget,
+} from '../../helpers/authRedirect';
 import OIDCIcon from '../common/logo/OIDCIcon';
 import LinuxDoIcon from '../common/logo/LinuxDoIcon';
 import WeChatIcon from '../common/logo/WeChatIcon';
@@ -68,6 +72,9 @@ import { SiDiscord } from 'react-icons/si';
 const RegisterForm = () => {
   let navigate = useNavigate();
   const { t } = useTranslation();
+  const redirectTarget = safeRedirectTarget(
+    new URLSearchParams(window.location.search).get(LOGIN_REDIRECT_PARAM),
+  );
   const githubButtonTextKeyByState = {
     idle: '使用 GitHub 继续',
     redirecting: '正在跳转 GitHub...',
@@ -336,7 +343,7 @@ const RegisterForm = () => {
   const handleCustomOAuthClick = (provider) => {
     setCustomOAuthLoading((prev) => ({ ...prev, [provider.slug]: true }));
     try {
-      onCustomOAuthClicked(provider, { shouldLogout: true });
+      onCustomOAuthClicked(provider, { shouldLogout: true, redirectTarget });
     } finally {
       setTimeout(() => {
         setCustomOAuthLoading((prev) => ({ ...prev, [provider.slug]: false }));
