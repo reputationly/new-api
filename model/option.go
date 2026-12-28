@@ -351,8 +351,25 @@ func UpdateOption(key string, value string) error {
 	}
 	// 库已写入：即使下面的内存应用失败，其他副本也必须能感知到这次改动。
 	err := updateOptionMap(key, value)
+	// 图片/视频模型配置里声明的「能力」会作为标签在模型广场展示；视频计费矩阵本身
+	// 也直接进定价页。保存后失效本副本定价缓存，避免只在处理请求的副本上滞后。
+	if err == nil && invalidatesMediaPricingCache(key) {
+		InvalidatePricingCache()
+	}
 	NotifyCacheChanged(CacheDomainOptions)
 	return err
+}
+
+// invalidatesMediaPricingCache 报告该配置键是否影响 /api/pricing 的媒体能力或视频计费矩阵。
+// 统一放在 UpdateOption 出口，避免各控制器保存路径各自维护一份失效清单。
+func invalidatesMediaPricingCache(key string) bool {
+	switch key {
+	case "ImageModelSizeConfig", "VideoModelConfig", "AudioModelConfig", "MusicModelConfig",
+		"VideoPricingConfig":
+		return true
+	default:
+		return false
+	}
 }
 
 // UpdateOptions 在一个事务里写入多个 option，然后逐个应用到内存。

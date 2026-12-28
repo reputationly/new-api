@@ -1,35 +1,68 @@
 package controller
 
 import (
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
+
+func setupPlaygroundAdminOptionsTestDB(t *testing.T) *gorm.DB {
+	t.Helper()
+	dsn := fmt.Sprintf("file:%s?mode=memory&cache=shared", strings.ReplaceAll(t.Name(), "/", "_"))
+	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&model.Option{}))
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() {
+		model.DB = previousDB
+		_ = sqlDB.Close()
+	})
+	return db
+}
 
 // 「分类显示」区块靠 GET /api/playground_admin/options 回填开关状态。这个键漏在白名单
 // 外时页面不会报错，只会静静回落到前端的 DEFAULT_ADMIN_CONFIG（图像/视频/语音/音乐
 // 一律关），下一次保存再把库里的真实配置覆盖成默认值——所以必须钉住它被返回。
 func TestGetPlaygroundAdminOptionsIncludesSidebarModules(t *testing.T) {
 	gin.SetMode(gin.TestMode)
+	db := setupPlaygroundAdminOptionsTestDB(t)
 
-	const want = `{"chat":{"enabled":true,"image":true}}`
+	const localStale = `{"chat":{"enabled":true,"image":false}}`
+	const dbLatest = `{"chat":{"enabled":true,"image":true}}`
+	require.NoError(t, db.Create(&model.Option{Key: "SidebarModulesAdmin", Value: dbLatest}).Error)
+	require.NoError(t, db.Create(&model.Option{Key: "SMTPToken", Value: "db-secret"}).Error)
 	common.OptionMapRWMutex.Lock()
 	if common.OptionMap == nil {
 		common.OptionMap = make(map[string]string)
 	}
-	prev, had := common.OptionMap["SidebarModulesAdmin"]
-	common.OptionMap["SidebarModulesAdmin"] = want
+	prevSidebar, hadSidebar := common.OptionMap["SidebarModulesAdmin"]
+	prevSMTP, hadSMTP := common.OptionMap["SMTPToken"]
+	common.OptionMap["SidebarModulesAdmin"] = localStale
+	common.OptionMap["SMTPToken"] = "local-secret"
 	common.OptionMapRWMutex.Unlock()
 	t.Cleanup(func() {
 		common.OptionMapRWMutex.Lock()
-		if had {
-			common.OptionMap["SidebarModulesAdmin"] = prev
+		if hadSidebar {
+			common.OptionMap["SidebarModulesAdmin"] = prevSidebar
 		} else {
 			delete(common.OptionMap, "SidebarModulesAdmin")
+		}
+		if hadSMTP {
+			common.OptionMap["SMTPToken"] = prevSMTP
+		} else {
+			delete(common.OptionMap, "SMTPToken")
 		}
 		common.OptionMapRWMutex.Unlock()
 	})
@@ -47,7 +80,10 @@ func TestGetPlaygroundAdminOptionsIncludesSidebarModules(t *testing.T) {
 		t.Fatalf("响应里没有 SidebarModulesAdmin，「分类显示」的开关会回落到默认值：%s", body)
 	}
 	if !strings.Contains(body, `\"image\":true`) {
-		t.Errorf("SidebarModulesAdmin 的值没原样带回：%s", body)
+		t.Errorf("GET 应返回数据库最新值而不是本副本旧 OptionMap：%s", body)
+	}
+	if strings.Contains(body, "SMTPToken") || strings.Contains(body, "db-secret") {
+		t.Errorf("GET 不应返回白名单之外的键或凭据：%s", body)
 	}
 }
 

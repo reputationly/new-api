@@ -42,18 +42,22 @@ var playgroundReadOnlyOptions = map[string]bool{
 // GetPlaygroundAdminOptions 只回体验区相关的键，形态与 GetOptions 一致（[{key,value}]），
 // 前端可直接沿用同一套解析。
 func GetPlaygroundAdminOptions(c *gin.Context) {
-	options := make([]*model.Option, 0, len(playgroundWritableOptions)+len(playgroundReadOnlyOptions))
-	common.OptionMapRWMutex.RLock()
-	for k, v := range common.OptionMap {
+	// 多副本下本副本的 OptionMap 可能还停在旧版本；管理页 GET 必须读数据库快照，
+	// 否则基于旧值整份保存会覆盖其他副本刚写入的新配置。
+	values := model.OptionValuesFromDatabase()
+	keys := make([]string, 0, len(values))
+	for k := range values {
 		if !playgroundWritableOptions[k] && !playgroundReadOnlyOptions[k] {
 			continue
 		}
-		options = append(options, &model.Option{
-			Key:   k,
-			Value: common.Interface2String(v),
-		})
+		keys = append(keys, k)
 	}
-	common.OptionMapRWMutex.RUnlock()
+	sort.Strings(keys)
+
+	options := make([]*model.Option, 0, len(keys))
+	for _, k := range keys {
+		options = append(options, &model.Option{Key: k, Value: values[k]})
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
