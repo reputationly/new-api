@@ -131,6 +131,14 @@ func subscriptionPlanCacheKey(id int) string {
 	return strconv.Itoa(id)
 }
 
+// subscriptionCacheEnabled 只在 Redis 可用时启用套餐缓存。
+// Redis 关闭时 HybridCache 会退化为每副本独立的内存缓存，多副本之间无法互相失效，
+// 改价/启停/改权益后最长 5 分钟仍可能按旧配置下单。套餐读取是低频路径，正确性优先，
+// 此时直接读库。
+func subscriptionCacheEnabled() bool {
+	return common.RedisEnabled && common.RDB != nil
+}
+
 func InvalidateSubscriptionPlanCache(planId int) {
 	if planId <= 0 {
 		return
@@ -387,7 +395,7 @@ func getSubscriptionPlanByIdTx(tx *gorm.DB, id int) (*SubscriptionPlan, error) {
 		return nil, errors.New("invalid plan id")
 	}
 	key := subscriptionPlanCacheKey(id)
-	if key != "" {
+	if key != "" && subscriptionCacheEnabled() {
 		if cached, found, err := getSubscriptionPlanCache().Get(key); err == nil && found {
 			return &cached, nil
 		}
@@ -400,7 +408,9 @@ func getSubscriptionPlanByIdTx(tx *gorm.DB, id int) (*SubscriptionPlan, error) {
 	if err := query.Where("id = ?", id).First(&plan).Error; err != nil {
 		return nil, err
 	}
-	_ = getSubscriptionPlanCache().SetWithTTL(key, plan, subscriptionPlanCacheTTL())
+	if key != "" && subscriptionCacheEnabled() {
+		_ = getSubscriptionPlanCache().SetWithTTL(key, plan, subscriptionPlanCacheTTL())
+	}
 	return &plan, nil
 }
 
@@ -1309,8 +1319,10 @@ func GetSubscriptionPlanInfoByUserSubscriptionId(userSubscriptionId int) (*Subsc
 		return nil, errors.New("invalid userSubscriptionId")
 	}
 	cacheKey := fmt.Sprintf("sub:%d", userSubscriptionId)
-	if cached, found, err := getSubscriptionPlanInfoCache().Get(cacheKey); err == nil && found {
-		return &cached, nil
+	if subscriptionCacheEnabled() {
+		if cached, found, err := getSubscriptionPlanInfoCache().Get(cacheKey); err == nil && found {
+			return &cached, nil
+		}
 	}
 	var sub UserSubscription
 	if err := DB.Where("id = ?", userSubscriptionId).First(&sub).Error; err != nil {
@@ -1324,7 +1336,9 @@ func GetSubscriptionPlanInfoByUserSubscriptionId(userSubscriptionId int) (*Subsc
 		PlanId:    sub.PlanId,
 		PlanTitle: plan.Title,
 	}
-	_ = getSubscriptionPlanInfoCache().SetWithTTL(cacheKey, *info, subscriptionPlanInfoCacheTTL())
+	if subscriptionCacheEnabled() {
+		_ = getSubscriptionPlanInfoCache().SetWithTTL(cacheKey, *info, subscriptionPlanInfoCacheTTL())
+	}
 	return info, nil
 }
 
