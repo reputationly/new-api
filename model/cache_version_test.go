@@ -417,16 +417,28 @@ func TestRefreshChannelCacheNotifies(t *testing.T) {
 	seedCacheVersionChannel(t)
 
 	updatePricingLock.Lock()
+	previousPricing := pricingMap
+	previousVendors := vendorsList
+	previousTime := lastGetPricingTime
+	previousBlockedUntil := pricingRefreshBlockedUntil
 	pricingMap = []Pricing{{ModelName: "stale"}}
 	lastGetPricingTime = time.Now()
 	updatePricingLock.Unlock()
+	t.Cleanup(func() {
+		updatePricingLock.Lock()
+		pricingMap = previousPricing
+		vendorsList = previousVendors
+		lastGetPricingTime = previousTime
+		pricingRefreshBlockedUntil = previousBlockedUntil
+		updatePricingLock.Unlock()
+	})
 
 	RefreshChannelCache()
 	assert.Equal(t, "1", versionValue(t, mr, CacheDomainChannels))
 
 	updatePricingLock.Lock()
 	defer updatePricingLock.Unlock()
-	assert.Nil(t, pricingMap, "RefreshChannelCache 写路径必须立即失效本副本定价缓存")
+	assert.Equal(t, []Pricing{{ModelName: "stale"}}, pricingMap, "RefreshChannelCache 写路径应保留旧定价快照")
 	assert.True(t, lastGetPricingTime.IsZero())
 }
 

@@ -18,14 +18,26 @@ func TestUpdateOptionInvalidatesMediaPricingCache(t *testing.T) {
 	resetCacheVersionTables(t)
 
 	updatePricingLock.Lock()
+	previousPricing := pricingMap
+	previousVendors := vendorsList
+	previousTime := lastGetPricingTime
+	previousBlockedUntil := pricingRefreshBlockedUntil
 	pricingMap = []Pricing{{ModelName: "sentinel"}}
 	lastGetPricingTime = time.Now()
 	updatePricingLock.Unlock()
+	t.Cleanup(func() {
+		updatePricingLock.Lock()
+		pricingMap = previousPricing
+		vendorsList = previousVendors
+		lastGetPricingTime = previousTime
+		pricingRefreshBlockedUntil = previousBlockedUntil
+		updatePricingLock.Unlock()
+	})
 
 	require.NoError(t, UpdateOption("ImageModelSizeConfig", `{"models":{}}`))
 
 	updatePricingLock.Lock()
 	defer updatePricingLock.Unlock()
-	require.Nil(t, pricingMap, "媒体配置保存后必须主动失效本副本定价缓存")
+	require.Equal(t, []Pricing{{ModelName: "sentinel"}}, pricingMap, "媒体配置保存后应保留旧快照用于回退")
 	require.True(t, lastGetPricingTime.IsZero())
 }

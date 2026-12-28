@@ -46,6 +46,7 @@ func TestUpdatePricingQueryErrorsKeepOldCache(t *testing.T) {
 	sentinelPricing := []Pricing{{ModelName: "sentinel"}}
 	sentinelVendors := []PricingVendor{{ID: 99, Name: "sentinel"}}
 	previousBDTime := lastGetPricingTime
+	previousBlockedUntil := pricingRefreshBlockedUntil
 
 	setup := func(t *testing.T, migrateVendors, migrateModels bool) *gorm.DB {
 		t.Helper()
@@ -100,6 +101,7 @@ func TestUpdatePricingQueryErrorsKeepOldCache(t *testing.T) {
 		pricingMap = nil
 		vendorsList = nil
 		lastGetPricingTime = previousBDTime
+		pricingRefreshBlockedUntil = previousBlockedUntil
 		updatePricingLock.Unlock()
 	})
 }

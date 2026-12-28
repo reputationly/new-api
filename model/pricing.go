@@ -70,7 +70,10 @@ var (
 	vendorsList          []PricingVendor
 	supportedEndpointMap map[string]common.EndpointInfo
 	lastGetPricingTime   time.Time
-	updatePricingLock    sync.Mutex
+	// pricingRefreshBlockedUntil 是回源失败后的短冷却截止时间。数据库故障时继续让每个请求
+	// 串行查库既拖慢请求，也起不到恢复作用；冷却期内直接返回上一份完整快照。
+	pricingRefreshBlockedUntil time.Time
+	updatePricingLock          sync.RWMutex
 
 	// 缓存映射：模型名 -> 启用分组 / 计费类型 / 提供它的渠道
 	modelEnableGroups = make(map[string][]string)
@@ -96,21 +99,46 @@ var (
 	modelSupportEndpointsLock = sync.RWMutex{}
 )
 
+const pricingRefreshRetryDelay = 5 * time.Second
+
+// pricingRefreshDueLocked 判断是否需要回源重建定价缓存，调用方必须持有 updatePricingLock。
+func pricingRefreshDueLocked(now time.Time) bool {
+	if len(pricingMap) > 0 && now.Sub(lastGetPricingTime) <= time.Minute {
+		return false
+	}
+	if !pricingRefreshBlockedUntil.IsZero() && now.Before(pricingRefreshBlockedUntil) {
+		return false
+	}
+	return true
+}
+
+// markPricingRefreshFailedLocked 记录回源失败，调用方必须持有 updatePricingLock。
+// 失败时不清空旧数据，只降低下一次自动重试频率。
+func markPricingRefreshFailedLocked() {
+	pricingRefreshBlockedUntil = time.Now().Add(pricingRefreshRetryDelay)
+}
+
 func GetPricing() []Pricing {
 	defer LockPricingRead()()
-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		// 先在持锁之前快照运营配置，避免在持有 updatePricingLock 时再取
-		// OptionMapRWMutex，与 updateOptionMap(持 OptionMap 写锁)->InvalidatePricingCache
-		// 形成锁序反转死锁。
-		imgRaw, vidRaw, audRaw, musRaw := snapshotMediaConfigs()
-		updatePricingLock.Lock()
-		defer updatePricingLock.Unlock()
-		// Double check after acquiring the lock
-		if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-			modelSupportEndpointsLock.Lock()
-			defer modelSupportEndpointsLock.Unlock()
-			updatePricing(imgRaw, vidRaw, audRaw, musRaw)
-		}
+	updatePricingLock.RLock()
+	if !pricingRefreshDueLocked(time.Now()) {
+		current := pricingMap
+		updatePricingLock.RUnlock()
+		return current
+	}
+	updatePricingLock.RUnlock()
+
+	// 先在持锁之前快照运营配置，避免在持有 updatePricingLock 时再取
+	// OptionMapRWMutex，与 updateOptionMap(持 OptionMap 写锁)->InvalidatePricingCache
+	// 形成锁序反转死锁。
+	imgRaw, vidRaw, audRaw, musRaw := snapshotMediaConfigs()
+	updatePricingLock.Lock()
+	defer updatePricingLock.Unlock()
+	// Double check after acquiring the lock
+	if pricingRefreshDueLocked(time.Now()) {
+		modelSupportEndpointsLock.Lock()
+		defer modelSupportEndpointsLock.Unlock()
+		updatePricing(imgRaw, vidRaw, audRaw, musRaw)
 	}
 	return pricingMap
 }
@@ -130,17 +158,18 @@ func InvalidatePricingCache() {
 	updatePricingLock.Lock()
 	defer updatePricingLock.Unlock()
 
-	pricingMap = nil
-	vendorsList = nil
+	// 只标记过期，不丢弃可回退的旧快照。数据库暂时不可用时，定价页宁可展示上一份
+	// 完整数据，也不应变成空白；下一次成功刷新会整体替换快照。
 	lastGetPricingTime = time.Time{}
+	pricingRefreshBlockedUntil = time.Time{}
 }
 
 // GetVendors 返回当前定价接口使用到的供应商信息
 func GetVendors() []PricingVendor {
 	// 先确保当前定价快照存在；GetPricing 内部会按 TTL 决定是否重建。
 	_ = GetPricing()
-	updatePricingLock.Lock()
-	defer updatePricingLock.Unlock()
+	updatePricingLock.RLock()
+	defer updatePricingLock.RUnlock()
 	return append([]PricingVendor(nil), vendorsList...)
 }
 
@@ -262,17 +291,22 @@ func BuildModelMetaMap(allMeta []Model, enableAbilities []AbilityWithChannel) ma
 	return metaMap
 }
 
+// updatePricing 重建定价相关快照。调用方必须持有 updatePricingLock 与
+// modelSupportEndpointsLock；只有全部查询成功后才统一替换全局快照，
+// 任一查询失败都保留上一份完整数据并进入冷却。
 func updatePricing(imgRaw, vidRaw, audRaw, musRaw string) {
 	//modelRatios := common.GetModelRatios()
 	enableAbilities, err := GetAllEnableAbilityWithChannels()
 	if err != nil {
 		common.SysLog(fmt.Sprintf("GetAllEnableAbilityWithChannels error: %v", err))
+		markPricingRefreshFailedLocked()
 		return
 	}
 	// 预加载模型元数据与供应商一次，避免循环查询
 	var allMeta []Model
 	if err := DB.Find(&allMeta).Error; err != nil {
 		common.SysLog(fmt.Sprintf("updatePricing load models error: %v", err))
+		markPricingRefreshFailedLocked()
 		return
 	}
 	metaMap := BuildModelMetaMap(allMeta, enableAbilities)
@@ -281,6 +315,7 @@ func updatePricing(imgRaw, vidRaw, audRaw, musRaw string) {
 	var vendors []Vendor
 	if err := DB.Find(&vendors).Error; err != nil {
 		common.SysLog(fmt.Sprintf("updatePricing load vendors error: %v", err))
+		markPricingRefreshFailedLocked()
 		return
 	}
 	vendorMap := make(map[int]*Vendor)
@@ -292,9 +327,9 @@ func updatePricing(imgRaw, vidRaw, audRaw, musRaw string) {
 	initDefaultVendorMapping(metaMap, vendorMap, enableAbilities)
 
 	// 构建对前端友好的供应商列表
-	vendorsList = make([]PricingVendor, 0, len(vendorMap))
+	nextVendorsList := make([]PricingVendor, 0, len(vendorMap))
 	for _, v := range vendorMap {
-		vendorsList = append(vendorsList, PricingVendor{
+		nextVendorsList = append(nextVendorsList, PricingVendor{
 			ID:          v.Id,
 			Name:        v.Name,
 			Description: v.Description,
@@ -362,24 +397,24 @@ func updatePricing(imgRaw, vidRaw, audRaw, musRaw string) {
 		}
 	}
 
-	modelSupportEndpointTypes = make(map[string][]constant.EndpointType)
+	nextModelSupportEndpointTypes := make(map[string][]constant.EndpointType)
 	for model, endpoints := range modelSupportEndpointsStr {
 		supportedEndpoints := make([]constant.EndpointType, 0)
 		for _, endpointStr := range endpoints {
 			endpointType := constant.EndpointType(endpointStr)
 			supportedEndpoints = append(supportedEndpoints, endpointType)
 		}
-		modelSupportEndpointTypes[model] = supportedEndpoints
+		nextModelSupportEndpointTypes[model] = supportedEndpoints
 	}
 
 	// 构建全局 supportedEndpointMap（默认 + 自定义覆盖）
-	supportedEndpointMap = make(map[string]common.EndpointInfo)
+	nextSupportedEndpointMap := make(map[string]common.EndpointInfo)
 	// 1. 默认端点
-	for _, endpoints := range modelSupportEndpointTypes {
+	for _, endpoints := range nextModelSupportEndpointTypes {
 		for _, et := range endpoints {
 			if info, ok := common.GetDefaultEndpointInfo(et); ok {
-				if _, exists := supportedEndpointMap[string(et)]; !exists {
-					supportedEndpointMap[string(et)] = info
+				if _, exists := nextSupportedEndpointMap[string(et)]; !exists {
+					nextSupportedEndpointMap[string(et)] = info
 				}
 			}
 		}
@@ -394,7 +429,7 @@ func updatePricing(imgRaw, vidRaw, audRaw, musRaw string) {
 			for k, v := range raw {
 				switch val := v.(type) {
 				case string:
-					supportedEndpointMap[k] = common.EndpointInfo{Path: val, Method: "POST"}
+					nextSupportedEndpointMap[k] = common.EndpointInfo{Path: val, Method: "POST"}
 				case map[string]interface{}:
 					ep := common.EndpointInfo{Method: "POST"}
 					if p, ok := val["path"].(string); ok {
@@ -403,7 +438,7 @@ func updatePricing(imgRaw, vidRaw, audRaw, musRaw string) {
 					if m, ok := val["method"].(string); ok {
 						ep.Method = strings.ToUpper(m)
 					}
-					supportedEndpointMap[k] = ep
+					nextSupportedEndpointMap[k] = ep
 				default:
 					// ignore unsupported types
 				}
@@ -414,7 +449,7 @@ func updatePricing(imgRaw, vidRaw, audRaw, musRaw string) {
 	// 运营设置里逐模型声明的能力标签（模型广场展示用）
 	configuredCaps := getConfiguredModelCapabilities(imgRaw, vidRaw, audRaw, musRaw)
 
-	pricingMap = make([]Pricing, 0)
+	nextPricingMap := make([]Pricing, 0)
 	for model, groups := range modelGroupsMap {
 		// 内部名（模型别名的右侧）不进模型广场：它是渠道的私有实现细节
 		// （见 model/model_alias.go），漏出来等于把上游真实模型名贴在价目表上。
@@ -424,7 +459,7 @@ func updatePricing(imgRaw, vidRaw, audRaw, musRaw string) {
 		pricing := Pricing{
 			ModelName:              model,
 			EnableGroup:            groups.Items(),
-			SupportedEndpointTypes: modelSupportEndpointTypes[model],
+			SupportedEndpointTypes: nextModelSupportEndpointTypes[model],
 			DisplayPriority:        maxPriorityByModel[model],
 		}
 
@@ -520,7 +555,7 @@ func updatePricing(imgRaw, vidRaw, audRaw, musRaw string) {
 		if pricing.PriceUnavailable {
 			pricing.VideoPricing = nil
 		}
-		pricingMap = append(pricingMap, pricing)
+		nextPricingMap = append(nextPricingMap, pricing)
 	}
 
 	// 排序判据与体验区模型下拉共用同一个函数,两页顺序才不会分叉(见 LessByDisplayOrder
@@ -528,16 +563,16 @@ func updatePricing(imgRaw, vidRaw, audRaw, musRaw string) {
 	//
 	// ⚠️ 必须排在下面那句 PricingVersion 赋值**之前** —— 那句打在 pricingMap[0] 上,
 	// 排序会换掉首元素,顺序反了标记就跑到别的模型身上。
-	sort.SliceStable(pricingMap, func(i, j int) bool {
+	sort.SliceStable(nextPricingMap, func(i, j int) bool {
 		return LessByDisplayOrder(
-			pricingMap[i].DisplayPriority, pricingMap[i].ModelName,
-			pricingMap[j].DisplayPriority, pricingMap[j].ModelName,
+			nextPricingMap[i].DisplayPriority, nextPricingMap[i].ModelName,
+			nextPricingMap[j].DisplayPriority, nextPricingMap[j].ModelName,
 		)
 	})
 
 	// 防止大更新后数据不通用
-	if len(pricingMap) > 0 {
-		pricingMap[0].PricingVersion = "5a90f2b86c08bd983a9a2e6d66c255f4eaef9c4bc934386d2b6ae84ef0ff1f1f"
+	if len(nextPricingMap) > 0 {
+		nextPricingMap[0].PricingVersion = "5a90f2b86c08bd983a9a2e6d66c255f4eaef9c4bc934386d2b6ae84ef0ff1f1f"
 	}
 
 	// 刷新缓存映射，供高并发快速查询
@@ -556,18 +591,27 @@ func updatePricing(imgRaw, vidRaw, audRaw, musRaw string) {
 		channelsByModel[a.Model] = append(channelsByModel[a.Model], a.ChannelId)
 	}
 
+	nextModelEnableGroups := make(map[string][]string)
+	nextModelQuotaTypeMap := make(map[string]int)
+	for _, p := range nextPricingMap {
+		nextModelEnableGroups[p.ModelName] = p.EnableGroup
+		nextModelQuotaTypeMap[p.ModelName] = p.QuotaType
+	}
+
+	pricingMap = nextPricingMap
+	vendorsList = nextVendorsList
+	modelSupportEndpointTypes = nextModelSupportEndpointTypes
+	supportedEndpointMap = nextSupportedEndpointMap
+
 	modelEnableGroupsLock.Lock()
-	modelEnableGroups = make(map[string][]string)
-	modelQuotaTypeMap = make(map[string]int)
+	modelEnableGroups = nextModelEnableGroups
+	modelQuotaTypeMap = nextModelQuotaTypeMap
 	modelEnableChannels = channelsByModel
 	modelMaxPriority = maxPriorityByModel
-	for _, p := range pricingMap {
-		modelEnableGroups[p.ModelName] = p.EnableGroup
-		modelQuotaTypeMap[p.ModelName] = p.QuotaType
-	}
 	modelEnableGroupsLock.Unlock()
 
 	lastGetPricingTime = time.Now()
+	pricingRefreshBlockedUntil = time.Time{}
 }
 
 // GetSupportedEndpointMap 返回全局端点到路径的映射

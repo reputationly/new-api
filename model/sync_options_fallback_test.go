@@ -29,14 +29,26 @@ func TestSyncOptionsOnceInvalidatesPricingCache(t *testing.T) {
 	resetCacheVersionTables(t)
 
 	updatePricingLock.Lock()
+	previousPricing := pricingMap
+	previousVendors := vendorsList
+	previousTime := lastGetPricingTime
+	previousBlockedUntil := pricingRefreshBlockedUntil
 	pricingMap = []Pricing{{ModelName: "stale"}}
 	lastGetPricingTime = time.Now()
 	updatePricingLock.Unlock()
+	t.Cleanup(func() {
+		updatePricingLock.Lock()
+		pricingMap = previousPricing
+		vendorsList = previousVendors
+		lastGetPricingTime = previousTime
+		pricingRefreshBlockedUntil = previousBlockedUntil
+		updatePricingLock.Unlock()
+	})
 
 	syncOptionsOnce()
 
 	updatePricingLock.Lock()
 	defer updatePricingLock.Unlock()
-	require.Nil(t, pricingMap, "SyncOptions 的 60 秒兜底也要失效本副本定价缓存")
+	require.Equal(t, []Pricing{{ModelName: "stale"}}, pricingMap, "SyncOptions 兜底失效时应保留旧快照用于回退")
 	require.True(t, lastGetPricingTime.IsZero())
 }
