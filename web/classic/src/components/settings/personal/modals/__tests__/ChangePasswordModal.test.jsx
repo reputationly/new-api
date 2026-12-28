@@ -22,7 +22,9 @@ const baseProps = {
 
 describe('修改密码弹窗', () => {
   it('未设置本地密码时隐藏原密码输入并显示设置提示', async () => {
-    render(<ChangePasswordModal {...baseProps} passwordUnset />);
+    render(
+      <ChangePasswordModal {...baseProps} passwordUnset passwordLoginEnabled />,
+    );
 
     expect(await screen.findByText('设置本地密码')).toBeInTheDocument();
     expect(
@@ -32,6 +34,27 @@ describe('修改密码弹窗', () => {
     ).toBeInTheDocument();
     expect(
       screen.queryByPlaceholderText('请输入原密码'),
+    ).not.toBeInTheDocument();
+  });
+
+  it('关闭密码登录后首次设密不承诺可直接登录', async () => {
+    render(
+      <ChangePasswordModal
+        {...baseProps}
+        passwordUnset
+        passwordLoginEnabled={false}
+      />,
+    );
+
+    expect(
+      await screen.findByText(
+        '当前未开启密码登录，设置后需等待管理员开启该功能才能使用。',
+      ),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(
+        '设置后可直接在登录页使用用户名或邮箱加密码登录，不必依赖第三方登录入口。',
+      ),
     ).not.toBeInTheDocument();
   });
 

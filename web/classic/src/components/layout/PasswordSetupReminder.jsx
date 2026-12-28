@@ -1,7 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Modal, Typography } from '@douyinfe/semi-ui';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import {
+  dismissPasswordSetupReminder,
+  isPasswordSetupReminderDismissed,
+} from '../../helpers/passwordSetupReminder';
 
 const PasswordSetupReminder = ({ user, passwordLoginEnabled = false }) => {
   const { t } = useTranslation();
@@ -16,41 +20,35 @@ const PasswordSetupReminder = ({ user, passwordLoginEnabled = false }) => {
     (user?.parent_user_id || 0) === 0;
   const opensPasswordModal =
     new URLSearchParams(location.search).get('tab') === 'password';
+  // 进过设密深链后，设置页会删掉 tab 参数；本次页面生命周期内不能因此又弹提醒。
+  const openedPasswordSetup = useRef(false);
   const shouldRemind =
-    passwordUnset && passwordLoginEnabled && !opensPasswordModal;
-  const dismissedKey = userId
-    ? `password-setup-reminder-dismissed:${userId}`
-    : '';
+    passwordUnset &&
+    passwordLoginEnabled &&
+    !opensPasswordModal &&
+    !openedPasswordSetup.current;
+
+  useEffect(() => {
+    if (opensPasswordModal) {
+      openedPasswordSetup.current = true;
+    }
+  }, [opensPasswordModal]);
 
   useEffect(() => {
     if (!shouldRemind) {
       setVisible(false);
       return;
     }
-    let dismissed = false;
-    try {
-      dismissed = window.sessionStorage.getItem(dismissedKey) === '1';
-    } catch (_) {
-      // 存储不可用时仍然提示，不能因为无痕模式吞掉重要提醒。
-    }
-    setVisible(!dismissed);
-  }, [dismissedKey, shouldRemind]);
-
-  const dismissForSession = () => {
-    try {
-      window.sessionStorage.setItem(dismissedKey, '1');
-    } catch (_) {
-      // 忽略隐私模式下的存储异常。
-    }
-  };
+    setVisible(!isPasswordSetupReminderDismissed(userId));
+  }, [shouldRemind, userId]);
 
   const handleLater = () => {
-    dismissForSession();
+    dismissPasswordSetupReminder(userId);
     setVisible(false);
   };
 
   const handleOpenPasswordSettings = () => {
-    dismissForSession();
+    dismissPasswordSetupReminder(userId);
     setVisible(false);
     navigate('/console/personal?tab=password');
   };
@@ -67,6 +65,11 @@ const PasswordSetupReminder = ({ user, passwordLoginEnabled = false }) => {
       width={480}
       centered
     >
+      {user?.username && (
+        <Typography.Paragraph className='mb-2'>
+          {t('你的用户名是 {{username}}。', { username: user.username })}
+        </Typography.Paragraph>
+      )}
       <Typography.Paragraph>
         {t(
           '当前账号还没有设置本地密码。设置后，你可以直接在登录页使用用户名或邮箱加密码登录，不必依赖第三方登录入口。',

@@ -30,6 +30,7 @@ const ChangePasswordModal = ({
   handleInputChange,
   changePassword,
   passwordUnset = false,
+  passwordLoginEnabled = false,
   turnstileEnabled,
   turnstileSiteKey,
   setTurnstileToken,
@@ -52,9 +53,11 @@ const ChangePasswordModal = ({
       <div className='space-y-4 py-4'>
         {passwordUnset ? (
           <Typography.Text type='tertiary' className='block text-sm'>
-            {t(
-              '设置后可直接在登录页使用用户名或邮箱加密码登录，不必依赖第三方登录入口。',
-            )}
+            {passwordLoginEnabled
+              ? t(
+                  '设置后可直接在登录页使用用户名或邮箱加密码登录，不必依赖第三方登录入口。',
+                )
+              : t('当前未开启密码登录，设置后需等待管理员开启该功能才能使用。')}
           </Typography.Text>
         ) : (
           <div>

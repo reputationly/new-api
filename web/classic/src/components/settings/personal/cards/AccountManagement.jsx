@@ -170,6 +170,8 @@ const AccountManagement = ({
   const passwordUnset =
     userState?.user?.has_password === false &&
     (userState?.user?.parent_user_id || 0) === 0;
+  const promptPasswordSetup =
+    passwordUnset && status?.password_login_enabled === true;
 
   return (
     <Card className='!rounded-2xl'>
@@ -645,10 +647,10 @@ const AccountManagement = ({
                           {t('密码管理')}
                         </Typography.Title>
                         <Typography.Text
-                          type={passwordUnset ? 'warning' : 'tertiary'}
+                          type={promptPasswordSetup ? 'warning' : 'tertiary'}
                           className='text-sm'
                         >
-                          {passwordUnset
+                          {promptPasswordSetup
                             ? t(
                                 '尚未设置本地密码，设置后可直接使用用户名或邮箱登录',
                               )
@@ -663,7 +665,7 @@ const AccountManagement = ({
                       className='!bg-slate-600 hover:!bg-slate-700 w-full sm:w-auto'
                       icon={<IconLock />}
                     >
-                      {passwordUnset ? t('设置密码') : t('修改密码')}
+                      {promptPasswordSetup ? t('设置密码') : t('修改密码')}
                     </Button>
                   </div>
                 </Card>

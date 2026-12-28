@@ -68,6 +68,7 @@ const PersonalSetting = () => {
     set_new_password_confirmation: '',
   });
   const [status, setStatus] = useState({});
+  const passwordLoginEnabled = status?.password_login_enabled === true;
   const [showChangePasswordModal, setShowChangePasswordModal] = useState(false);
   const [showWeChatBindModal, setShowWeChatBindModal] = useState(false);
   const [showEmailBindModal, setShowEmailBindModal] = useState(false);
@@ -477,7 +478,7 @@ const PersonalSetting = () => {
     });
     const { success, message } = res.data;
     if (success) {
-      showSuccess(t('密码修改成功！'));
+      showSuccess(t(passwordUnset ? '密码设置成功！' : '密码修改成功！'));
       setShowWeChatBindModal(false);
       if (userState?.user) {
         const nextUser = { ...userState.user, has_password: true };
@@ -723,6 +724,7 @@ const PersonalSetting = () => {
         handleInputChange={handleInputChange}
         changePassword={changePassword}
         passwordUnset={passwordUnset}
+        passwordLoginEnabled={passwordLoginEnabled}
         turnstileEnabled={turnstileEnabled}
         turnstileSiteKey={turnstileSiteKey}
         setTurnstileToken={setTurnstileToken}
