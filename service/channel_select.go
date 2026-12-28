@@ -137,7 +137,8 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			}
 			logger.LogDebug(param.Ctx, "Auto selecting group: %s, priorityRetry: %d", autoGroup, priorityRetry)
 
-			channel, preferredUsed, _ := model.GetRandomSatisfiedChannelFilteredWithPreference(
+			var preferredUsed bool
+			channel, preferredUsed, _ = model.GetRandomSatisfiedChannelFilteredWithPreference(
 				autoGroup, param.ModelName, priorityRetry, channelFilter, param.PreferredChannelID)
 			if channel == nil {
 				param.PreferredChannelUsed = false
