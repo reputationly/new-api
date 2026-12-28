@@ -264,6 +264,14 @@ func loadOptionsFromDatabase(startup bool) {
 		if option.Key == pricingWriteLockKey || option.Key == legacyModelSourceRateKey || isRetiredFXOption(option.Key) || option.Key == legacySiteFXBackupKey || IsFixedQuotaDisplayOption(option.Key) {
 			continue
 		}
+		// 兜底重放每 60 秒跑一遍，绝大多数配置都没变。未变化时连 updateOptionMap
+		// 都不要进入：否则会原地改写包级配置结构体，与无锁读取的热路径形成数据竞争。
+		common.OptionMapRWMutex.RLock()
+		current, known := common.OptionMap[option.Key]
+		common.OptionMapRWMutex.RUnlock()
+		if known && common.Interface2String(current) == option.Value {
+			continue
+		}
 		err := updateOptionMap(option.Key, option.Value)
 		if err != nil {
 			common.SysLog("failed to update option map: " + err.Error())
