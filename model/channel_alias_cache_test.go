@@ -23,13 +23,16 @@ func setupChannelAliasCacheTestDB(t *testing.T) *gorm.DB {
 
 	previousDB := DB
 	previousMemoryCache := common.MemoryCacheEnabled
+	previousSQLite := common.UsingSQLite
 	previousRDB, previousRedisEnabled := common.RDB, common.RedisEnabled
 	DB = db
 	common.MemoryCacheEnabled = true
+	common.UsingSQLite = true
 	common.RDB, common.RedisEnabled = nil, false
 	t.Cleanup(func() {
 		DB = previousDB
 		common.MemoryCacheEnabled = previousMemoryCache
+		common.UsingSQLite = previousSQLite
 		common.RDB, common.RedisEnabled = previousRDB, previousRedisEnabled
 		_ = sqlDB.Close()
 	})

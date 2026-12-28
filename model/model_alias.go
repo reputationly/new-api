@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -9,6 +10,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/dto"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // 模型别名：对外名 -> 内部名（真实上游名）。
@@ -321,7 +324,9 @@ func ReconcileHiddenModelAbilities(changedNames []string) {
 		return
 	}
 	var channels []*Channel
-	if err := DB.Select("id", "models", "group", "status", "priority", "weight", "tag", "model_alias").Find(&channels).Error; err != nil {
+	// 先只找候选渠道。真正重建时再逐个事务锁定并重读最新行，不能直接使用这份
+	// 批量扫描得到的对象：多副本同时改别名和渠道时，旧对象会把新模型/新状态覆盖回去。
+	if err := DB.Select("id", "models").Find(&channels).Error; err != nil {
 		common.SysError("failed to load channels for model_alias reconcile: " + err.Error())
 		return
 	}
@@ -336,10 +341,45 @@ func ReconcileHiddenModelAbilities(changedNames []string) {
 		if !affected {
 			continue
 		}
-		if err := channel.UpdateAbilities(nil); err != nil {
+		if err := rebuildChannelAbilitiesAfterAliasChange(channel.Id); err != nil {
 			common.SysLog(fmt.Sprintf("failed to rebuild abilities after model_alias change: channel_id=%d, error=%v", channel.Id, err))
 		}
 	}
+}
+
+// channelAliasRebuildQuery 按数据库方言返回重新读取渠道行的查询。
+// MySQL/PostgreSQL 通过 FOR UPDATE 与渠道保存路径串行化；SQLite 不支持行锁，
+// 由调用方在事务内先取得库级写锁。
+func channelAliasRebuildQuery(tx *gorm.DB, channelID int) *gorm.DB {
+	query := tx.Where("id = ?", channelID)
+	if !common.UsingSQLite {
+		query = query.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	return query
+}
+
+// rebuildChannelAbilitiesAfterAliasChange 在单个事务内锁定并重读最新渠道行，再重建其
+// abilities。锁读和重建必须在同一事务中，否则重新读取与删除重建之间仍存在同样的竞态。
+func rebuildChannelAbilitiesAfterAliasChange(channelID int) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if common.UsingSQLite {
+			// SQLite 会静默忽略 SELECT ... FOR UPDATE。事务里先读后写又可能遇到锁升级
+			// 失败，所以先用一次空更新取得库级写锁，再读取最新行（与 points 批次加锁同理）。
+			if err := tx.Model(&Channel{}).
+				Where("id = ?", channelID).
+				UpdateColumn("status", gorm.Expr("status")).Error; err != nil {
+				return err
+			}
+		}
+		var channel Channel
+		if err := channelAliasRebuildQuery(tx, channelID).First(&channel).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		return channel.UpdateAbilities(tx)
+	})
 }
 
 // refreshModelAliasCache 供渠道写操作调用：刷新缓存，必要时重建受影响渠道的 abilities。
