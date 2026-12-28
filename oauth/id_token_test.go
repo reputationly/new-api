@@ -111,8 +111,12 @@ func signOIDCTestToken(t *testing.T, privateKey *rsa.PrivateKey, keyID string, c
 func TestVerifyIDTokenSkipsProvidersWithoutDiscovery(t *testing.T) {
 	provider := NewGenericOAuthProvider(&model.CustomOAuthProvider{ClientId: oidcTestClientID})
 
-	if err := provider.VerifyIDToken(context.Background(), &OAuthToken{}, "nonce"); err != nil {
+	subject, err := provider.VerifyIDToken(context.Background(), &OAuthToken{}, "nonce")
+	if err != nil {
 		t.Fatalf("provider without discovery should keep OAuth2 behavior: %v", err)
+	}
+	if subject != "" {
+		t.Fatalf("provider without discovery should not return a subject, got %q", subject)
 	}
 }
 
@@ -124,8 +128,12 @@ func TestVerifyIDTokenValid(t *testing.T) {
 	token := &OAuthToken{IDToken: signOIDCTestToken(t, privateKey, oidcTestKeyID,
 		oidcTestClaims(issuerURL, "nonce-123", now.Add(5*time.Minute), now))}
 
-	if err := provider.VerifyIDToken(context.Background(), token, "nonce-123"); err != nil {
+	subject, err := provider.VerifyIDToken(context.Background(), token, "nonce-123")
+	if err != nil {
 		t.Fatalf("valid id_token should pass: %v", err)
+	}
+	if subject != "u12" {
+		t.Fatalf("verified subject = %q, want u12", subject)
 	}
 }
 
@@ -156,6 +164,15 @@ func TestVerifyIDTokenRejectsInvalidTokens(t *testing.T) {
 			name:  "missing session nonce",
 			token: validToken,
 			nonce: "",
+		},
+		{
+			name: "missing subject",
+			token: func() *OAuthToken {
+				claims := oidcTestClaims(issuerURL, validNonce, validUntil, validFrom)
+				delete(claims, "sub")
+				return &OAuthToken{IDToken: signOIDCTestToken(t, privateKey, oidcTestKeyID, claims)}
+			},
+			nonce: validNonce,
 		},
 		{
 			name: "wrong nonce",
@@ -210,11 +227,39 @@ func TestVerifyIDTokenRejectsInvalidTokens(t *testing.T) {
 			},
 			nonce: validNonce,
 		},
+		{
+			name: "HS256 token",
+			token: func() *OAuthToken {
+				token := jwt.NewWithClaims(jwt.SigningMethodHS256,
+					oidcTestClaims(issuerURL, validNonce, validUntil, validFrom))
+				token.Header["kid"] = oidcTestKeyID
+				signed, err := token.SignedString([]byte("not-an-rsa-key"))
+				if err != nil {
+					t.Fatalf("sign HS256 token: %v", err)
+				}
+				return &OAuthToken{IDToken: signed}
+			},
+			nonce: validNonce,
+		},
+		{
+			name: "alg none token",
+			token: func() *OAuthToken {
+				token := jwt.NewWithClaims(jwt.SigningMethodNone,
+					oidcTestClaims(issuerURL, validNonce, validUntil, validFrom))
+				token.Header["kid"] = oidcTestKeyID
+				signed, err := token.SignedString(jwt.UnsafeAllowNoneSignatureType)
+				if err != nil {
+					t.Fatalf("sign alg none token: %v", err)
+				}
+				return &OAuthToken{IDToken: signed}
+			},
+			nonce: validNonce,
+		},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if err := provider.VerifyIDToken(context.Background(), tc.token(), tc.nonce); err == nil {
+			if _, err := provider.VerifyIDToken(context.Background(), tc.token(), tc.nonce); err == nil {
 				t.Fatal("expected id_token verification to fail")
 			}
 		})
@@ -229,7 +274,7 @@ func TestVerifyIDTokenAllowsConfiguredClockSkew(t *testing.T) {
 	token := &OAuthToken{IDToken: signOIDCTestToken(t, privateKey, oidcTestKeyID,
 		oidcTestClaims(issuerURL, "nonce-123", now.Add(-30*time.Second), now.Add(-5*time.Minute)))}
 
-	if err := provider.VerifyIDToken(context.Background(), token, "nonce-123"); err != nil {
+	if _, err := provider.VerifyIDToken(context.Background(), token, "nonce-123"); err != nil {
 		t.Fatalf("expiry within 60s clock skew should pass: %v", err)
 	}
 }
@@ -245,7 +290,59 @@ func TestVerifyIDTokenRejectsUnavailableDiscovery(t *testing.T) {
 	token := &OAuthToken{IDToken: signOIDCTestToken(t, privateKey, oidcTestKeyID,
 		oidcTestClaims(issuerURL, "nonce-123", now.Add(5*time.Minute), now))}
 
-	if err := provider.VerifyIDToken(context.Background(), token, "nonce-123"); err == nil {
+	if _, err := provider.VerifyIDToken(context.Background(), token, "nonce-123"); err == nil {
 		t.Fatal("expected discovery failure to reject login")
+	}
+}
+
+func TestVerifyUserInfoSubject(t *testing.T) {
+	tests := []struct {
+		name        string
+		userIdField string
+		subject     string
+		user        *OAuthUser
+		wantErr     bool
+	}{
+		{
+			name:        "matching subject",
+			userIdField: "sub",
+			subject:     "u12",
+			user:        &OAuthUser{ProviderUserID: "u12"},
+		},
+		{
+			name:        "mismatched subject",
+			userIdField: "sub",
+			subject:     "u12",
+			user:        &OAuthUser{ProviderUserID: "u99"},
+			wantErr:     true,
+		},
+		{
+			name:        "missing id_token subject",
+			userIdField: "sub",
+			user:        &OAuthUser{ProviderUserID: "u12"},
+			wantErr:     true,
+		},
+		{
+			name:        "missing userinfo",
+			userIdField: "sub",
+			subject:     "u12",
+			wantErr:     true,
+		},
+		{
+			name:        "non-sub user id mapping is unchanged",
+			userIdField: "id",
+			subject:     "u12",
+			user:        &OAuthUser{ProviderUserID: "12"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := NewGenericOAuthProvider(&model.CustomOAuthProvider{UserIdField: tc.userIdField})
+			err := provider.VerifyUserInfoSubject(tc.subject, tc.user)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("VerifyUserInfoSubject() error = %v, wantErr = %v", err, tc.wantErr)
+			}
+		})
 	}
 }

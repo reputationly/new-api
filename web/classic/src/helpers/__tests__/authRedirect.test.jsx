@@ -4,6 +4,7 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 import { AuthRedirect } from '../auth';
+import { safeRedirectTarget } from '../authRedirect';
 
 function LocationProbe() {
   const location = useLocation();
@@ -55,20 +56,48 @@ describe('已登录用户访问登录页', () => {
     );
   });
 
-  it.each(['https%3A%2F%2Fevil.example', '%2F%2Fevil.example', '%2Flogin'])(
-    '拒绝站外地址或自跳转: %s',
-    async (redirect) => {
-      renderLogin(`/login?redirect=${redirect}`);
+  it.each([
+    'https%3A%2F%2Fevil.example',
+    '%2F%2Fevil.example',
+    '%2F%09%2Fevil.example',
+    '%2F%0A%2Fevil.example',
+    '%2F%5Cevil.example',
+    '%2Flogin',
+  ])('拒绝站外地址或自跳转: %s', async (redirect) => {
+    renderLogin(`/login?redirect=${redirect}`);
 
-      expect((await screen.findByTestId('location')).textContent).toBe(
-        '/console',
-      );
-    },
-  );
+    expect((await screen.findByTestId('location')).textContent).toBe(
+      '/console',
+    );
+  });
 
   it('未登录时仍然展示登录表单', () => {
     renderLogin('/login?redirect=%2Fpricing', false);
 
     expect(screen.getByText('LOGIN_FORM')).toBeInTheDocument();
+  });
+});
+
+describe('safeRedirectTarget', () => {
+  const origin = 'https://maas.ovaijisuan.com';
+
+  it('保留规范化的站内路径、查询串和锚点', () => {
+    expect(safeRedirectTarget('/pricing', origin)).toBe('/pricing');
+    expect(safeRedirectTarget('/console/topup?plan=pro#amount', origin)).toBe(
+      '/console/topup?plan=pro#amount',
+    );
+  });
+
+  it.each([
+    'https://evil.example',
+    '//evil.example',
+    '/\\evil.example',
+    '/\t/evil.example',
+    '/\n/evil.example',
+    'pricing',
+    '',
+    null,
+  ])('拒绝站外地址、控制字符或非路径值: %s', (target) => {
+    expect(safeRedirectTarget(target, origin)).toBe('');
   });
 });

@@ -35,8 +35,9 @@ type Provider interface {
 	GetProviderPrefix() string
 }
 
-// IDTokenVerifier is implemented by providers that can validate an OIDC
-// id_token in addition to the standard OAuth2 token exchange.
-type IDTokenVerifier interface {
-	VerifyIDToken(ctx context.Context, token *OAuthToken, nonce string) error
+// OIDCVerifier is implemented by providers that can validate an OIDC
+// id_token and link its subject to the userinfo response.
+type OIDCVerifier interface {
+	VerifyIDToken(ctx context.Context, token *OAuthToken, nonce string) (subject string, err error)
+	VerifyUserInfoSubject(subject string, user *OAuthUser) error
 }

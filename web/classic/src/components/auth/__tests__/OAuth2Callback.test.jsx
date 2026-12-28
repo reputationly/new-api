@@ -110,6 +110,24 @@ describe('OAuth2Callback', () => {
     expect(sessionStorage.length).toBe(0);
   });
 
+  it('业务失败时提示错误并带着原目标回到登录页', async () => {
+    API.get.mockResolvedValue({
+      data: {
+        success: false,
+        message: '身份令牌校验失败，请重新登录',
+      },
+    });
+    rememberOAuthRedirect('state-fail', '/pricing');
+
+    renderCallback('/oauth/whaihub?code=code-4&state=state-fail');
+
+    expect((await screen.findByTestId('location')).textContent).toBe(
+      '/login?redirect=%2Fpricing',
+    );
+    expect(showError).toHaveBeenCalledWith('身份令牌校验失败，请重新登录');
+    expect(sessionStorage.length).toBe(0);
+  });
+
   it('门户取消授权时提示取消，并保留原目标返回登录页', async () => {
     rememberOAuthRedirect('state-cancel', '/pricing');
 

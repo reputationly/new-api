@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 
 import React from 'react';
 import { Navigate, useLocation } from 'react-router-dom';
-import { history } from './history';
 import { LOGIN_REDIRECT_PARAM, safeRedirectTarget } from './authRedirect';
 
 export function authHeader() {
@@ -53,17 +52,27 @@ export const AuthRedirect = ({ children }) => {
   return children;
 };
 
+const loginLocationFor = (location) => {
+  const from = `${location.pathname}${location.search}`;
+  if (!from || from === '/') return '/login';
+  const params = new URLSearchParams();
+  params.set(LOGIN_REDIRECT_PARAM, from);
+  return `/login?${params.toString()}`;
+};
+
 function PrivateRoute({ children }) {
+  const location = useLocation();
   if (!localStorage.getItem('user')) {
-    return <Navigate to='/login' state={{ from: history.location }} />;
+    return <Navigate to={loginLocationFor(location)} replace />;
   }
   return children;
 }
 
 export function AdminRoute({ children }) {
+  const location = useLocation();
   const raw = localStorage.getItem('user');
   if (!raw) {
-    return <Navigate to='/login' state={{ from: history.location }} />;
+    return <Navigate to={loginLocationFor(location)} replace />;
   }
   try {
     const user = JSON.parse(raw);
@@ -79,9 +88,10 @@ export function AdminRoute({ children }) {
 // 仅超管（role>=100）可进。用于读写 /api/option/（后端 RootAuth）的页面，
 // 避免普通管理员直连 URL 后落到请求全 401 的坏页。
 export function RootRoute({ children }) {
+  const location = useLocation();
   const raw = localStorage.getItem('user');
   if (!raw) {
-    return <Navigate to='/login' state={{ from: history.location }} />;
+    return <Navigate to={loginLocationFor(location)} replace />;
   }
   try {
     const user = JSON.parse(raw);

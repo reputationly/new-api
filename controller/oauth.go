@@ -49,23 +49,36 @@ func GenerateOAuthCode(c *gin.Context) {
 	})
 }
 
-// exchangeOAuthToken exchanges the authorization code and, for OIDC custom
-// providers, verifies the returned id_token before the identity is used.
-func exchangeOAuthToken(c *gin.Context, provider oauth.Provider, session sessions.Session) (*oauth.OAuthToken, error) {
+// authorizeOAuthUser exchanges the authorization code, verifies the ID token
+// for OIDC providers, fetches userinfo, and links the two subjects together.
+func authorizeOAuthUser(c *gin.Context, provider oauth.Provider, session sessions.Session) (*oauth.OAuthUser, error) {
 	token, err := provider.ExchangeToken(c.Request.Context(), c.Query("code"), c)
 	if err != nil {
 		return nil, err
 	}
-	verifier, ok := provider.(oauth.IDTokenVerifier)
-	if !ok {
-		return token, nil
+
+	verifier, hasVerifier := provider.(oauth.OIDCVerifier)
+	idTokenSubject := ""
+	if hasVerifier {
+		nonce, _ := session.Get("oauth_nonce").(string)
+		idTokenSubject, err = verifier.VerifyIDToken(c.Request.Context(), token, nonce)
+		if err != nil {
+			common.SysLog(fmt.Sprintf("[OAuth] %s id_token verification failed: %s", provider.GetName(), err.Error()))
+			return nil, oauth.NewOAuthError(i18n.MsgOAuthIDTokenInvalid, nil)
+		}
 	}
-	nonce, _ := session.Get("oauth_nonce").(string)
-	if err := verifier.VerifyIDToken(c.Request.Context(), token, nonce); err != nil {
-		common.SysLog(fmt.Sprintf("[OAuth] %s id_token verification failed: %s", provider.GetName(), err.Error()))
-		return nil, oauth.NewOAuthError(i18n.MsgOAuthIDTokenInvalid, nil)
+
+	oauthUser, err := provider.GetUserInfo(c.Request.Context(), token)
+	if err != nil {
+		return nil, err
 	}
-	return token, nil
+	if hasVerifier && idTokenSubject != "" {
+		if err := verifier.VerifyUserInfoSubject(idTokenSubject, oauthUser); err != nil {
+			common.SysLog(fmt.Sprintf("[OAuth] %s userinfo subject verification failed: %s", provider.GetName(), err.Error()))
+			return nil, oauth.NewOAuthError(i18n.MsgOAuthIDTokenInvalid, nil)
+		}
+	}
+	return oauthUser, nil
 }
 
 // HandleOAuth handles OAuth callback for all standard OAuth providers
@@ -116,21 +129,14 @@ func HandleOAuth(c *gin.Context) {
 		return
 	}
 
-	// 5. Exchange code for token and verify id_token for OIDC providers
-	token, err := exchangeOAuthToken(c, provider, session)
+	// 5. Exchange token, verify id_token, and fetch matching userinfo
+	oauthUser, err := authorizeOAuthUser(c, provider, session)
 	if err != nil {
 		handleOAuthError(c, err)
 		return
 	}
 
-	// 6. Get user info
-	oauthUser, err := provider.GetUserInfo(c.Request.Context(), token)
-	if err != nil {
-		handleOAuthError(c, err)
-		return
-	}
-
-	// 7. Find or create user
+	// 6. Find or create user
 	user, err := findOrCreateOAuthUser(c, provider, oauthUser, session)
 	if err != nil {
 		switch err.(type) {
@@ -144,13 +150,13 @@ func HandleOAuth(c *gin.Context) {
 		return
 	}
 
-	// 8. Check user status
+	// 7. Check user status
 	if user.Status != common.UserStatusEnabled {
 		common.ApiErrorI18n(c, i18n.MsgOAuthUserBanned)
 		return
 	}
 
-	// 9. Setup login
+	// 8. Setup login
 	setupLogin(user, c)
 }
 
@@ -163,15 +169,8 @@ func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
 
 	session := sessions.Default(c)
 
-	// Exchange code for token
-	token, err := exchangeOAuthToken(c, provider, session)
-	if err != nil {
-		handleOAuthError(c, err)
-		return
-	}
-
-	// Get user info
-	oauthUser, err := provider.GetUserInfo(c.Request.Context(), token)
+	// Exchange token, verify id_token, and fetch matching userinfo
+	oauthUser, err := authorizeOAuthUser(c, provider, session)
 	if err != nil {
 		handleOAuthError(c, err)
 		return

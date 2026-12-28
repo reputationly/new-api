@@ -44,6 +44,18 @@ const OAuth2Callback = (props) => {
   // 最大重试次数
   const MAX_RETRIES = 3;
 
+  const navigateAfterOAuthFailure = (redirectTarget) => {
+    if (localStorage.getItem('user')) {
+      navigate('/console/personal');
+    } else if (redirectTarget) {
+      navigate(
+        `/login?${LOGIN_REDIRECT_PARAM}=${encodeURIComponent(redirectTarget)}`,
+      );
+    } else {
+      navigate('/login');
+    }
+  };
+
   const sendCode = async (code, state, retry = 0) => {
     try {
       const { data: resData } = await API.get(
@@ -54,8 +66,8 @@ const OAuth2Callback = (props) => {
 
       if (!success) {
         // 业务错误不重试，直接显示错误
-        takeOAuthRedirect(state);
         showError(message || t('授权失败'));
+        navigateAfterOAuthFailure(takeOAuthRedirect(state));
         return;
       }
 
@@ -82,8 +94,7 @@ const OAuth2Callback = (props) => {
 
       // 重试次数耗尽，提示错误并返回设置页面
       showError(error.message || t('授权失败'));
-      takeOAuthRedirect(state);
-      navigate('/console/personal');
+      navigateAfterOAuthFailure(takeOAuthRedirect(state));
     }
   };
 
@@ -99,29 +110,19 @@ const OAuth2Callback = (props) => {
     const error = searchParams.get('error');
 
     if (error) {
-      const redirectTarget = takeOAuthRedirect(state);
       showError(
         error === 'access_denied'
           ? t('已取消授权')
           : searchParams.get('error_description') || t('授权失败'),
       );
-
-      if (localStorage.getItem('user')) {
-        navigate('/console/personal');
-      } else if (redirectTarget) {
-        navigate(
-          `/login?${LOGIN_REDIRECT_PARAM}=${encodeURIComponent(redirectTarget)}`,
-        );
-      } else {
-        navigate('/login');
-      }
+      navigateAfterOAuthFailure(takeOAuthRedirect(state));
       return;
     }
 
     // 参数缺失直接返回
     if (!code) {
       showError(t('未获取到授权码'));
-      navigate('/console/personal');
+      navigateAfterOAuthFailure(takeOAuthRedirect(state));
       return;
     }
 

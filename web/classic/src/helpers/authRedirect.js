@@ -11,21 +11,36 @@
 // (window.location.href)，state 是内存态，跳完就没了。
 export const LOGIN_REDIRECT_PARAM = 'redirect';
 
-// 校验回跳目标：只接受站内相对路径（单个 / 开头，且第二个字符不是 / 或 \）。
+// 校验回跳目标：只接受与当前站点同源的站内路径，并返回规范化后的相对地址。
 //
-// 必须挡住三种写法，放行任意一种都是开放重定向 —— 攻击者能构造一条「登录后自动跳去
-// 钓鱼站」的链接，而用户从头到尾看到的域名都是我们的，正是钓鱼最想要的形态：
-//   https://evil.com  绝对地址，不以 / 开头，第一条就挡掉；
-//   //evil.com        协议相对 URL，浏览器当绝对地址处理；
-//   /\evil.com        浏览器会把 \ 规范化成 /，等价于上一条，是常见的绕过写法。
-// URLSearchParams.get() 已做过一次百分号解码，故 %2f%2fevil.com 到这里就是 //evil.com。
-export const safeRedirectTarget = (value) =>
-  typeof value === 'string' &&
-  value.startsWith('/') &&
-  value[1] !== '/' &&
-  value[1] !== '\\'
-    ? value
-    : '';
+// 不能只检查前缀：URLSearchParams 会把 %09 解码成真实制表符，而 URL 解析会先
+// 移除制表符/换行，使 "/<Tab>/evil.com" 变成 "//evil.com"（站外）。必须交给
+// URL 解析器，再比较 origin 是否仍是当前站点。
+const HTTP_PROTOCOLS = new Set(['http:', 'https:']);
+
+export const safeRedirectTarget = (value, baseOrigin) => {
+  if (
+    typeof value !== 'string' ||
+    !value.startsWith('/') ||
+    /[\u0000-\u001F\u007F]/.test(value)
+  ) {
+    return '';
+  }
+
+  const origin =
+    baseOrigin || (typeof window !== 'undefined' ? window.location.origin : '');
+  if (!origin) return '';
+
+  try {
+    const base = new URL(origin);
+    if (!HTTP_PROTOCOLS.has(base.protocol)) return '';
+    const target = new URL(value, base);
+    if (target.origin !== base.origin) return '';
+    return `${target.pathname}${target.search}${target.hash}`;
+  } catch {
+    return '';
+  }
+};
 
 // 把浏览器绝对路径转成 react-router 的 navigate() 能吃的路径，即剥掉 basename。
 //

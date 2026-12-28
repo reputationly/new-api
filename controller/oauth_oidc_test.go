@@ -18,8 +18,13 @@ import (
 
 type oidcHandlerTestProvider struct {
 	token          *oauth.OAuthToken
+	subject        string
 	verifyErr      error
+	userInfo       *oauth.OAuthUser
+	userInfoErr    error
+	subjectErr     error
 	gotNonce       string
+	gotSubject     string
 	userInfoCalled bool
 }
 
@@ -33,7 +38,7 @@ func (p *oidcHandlerTestProvider) ExchangeToken(context.Context, string, *gin.Co
 
 func (p *oidcHandlerTestProvider) GetUserInfo(context.Context, *oauth.OAuthToken) (*oauth.OAuthUser, error) {
 	p.userInfoCalled = true
-	return nil, errors.New("userinfo must not be called after id_token verification fails")
+	return p.userInfo, p.userInfoErr
 }
 
 func (p *oidcHandlerTestProvider) IsUserIDTaken(string) bool { return false }
@@ -42,9 +47,14 @@ func (p *oidcHandlerTestProvider) FillUserByProviderID(*model.User, string) erro
 
 func (p *oidcHandlerTestProvider) SetProviderUserID(*model.User, string) {}
 
-func (p *oidcHandlerTestProvider) VerifyIDToken(_ context.Context, _ *oauth.OAuthToken, nonce string) error {
+func (p *oidcHandlerTestProvider) VerifyIDToken(_ context.Context, _ *oauth.OAuthToken, nonce string) (string, error) {
 	p.gotNonce = nonce
-	return p.verifyErr
+	return p.subject, p.verifyErr
+}
+
+func (p *oidcHandlerTestProvider) VerifyUserInfoSubject(subject string, _ *oauth.OAuthUser) error {
+	p.gotSubject = subject
+	return p.subjectErr
 }
 
 func newOAuthTestEngine() *gin.Engine {
@@ -52,6 +62,56 @@ func newOAuthTestEngine() *gin.Engine {
 	engine := gin.New()
 	engine.Use(sessions.Sessions("oauth-test-session", cookie.NewStore([]byte("oauth-test-secret"))))
 	return engine
+}
+
+type oauthHandlerTestResult struct {
+	Success bool   `json:"success"`
+	Message string `json:"message"`
+}
+
+func runOAuthCallback(t *testing.T, provider *oidcHandlerTestProvider, slug string, bind bool) oauthHandlerTestResult {
+	t.Helper()
+	oauth.Register(slug, provider)
+	t.Cleanup(func() { oauth.Unregister(slug) })
+
+	engine := newOAuthTestEngine()
+	engine.GET("/seed", func(c *gin.Context) {
+		session := sessions.Default(c)
+		session.Set("oauth_state", "state-123")
+		session.Set("oauth_nonce", "nonce-123")
+		if bind {
+			session.Set("username", "bound-user")
+		}
+		if err := session.Save(); err != nil {
+			c.String(http.StatusInternalServerError, err.Error())
+			return
+		}
+		c.Status(http.StatusOK)
+	})
+	engine.GET("/api/oauth/:provider", HandleOAuth)
+
+	seedResp := httptest.NewRecorder()
+	engine.ServeHTTP(seedResp, httptest.NewRequest(http.MethodGet, "/seed", nil))
+	if seedResp.Code != http.StatusOK {
+		t.Fatalf("seed session status = %d: %s", seedResp.Code, seedResp.Body.String())
+	}
+
+	callbackReq := httptest.NewRequest(
+		http.MethodGet,
+		"/api/oauth/"+slug+"?code=code-123&state=state-123",
+		nil,
+	)
+	for _, c := range seedResp.Result().Cookies() {
+		callbackReq.AddCookie(c)
+	}
+	callbackResp := httptest.NewRecorder()
+	engine.ServeHTTP(callbackResp, callbackReq)
+
+	var result oauthHandlerTestResult
+	if err := common.Unmarshal(callbackResp.Body.Bytes(), &result); err != nil {
+		t.Fatalf("decode callback response: %v", err)
+	}
+	return result
 }
 
 func TestGenerateOAuthCodeStoresStateAndNonce(t *testing.T) {
@@ -136,58 +196,56 @@ func TestHandleOAuthRejectsInvalidIDTokenForLoginAndBind(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			provider := &oidcHandlerTestProvider{
-				token:     &oauth.OAuthToken{AccessToken: "access-token", IDToken: "id-token"},
-				verifyErr: errors.New("invalid signature"),
+				token:       &oauth.OAuthToken{AccessToken: "access-token", IDToken: "id-token"},
+				verifyErr:   errors.New("invalid signature"),
+				userInfoErr: errors.New("userinfo must not be called after id_token verification fails"),
 			}
 			slug := "oidc-handler-test-" + tc.name
-			oauth.Register(slug, provider)
-			t.Cleanup(func() { oauth.Unregister(slug) })
-
-			engine := newOAuthTestEngine()
-			engine.GET("/seed", func(c *gin.Context) {
-				session := sessions.Default(c)
-				session.Set("oauth_state", "state-123")
-				session.Set("oauth_nonce", "nonce-123")
-				if tc.bind {
-					session.Set("username", "bound-user")
-				}
-				if err := session.Save(); err != nil {
-					c.String(http.StatusInternalServerError, err.Error())
-					return
-				}
-				c.Status(http.StatusOK)
-			})
-			engine.GET("/api/oauth/:provider", HandleOAuth)
-
-			seedResp := httptest.NewRecorder()
-			engine.ServeHTTP(seedResp, httptest.NewRequest(http.MethodGet, "/seed", nil))
-
-			callbackReq := httptest.NewRequest(
-				http.MethodGet,
-				"/api/oauth/"+slug+"?code=code-123&state=state-123",
-				nil,
-			)
-			for _, c := range seedResp.Result().Cookies() {
-				callbackReq.AddCookie(c)
-			}
-			callbackResp := httptest.NewRecorder()
-			engine.ServeHTTP(callbackResp, callbackReq)
-
-			var result struct {
-				Success bool   `json:"success"`
-				Message string `json:"message"`
-			}
-			if err := common.Unmarshal(callbackResp.Body.Bytes(), &result); err != nil {
-				t.Fatalf("decode callback response: %v", err)
-			}
+			result := runOAuthCallback(t, provider, slug, tc.bind)
 			if result.Success {
-				t.Fatalf("callback should fail when id_token verification fails: %s", callbackResp.Body.String())
+				t.Fatal("callback should fail when id_token verification fails")
 			}
 			if provider.gotNonce != "nonce-123" {
 				t.Fatalf("verification nonce = %q, want nonce-123", provider.gotNonce)
 			}
 			if provider.userInfoCalled {
 				t.Fatal("userinfo must not be fetched after id_token verification fails")
+			}
+		})
+	}
+}
+
+func TestHandleOAuthRejectsMismatchedUserInfoSubject(t *testing.T) {
+	if err := i18n.Init(); err != nil {
+		t.Fatalf("initialize i18n: %v", err)
+	}
+
+	tests := []struct {
+		name string
+		bind bool
+	}{
+		{name: "login"},
+		{name: "bind", bind: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			provider := &oidcHandlerTestProvider{
+				token:      &oauth.OAuthToken{AccessToken: "access-token", IDToken: "id-token"},
+				subject:    "u12",
+				userInfo:   &oauth.OAuthUser{ProviderUserID: "u99"},
+				subjectErr: errors.New("userinfo subject does not match id_token subject"),
+			}
+			result := runOAuthCallback(t, provider, "oidc-subject-test-"+tc.name, tc.bind)
+
+			if result.Success {
+				t.Fatal("callback should fail when userinfo subject does not match id_token")
+			}
+			if provider.gotSubject != "u12" {
+				t.Fatalf("verified subject = %q, want u12", provider.gotSubject)
+			}
+			if !provider.userInfoCalled {
+				t.Fatal("userinfo should be fetched before checking its subject")
 			}
 		})
 	}

@@ -52,32 +52,33 @@ type oidcIDTokenClaims struct {
 
 // VerifyIDToken validates the OIDC id_token when this custom provider has a
 // discovery document configured. Providers without one keep the OAuth2 behavior.
-func (p *GenericOAuthProvider) VerifyIDToken(ctx context.Context, token *OAuthToken, expectedNonce string) error {
+// It returns the verified subject so callers can bind it to userinfo.
+func (p *GenericOAuthProvider) VerifyIDToken(ctx context.Context, token *OAuthToken, expectedNonce string) (string, error) {
 	wellKnownURL := strings.TrimSpace(p.config.WellKnown)
 	if wellKnownURL == "" {
-		return nil
+		return "", nil
 	}
 	if token == nil {
-		return errors.New("token is missing")
+		return "", errors.New("token is missing")
 	}
 	if strings.TrimSpace(token.IDToken) == "" {
-		return errors.New("id_token is missing")
+		return "", errors.New("id_token is missing")
 	}
 	if expectedNonce == "" {
-		return errors.New("nonce is missing from the login session")
+		return "", errors.New("nonce is missing from the login session")
 	}
 
 	discovery, err := fetchOIDCDiscovery(ctx, wellKnownURL)
 	if err != nil {
-		return err
+		return "", err
 	}
 	if discovery.Issuer == "" || discovery.JWKSURI == "" {
-		return errors.New("OIDC discovery document is missing issuer or jwks_uri")
+		return "", errors.New("OIDC discovery document is missing issuer or jwks_uri")
 	}
 
 	keys, err := fetchOIDCJWKS(ctx, discovery.JWKSURI)
 	if err != nil {
-		return err
+		return "", err
 	}
 
 	claims := &oidcIDTokenClaims{}
@@ -99,13 +100,35 @@ func (p *GenericOAuthProvider) VerifyIDToken(ctx context.Context, token *OAuthTo
 		jwt.WithLeeway(oidcClockSkew),
 	)
 	if err != nil {
-		return fmt.Errorf("id_token validation failed: %w", err)
+		return "", fmt.Errorf("id_token validation failed: %w", err)
 	}
 	if parsed == nil || !parsed.Valid {
-		return errors.New("id_token is invalid")
+		return "", errors.New("id_token is invalid")
+	}
+	if claims.Subject == "" {
+		return "", errors.New("id_token subject is missing")
 	}
 	if subtle.ConstantTimeCompare([]byte(claims.Nonce), []byte(expectedNonce)) != 1 {
-		return errors.New("id_token nonce does not match")
+		return "", errors.New("id_token nonce does not match")
+	}
+	return claims.Subject, nil
+}
+
+// VerifyUserInfoSubject enforces the OIDC requirement that the userinfo subject
+// matches the verified ID token. Non-subject mapping (for example GitLab's
+// /api/v4/user with "id") has no standard sub to compare, so it keeps working.
+func (p *GenericOAuthProvider) VerifyUserInfoSubject(subject string, user *OAuthUser) error {
+	if strings.TrimSpace(p.config.UserIdField) != "sub" {
+		return nil
+	}
+	if subject == "" {
+		return errors.New("id_token subject is missing")
+	}
+	if user == nil {
+		return errors.New("userinfo is missing")
+	}
+	if subtle.ConstantTimeCompare([]byte(subject), []byte(user.ProviderUserID)) != 1 {
+		return errors.New("userinfo subject does not match id_token subject")
 	}
 	return nil
 }
