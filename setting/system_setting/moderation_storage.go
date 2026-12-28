@@ -52,11 +52,12 @@ var moderationStorageSettings = ModerationStorageSettings{
 
 func init() {
 	config.GlobalConfig.Register("moderation_storage", &moderationStorageSettings)
+	config.GlobalConfig.RegisterSnapshot("moderation_storage")
 }
 
-// GetModerationStorageSettings 返回全局单例（config manager 已按 DB 覆盖）。
+// GetModerationStorageSettings 返回当前配置快照（config manager 已按 DB 覆盖）。
 func GetModerationStorageSettings() *ModerationStorageSettings {
-	return &moderationStorageSettings
+	return config.GetSnapshot[ModerationStorageSettings]("moderation_storage")
 }
 
 // GetAccessKeyID 优先环境变量 MODERATION_OBS_AK；否则解密入库字段。

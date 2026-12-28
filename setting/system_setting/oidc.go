@@ -18,8 +18,9 @@ var defaultOIDCSettings = OIDCSettings{}
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("oidc", &defaultOIDCSettings)
+	config.GlobalConfig.RegisterSnapshot("oidc")
 }
 
 func GetOIDCSettings() *OIDCSettings {
-	return &defaultOIDCSettings
+	return config.GetSnapshot[OIDCSettings]("oidc")
 }

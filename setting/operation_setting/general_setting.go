@@ -38,37 +38,39 @@ var generalSetting = GeneralSetting{
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("general_setting", &generalSetting)
+	config.GlobalConfig.RegisterSnapshot("general_setting")
 }
 
 func GetGeneralSetting() *GeneralSetting {
-	return &generalSetting
+	return config.GetSnapshot[GeneralSetting]("general_setting")
 }
 
 // IsCurrencyDisplay 是否以货币形式展示（美元或人民币）
 func IsCurrencyDisplay() bool {
-	return generalSetting.QuotaDisplayType != QuotaDisplayTypeTokens
+	return GetGeneralSetting().QuotaDisplayType != QuotaDisplayTypeTokens
 }
 
 // IsCNYDisplay 是否以人民币展示
 func IsCNYDisplay() bool {
-	return generalSetting.QuotaDisplayType == QuotaDisplayTypeCNY
+	return GetGeneralSetting().QuotaDisplayType == QuotaDisplayTypeCNY
 }
 
 // GetQuotaDisplayType 返回额度展示类型
 func GetQuotaDisplayType() string {
-	return generalSetting.QuotaDisplayType
+	return GetGeneralSetting().QuotaDisplayType
 }
 
 // GetCurrencySymbol 返回当前展示类型对应符号
 func GetCurrencySymbol() string {
-	switch generalSetting.QuotaDisplayType {
+	settings := GetGeneralSetting()
+	switch settings.QuotaDisplayType {
 	case QuotaDisplayTypeUSD:
 		return "$"
 	case QuotaDisplayTypeCNY:
 		return "¥"
 	case QuotaDisplayTypeCustom:
-		if generalSetting.CustomCurrencySymbol != "" {
-			return generalSetting.CustomCurrencySymbol
+		if settings.CustomCurrencySymbol != "" {
+			return settings.CustomCurrencySymbol
 		}
 		return "¤"
 	default:

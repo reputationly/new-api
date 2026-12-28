@@ -14,8 +14,9 @@ var defaultLegalSettings = LegalSettings{
 
 func init() {
 	config.GlobalConfig.Register("legal", &defaultLegalSettings)
+	config.GlobalConfig.RegisterSnapshot("legal")
 }
 
 func GetLegalSettings() *LegalSettings {
-	return &defaultLegalSettings
+	return config.GetSnapshot[LegalSettings]("legal")
 }

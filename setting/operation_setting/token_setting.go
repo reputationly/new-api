@@ -15,11 +15,12 @@ var tokenSetting = TokenSetting{
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("token_setting", &tokenSetting)
+	config.GlobalConfig.RegisterSnapshot("token_setting")
 }
 
 // GetTokenSetting 获取令牌配置
 func GetTokenSetting() *TokenSetting {
-	return &tokenSetting
+	return config.GetSnapshot[TokenSetting]("token_setting")
 }
 
 // GetMaxUserTokens 获取每用户最大令牌数量

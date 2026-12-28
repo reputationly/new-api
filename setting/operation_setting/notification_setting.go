@@ -22,8 +22,9 @@ var notificationSetting = NotificationSetting{}
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("notification_setting", &notificationSetting)
+	config.GlobalConfig.RegisterSnapshot("notification_setting")
 }
 
 func GetNotificationSetting() *NotificationSetting {
-	return &notificationSetting
+	return config.GetSnapshot[NotificationSetting]("notification_setting")
 }

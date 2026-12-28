@@ -29,19 +29,21 @@ var checkinSetting = CheckinSetting{
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("checkin_setting", &checkinSetting)
+	config.GlobalConfig.RegisterSnapshot("checkin_setting")
 }
 
 // GetCheckinSetting 获取签到配置
 func GetCheckinSetting() *CheckinSetting {
-	return &checkinSetting
+	return config.GetSnapshot[CheckinSetting]("checkin_setting")
 }
 
 // IsCheckinEnabled 是否启用签到功能
 func IsCheckinEnabled() bool {
-	return checkinSetting.Enabled
+	return GetCheckinSetting().Enabled
 }
 
 // GetCheckinQuotaRange 获取签到额度范围
 func GetCheckinQuotaRange() (min, max int) {
-	return checkinSetting.MinQuota, checkinSetting.MaxQuota
+	settings := GetCheckinSetting()
+	return settings.MinQuota, settings.MaxQuota
 }

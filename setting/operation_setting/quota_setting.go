@@ -14,8 +14,9 @@ var quotaSetting = QuotaSetting{
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("quota_setting", &quotaSetting)
+	config.GlobalConfig.RegisterSnapshot("quota_setting")
 }
 
 func GetQuotaSetting() *QuotaSetting {
-	return &quotaSetting
+	return config.GetSnapshot[QuotaSetting]("quota_setting")
 }

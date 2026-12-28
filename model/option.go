@@ -1022,17 +1022,17 @@ func handleConfigUpdate(key, value string) bool {
 	configName := parts[0]
 	configKey := parts[1]
 
-	// 获取配置对象
-	cfg := config.GlobalConfig.Get(configName)
-	if cfg == nil {
-		return false // 未注册的配置
-	}
-
 	// 更新配置
 	configMap := map[string]string{
 		configKey: value,
 	}
-	config.UpdateConfigFromMap(cfg, configMap)
+	found, updateErr := config.GlobalConfig.UpdateFromMap(configName, configMap)
+	if !found {
+		return false // 未注册的配置
+	}
+	if updateErr != nil {
+		common.SysError("failed to update config " + configName + ": " + updateErr.Error())
+	}
 
 	// 特定配置的后处理
 	if configName == "performance_setting" {

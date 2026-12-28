@@ -85,11 +85,12 @@ var mediaStorageSettings = MediaStorageSettings{
 
 func init() {
 	config.GlobalConfig.Register("media_storage", &mediaStorageSettings)
+	config.GlobalConfig.RegisterSnapshot("media_storage")
 }
 
-// GetMediaStorageSettings 返回全局单例（config manager 已按 DB 覆盖）。
+// GetMediaStorageSettings 返回当前配置快照（config manager 已按 DB 覆盖）。
 func GetMediaStorageSettings() *MediaStorageSettings {
-	return &mediaStorageSettings
+	return config.GetSnapshot[MediaStorageSettings]("media_storage")
 }
 
 // GetAccessKeyID 优先环境变量 OBS_AK；否则解密入库字段（解密失败回退原值，兼容明文迁移期）。

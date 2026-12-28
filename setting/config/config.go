@@ -12,15 +12,17 @@ import (
 
 // ConfigManager 统一管理所有配置
 type ConfigManager struct {
-	configs map[string]interface{}
-	mutex   sync.RWMutex
+	configs   map[string]interface{}
+	snapshots map[string]interface{}
+	mutex     sync.RWMutex
 }
 
 var GlobalConfig = NewConfigManager()
 
 func NewConfigManager() *ConfigManager {
 	return &ConfigManager{
-		configs: make(map[string]interface{}),
+		configs:   make(map[string]interface{}),
+		snapshots: make(map[string]interface{}),
 	}
 }
 
@@ -61,6 +63,7 @@ func (cm *ConfigManager) LoadFromDB(options map[string]string) error {
 				common.SysError("failed to update config " + name + ": " + err.Error())
 				continue
 			}
+			cm.refreshSnapshotLocked(name, config)
 		}
 	}
 

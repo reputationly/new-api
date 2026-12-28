@@ -15,6 +15,7 @@ var themeSettings = ThemeSettings{
 
 func init() {
 	config.GlobalConfig.Register("theme", &themeSettings)
+	config.GlobalConfig.RegisterSnapshot("theme")
 	syncThemeToCommon()
 }
 
@@ -23,7 +24,7 @@ func syncThemeToCommon() {
 }
 
 func GetThemeSettings() *ThemeSettings {
-	return &themeSettings
+	return config.GetSnapshot[ThemeSettings]("theme")
 }
 
 // UpdateAndSyncTheme syncs the theme config to common after DB load.

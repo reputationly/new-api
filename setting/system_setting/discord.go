@@ -14,8 +14,9 @@ var defaultDiscordSettings = DiscordSettings{}
 func init() {
 	// 注册到全局配置管理器
 	config.GlobalConfig.Register("discord", &defaultDiscordSettings)
+	config.GlobalConfig.RegisterSnapshot("discord")
 }
 
 func GetDiscordSettings() *DiscordSettings {
-	return &defaultDiscordSettings
+	return config.GetSnapshot[DiscordSettings]("discord")
 }

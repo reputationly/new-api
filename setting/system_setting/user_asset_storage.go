@@ -34,11 +34,12 @@ var userAssetStorageSettings = UserAssetStorageSettings{
 
 func init() {
 	config.GlobalConfig.Register("user_asset_storage", &userAssetStorageSettings)
+	config.GlobalConfig.RegisterSnapshot("user_asset_storage")
 }
 
-// GetUserAssetStorageSettings 返回全局单例(config manager 已按 DB 覆盖)。
+// GetUserAssetStorageSettings 返回当前配置快照(config manager 已按 DB 覆盖)。
 func GetUserAssetStorageSettings() *UserAssetStorageSettings {
-	return &userAssetStorageSettings
+	return config.GetSnapshot[UserAssetStorageSettings]("user_asset_storage")
 }
 
 // GetAccessKeyID 优先环境变量 USER_ASSET_OBS_AK;否则解密入库字段。
