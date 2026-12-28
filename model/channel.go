@@ -703,6 +703,16 @@ func UpdateChannelStatus(channelId int, usingKey string, status int, reason stri
 	channelStatusLock.Lock()
 	defer channelStatusLock.Unlock()
 
+	// 内存缓存命中且确定不是多密钥渠道时，已经是目标状态就没有任何状态变更。
+	// 缓存未命中仍必须查库，不能把“缓存里没有”当成“已处理”；多密钥渠道还承载
+	// 单 key 状态，不能走只依据渠道整体状态判断的缓存快速路径。
+	if common.MemoryCacheEnabled {
+		if cached, cacheErr := CacheGetChannel(channelId); cacheErr == nil &&
+			cached != nil && !cached.ChannelInfo.IsMultiKey && cached.Status == status {
+			return false
+		}
+	}
+
 	channel, err := GetChannelById(channelId, true)
 	if err != nil {
 		return false

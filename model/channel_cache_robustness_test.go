@@ -57,6 +57,42 @@ func seedChannelCacheRobustnessChannel(t *testing.T, db *gorm.DB, status int) *C
 	return channel
 }
 
+func countDBQueriesAfterReady(t *testing.T, db *gorm.DB) *int {
+	t.Helper()
+	count := new(int)
+	name := "test:count_queries:" + t.Name()
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register(name, func(tx *gorm.DB) {
+		*count = *count + 1
+	}))
+	return count
+}
+
+func TestUpdateChannelStatusFastPathSkipsDatabaseForCachedSameStatus(t *testing.T) {
+	db := setupChannelCacheRobustnessTestDB(t)
+	channel := seedChannelCacheRobustnessChannel(t, db, common.ChannelStatusAutoDisabled)
+	InitChannelCache()
+	queries := countDBQueriesAfterReady(t, db)
+
+	require.False(t, UpdateChannelStatus(channel.Id, "", common.ChannelStatusAutoDisabled, "repeat"))
+	require.Zero(t, *queries, "缓存命中且单 Key 已是目标状态时不应再查库")
+
+	require.True(t, UpdateChannelStatus(channel.Id, "", common.ChannelStatusEnabled, ""))
+	require.Greater(t, *queries, 0, "状态真实变化时仍必须查库")
+}
+
+func TestUpdateChannelStatusFastPathExcludesMultiKeyChannels(t *testing.T) {
+	db := setupChannelCacheRobustnessTestDB(t)
+	channel := seedChannelCacheRobustnessChannel(t, db, common.ChannelStatusManuallyDisabled)
+	channel.Key = "sk-multi-1\nsk-multi-2"
+	channel.ChannelInfo = ChannelInfo{IsMultiKey: true, MultiKeySize: 2}
+	require.NoError(t, db.Save(channel).Error)
+	InitChannelCache()
+	queries := countDBQueriesAfterReady(t, db)
+
+	require.False(t, UpdateChannelStatus(channel.Id, "sk-multi-1", common.ChannelStatusManuallyDisabled, "repeat"))
+	require.Greater(t, *queries, 0, "多密钥渠道即使缓存状态相同也不能走缓存快速路径")
+}
+
 func TestInitChannelCacheKeepsOldCacheOnDatabaseError(t *testing.T) {
 	t.Run("channels query fails", func(t *testing.T) {
 		db := setupChannelCacheRobustnessTestDB(t)
