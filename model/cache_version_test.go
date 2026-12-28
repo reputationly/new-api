@@ -416,8 +416,18 @@ func TestRefreshChannelCacheNotifies(t *testing.T) {
 	withMemoryCache(t)
 	seedCacheVersionChannel(t)
 
+	updatePricingLock.Lock()
+	pricingMap = []Pricing{{ModelName: "stale"}}
+	lastGetPricingTime = time.Now()
+	updatePricingLock.Unlock()
+
 	RefreshChannelCache()
 	assert.Equal(t, "1", versionValue(t, mr, CacheDomainChannels))
+
+	updatePricingLock.Lock()
+	defer updatePricingLock.Unlock()
+	assert.Nil(t, pricingMap, "RefreshChannelCache 写路径必须立即失效本副本定价缓存")
+	assert.True(t, lastGetPricingTime.IsZero())
 }
 
 // C4 model 层渠道写经 refreshModelAliasCache 通知（新增渠道过去连本 Pod 都要等 60 秒）。

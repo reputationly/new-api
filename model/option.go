@@ -279,11 +279,21 @@ func loadOptionsFromDatabase(startup bool) {
 // 配了 Redis 时**跨副本通常 1～2 秒**就经 `cache_version:*` 生效（见 model/cache_version.go），
 // 这个 60 秒轮询是兜底：Redis 故障、版本号 INCR 失败、启动窗口等情况才会用到它。
 func SyncOptions(frequency int) {
+	if frequency <= 0 {
+		return
+	}
 	for {
 		time.Sleep(time.Duration(frequency) * time.Second)
-		common.SysLog("syncing options from database")
-		loadOptionsFromDatabase(false)
+		syncOptionsOnce()
 	}
+}
+
+func syncOptionsOnce() {
+	common.SysLog("syncing options from database")
+	loadOptionsFromDatabase(false)
+	// 与版本 watcher 的 options 重载保持一致：Redis 关闭时靠这里的 60 秒兜底，
+	// 不能只重放 OptionMap 而让本副本的定价缓存继续等自己的 TTL。
+	InvalidatePricingCache()
 }
 
 // OptionsReloadHook 在 options 从数据库全量重放完成后调用（不用于单键 UpdateOption）。

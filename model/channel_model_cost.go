@@ -72,6 +72,9 @@ func InitChannelModelCostCache() {
 // SyncChannelModelCostCache 周期性重建成本缓存，供多节点部署感知其他节点的改动。
 // 与 model.SyncOptions 同一机制：编辑方主动刷新本节点，其余节点最多滞后一个周期。
 func SyncChannelModelCostCache(frequency int) {
+	if frequency <= 0 {
+		return
+	}
 	for {
 		time.Sleep(time.Duration(frequency) * time.Second)
 		InitChannelModelCostCache()

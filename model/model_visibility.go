@@ -74,6 +74,9 @@ func InitModelVisibilityCache() {
 
 // SyncModelVisibilityCache 周期性重建，供多节点部署感知其他节点的改动。
 func SyncModelVisibilityCache(frequency int) {
+	if frequency <= 0 {
+		return
+	}
 	for {
 		time.Sleep(time.Duration(frequency) * time.Second)
 		InitModelVisibilityCache()

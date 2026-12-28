@@ -83,6 +83,9 @@ func NotifyCacheChanged(domain string) {
 // 重建函数自己再 INCR 会让各副本互相触发，形成通知风暴。
 func RefreshChannelCache() {
 	InitChannelCache()
+	// 正常 Redis 下 watcher 约 1 秒后会重建定价；写副本必须立即可见，不能等 watcher，
+	// 否则 Redis 故障时新渠道/新路由对应的价格最长要等 60 秒兜底。
+	InvalidatePricingCache()
 	NotifyCacheChanged(CacheDomainChannels)
 }
 

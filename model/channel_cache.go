@@ -95,6 +95,9 @@ func InitChannelCache() {
 }
 
 func SyncChannelCache(frequency int) {
+	if frequency <= 0 {
+		return
+	}
 	for {
 		time.Sleep(time.Duration(frequency) * time.Second)
 		common.SysLog("syncing channels from database")
