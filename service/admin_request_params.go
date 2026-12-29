@@ -40,6 +40,8 @@ const (
 	// 请求体可达上百 MB，不能为一份 16KB 的快照完整扫描。
 	adminParamWorkLimit = 1 << 20
 	adminParamNodeCost  = 16
+	// 表单数字值只有短标量才尝试解析，超长内容按普通字符串走统一过滤与限额。
+	adminParamFormNumberLimit = 64
 	// 单个数组 / 对象的元素数上限。超过时整体不采集：不排序、不遍历、不分配。
 	adminParamMaxItems = 4096
 	adminSafeIntLimit  = int64(1<<53 - 1)
@@ -404,6 +406,9 @@ func sanitizeAdminValue(value reflect.Value, key string, policy adminParamPolicy
 	}
 
 	if value.Type() == jsonNumberType {
+		if !policy.work.spend(value.Len()) {
+			return nil, false
+		}
 		return normalizeAdminJSONNumber(value.String())
 	}
 
@@ -414,13 +419,19 @@ func sanitizeAdminValue(value reflect.Value, key string, policy adminParamPolicy
 		if policy.knownStringsOnly && !adminMetadataAllowedStringKeys[compactKey] {
 			return nil, false
 		}
+		// 先按字节计工作量再处理，避免对超大字符串做全量大小写转换或 rune 展开。
+		if !policy.work.spend(value.Len()) {
+			return nil, false
+		}
 		text := value.String()
 		trimmed := strings.TrimSpace(text)
 		if trimmed == "" {
 			return nil, false
 		}
-		lower := strings.ToLower(trimmed)
-		if strings.HasPrefix(lower, "data:") || strings.Contains(lower, "://") {
+		if len(trimmed) >= len("data:") && strings.EqualFold(trimmed[:len("data:")], "data:") {
+			return nil, false
+		}
+		if strings.Contains(trimmed, "://") {
 			return nil, false
 		}
 		// TTS 的 voice 可以直接传裸 base64 参考音；预设音色名不会这么长。
@@ -720,11 +731,14 @@ func normalizeAdminFloat(value float64) (interface{}, bool) {
 }
 
 func truncateAdminParamText(text string) string {
-	runes := []rune(text)
-	if len(runes) <= adminParamStringLimit {
-		return text
+	count := 0
+	for index := range text {
+		if count == adminParamStringLimit {
+			return text[:index] + "…"
+		}
+		count++
 	}
-	return string(runes[:adminParamStringLimit]) + "…"
+	return text
 }
 
 // finalizeAdminRequestParams 按键名顺序装入字段，总大小（含 _truncated 标记）不超过
@@ -803,8 +817,11 @@ func normalizeAdminFormScalar(raw string) interface{} {
 	if strings.EqualFold(value, "false") {
 		return false
 	}
-	if _, err := strconv.ParseFloat(value, 64); err == nil {
-		return json.Number(value)
+	// 表单里的数字不需要无限长；超长值按普通字符串交给统一的大小与工作量上限处理。
+	if len(value) <= adminParamFormNumberLimit {
+		if _, err := strconv.ParseFloat(value, 64); err == nil {
+			return json.Number(value)
+		}
 	}
 	return raw
 }

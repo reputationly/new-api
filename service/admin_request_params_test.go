@@ -11,6 +11,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -758,12 +759,35 @@ func TestTaskAdminRequestParamsKeepsAudioPlaygroundConfig(t *testing.T) {
 	require.Equal(t, map[string]interface{}{"metadata": want}, TaskAdminRequestParams(ctx))
 }
 
+func TestAdminRequestParamsLargeStringDroppedWithinWorkLimit(t *testing.T) {
+	huge := strings.Repeat("A", adminParamWorkLimit+1)
+	params := AdminRequestParams(nil, &relaycommon.RelayInfo{
+		Request: &dto.ImageRequest{Size: huge},
+	})
+	require.Equal(t, map[string]interface{}{"_truncated": true}, params,
+		"超过工作量上限的字符串应直接丢弃，不能进入大小写转换或 rune 截断")
+}
+
+func TestAdminRequestParamsStringTruncationCountsRunes(t *testing.T) {
+	value := strings.Repeat("界", adminParamStringLimit+1)
+	params := AdminRequestParams(nil, &relaycommon.RelayInfo{
+		Request: &dto.ImageRequest{Size: value},
+	})
+	truncated := params["size"].(string)
+	require.Equal(t, strings.Repeat("界", adminParamStringLimit)+"…", truncated)
+	require.True(t, strings.HasSuffix(truncated, "…"))
+	require.Equal(t, adminParamStringLimit+1, utf8.RuneCountInString(truncated))
+}
+
 func TestNormalizeAdminFormScalar(t *testing.T) {
 	for raw, want := range map[string]interface{}{
 		"42": json.Number("42"), "0.7": json.Number("0.7"), "false": false, "True": true, "16:9": "16:9", "": "",
 	} {
 		require.Equal(t, want, normalizeAdminFormScalar(raw))
 	}
+	longNumber := strings.Repeat("9", adminParamFormNumberLimit+1)
+	require.Equal(t, longNumber, normalizeAdminFormScalar(longNumber),
+		"超长数字字符串不按数字解析")
 }
 
 func ptrBool(value bool) *bool {
