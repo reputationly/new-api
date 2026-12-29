@@ -27,16 +27,16 @@ import {
   REDEMPTION_STATUS_MAP,
   REDEMPTION_ACTIONS,
 } from '../../../constants/redemption.constants';
+import {
+  canShowRedemptionQr,
+  isRedemptionExpired,
+} from '../../../hooks/redemptions/useRedemptionQrPolling';
 
 /**
  * Check if redemption code is expired
  */
 export const isExpired = (record) => {
-  return (
-    record.status === REDEMPTION_STATUS.UNUSED &&
-    record.expired_time !== 0 &&
-    record.expired_time < Math.floor(Date.now() / 1000)
-  );
+  return isRedemptionExpired(record);
 };
 
 /**
@@ -75,6 +75,42 @@ const renderStatus = (status, record, t) => {
 };
 
 /**
+ * Render the user who redeemed the code. Only the login account and email are
+ * shown (never display_name).
+ */
+const renderUsedUser = (record, t) => {
+  if (!record || record.status !== REDEMPTION_STATUS.USED) {
+    return <div>-</div>;
+  }
+
+  const userId = record.used_user_id || '-';
+  const username = record.used_username || '-';
+  const email = record.used_email || '-';
+
+  return (
+    <div
+      style={{
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 2,
+        lineHeight: 1.4,
+        wordBreak: 'break-word',
+      }}
+    >
+      <span>
+        {t('ID')}: {userId}
+      </span>
+      <span>
+        {t('账号')}: {username}
+      </span>
+      <span>
+        {t('邮箱')}: {email}
+      </span>
+    </div>
+  );
+};
+
+/**
  * Get redemption code table column definitions
  */
 export const getRedemptionsColumns = ({
@@ -87,6 +123,7 @@ export const getRedemptionsColumns = ({
   redemptions,
   activePage,
   showDeleteRedemptionModal,
+  showQrCodeModal,
 }) => {
   return [
     {
@@ -136,17 +173,17 @@ export const getRedemptionsColumns = ({
       },
     },
     {
-      title: t('兑换人ID'),
+      title: t('兑换人'),
       dataIndex: 'used_user_id',
-      render: (text) => {
-        return <div>{text === 0 ? t('无') : text}</div>;
+      width: 230,
+      render: (text, record) => {
+        return renderUsedUser(record, t);
       },
     },
     {
       title: '',
       dataIndex: 'operate',
-      fixed: 'right',
-      width: 205,
+      width: 236,
       render: (text, record) => {
         // Create dropdown menu items for more operations
         const moreMenuItems = [
@@ -182,7 +219,7 @@ export const getRedemptionsColumns = ({
         }
 
         return (
-          <Space>
+          <Space wrap spacing={6}>
             <Popover
               content={record.key}
               style={{ padding: 20 }}
@@ -192,6 +229,16 @@ export const getRedemptionsColumns = ({
                 {t('查看')}
               </Button>
             </Popover>
+            <Button
+              type='tertiary'
+              size='small'
+              disabled={!canShowRedemptionQr(record)}
+              onClick={() => {
+                showQrCodeModal(record);
+              }}
+            >
+              {t('查看二维码')}
+            </Button>
             <Button
               size='small'
               onClick={async () => {

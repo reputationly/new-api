@@ -762,3 +762,395 @@ body {
   background: #eef0ff;
   color: var(--brand-primary);
 }
+
+/* 兑换码页 */
+.m-redeem-page {
+  min-height: 100%;
+  background: var(--page-bg);
+}
+
+.m-redeem-body {
+  padding: 16px 12px calc(24px + var(--safe-area-inset-bottom));
+}
+
+.m-redeem-hero > * {
+  position: relative;
+  z-index: 1;
+}
+
+.m-redeem-hero-main {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.m-redeem-hero-icon {
+  flex: 0 0 auto;
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 24px;
+  color: #7a5a1e;
+  background: linear-gradient(135deg, #f7e8c3, #e8cf9a);
+  box-shadow:
+    0 6px 18px rgba(232, 207, 154, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.m-redeem-hero-title {
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.m-redeem-hero-desc {
+  margin-top: 5px;
+  font-size: 12px;
+  line-height: 1.5;
+  color: rgba(255, 255, 255, 0.55);
+}
+
+.m-redeem-balance {
+  margin-top: 18px;
+  padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.1);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+}
+
+.m-redeem-balance-value {
+  font-size: 28px;
+  font-weight: 700;
+  line-height: 1.2;
+  color: var(--brand-gold);
+  font-variant-numeric: tabular-nums;
+}
+
+.m-redeem-card {
+  padding: 18px 16px 16px;
+}
+
+.m-redeem-field-label {
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  font-weight: 500;
+  letter-spacing: 0.02em;
+  color: #6b7280;
+}
+
+.m-redeem-input {
+  height: 48px;
+  padding: 0 12px;
+  box-sizing: border-box;
+  border-radius: 12px;
+  border: 1px solid transparent;
+  background: #f3f4f8;
+  --font-size: 14.5px;
+  --placeholder-color: #9aa1ad;
+  transition:
+    border-color 0.15s ease,
+    background 0.15s ease;
+}
+
+.m-redeem-input:focus-within {
+  border-color: rgba(79, 70, 229, 0.55);
+  background: #fff;
+}
+
+.m-redeem-input .adm-input-element {
+  height: 100%;
+  letter-spacing: 0.02em;
+}
+
+.m-redeem-feedback {
+  margin-top: 10px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
+.m-redeem-feedback.success {
+  background: #ecfdf3;
+  color: #047857;
+}
+
+.m-redeem-feedback.error {
+  background: #fef2f2;
+  color: #b91c1c;
+}
+
+.m-redeem-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 14px;
+}
+
+.m-redeem-actions .adm-button {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 48px;
+  --border-radius: 12px;
+  font-size: 15px;
+}
+
+.m-redeem-actions .m-redeem-scan-btn {
+  font-weight: 500;
+}
+
+.m-redeem-scan-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.m-redeem-scan-label svg {
+  font-size: 16px;
+}
+
+.m-redeem-actions .m-redeem-submit {
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.m-redeem-tip {
+  margin: 14px 8px 0;
+  text-align: center;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #9aa1ad;
+}
+
+.m-redeem-dialog-amount {
+  padding: 10px 0 2px;
+  text-align: center;
+  font-size: 20px;
+  font-weight: 700;
+  line-height: 1.5;
+  letter-spacing: 0.01em;
+  color: var(--brand-primary);
+}
+
+/* 全屏二维码扫描层 */
+.m-scan-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: #05060c;
+  color: #fff;
+}
+
+.m-scan-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  background: #05060c;
+}
+
+.m-scan-top {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(12px + var(--safe-area-inset-top)) 16px 12px;
+  background: linear-gradient(
+    180deg,
+    rgba(5, 6, 12, 0.72),
+    rgba(5, 6, 12, 0)
+  );
+}
+
+.m-scan-title {
+  font-size: 16.5px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.m-scan-close,
+.m-scan-top-spacer {
+  width: 40px;
+  height: 40px;
+}
+
+.m-scan-close {
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20px;
+  color: #fff;
+  background: rgba(255, 255, 255, 0.16);
+  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(10px);
+  cursor: pointer;
+}
+
+.m-scan-close:active {
+  background: rgba(255, 255, 255, 0.26);
+}
+
+.m-scan-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  padding: 96px 24px calc(44px + var(--safe-area-inset-bottom));
+  box-sizing: border-box;
+}
+
+.m-scan-frame {
+  position: relative;
+  width: min(64vw, 244px);
+  aspect-ratio: 1 / 1;
+  box-sizing: border-box;
+  border-radius: 20px;
+  border: 2px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 0 0 2000px rgba(5, 6, 12, 0.55);
+}
+
+.m-scan-line {
+  position: absolute;
+  left: 10%;
+  right: 10%;
+  height: 2px;
+  border-radius: 2px;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    #a78bfa,
+    #f5e4b8,
+    #a78bfa,
+    transparent
+  );
+  box-shadow: 0 0 14px rgba(167, 139, 250, 0.9);
+  animation: m-scan-sweep 2.4s ease-in-out infinite alternate;
+}
+
+@keyframes m-scan-sweep {
+  from {
+    top: 10%;
+  }
+  to {
+    top: 86%;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .m-scan-line {
+    animation: none;
+    top: 50%;
+  }
+}
+
+.m-scan-instruction {
+  margin-top: 26px;
+  text-align: center;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.m-scan-hint {
+  margin-top: 12px;
+  padding: 8px 14px;
+  max-width: 100%;
+  box-sizing: border-box;
+  border-radius: 999px;
+  background: rgba(5, 6, 12, 0.66);
+  border: 0.5px solid rgba(245, 228, 184, 0.35);
+  color: #f5e4b8;
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.m-scan-manual-btn {
+  margin-top: 24px;
+  padding: 11px 24px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.5);
+  background: rgba(255, 255, 255, 0.14);
+  color: #fff;
+  font-family: inherit;
+  font-size: 14px;
+  font-weight: 500;
+  -webkit-backdrop-filter: blur(8px);
+  backdrop-filter: blur(8px);
+  cursor: pointer;
+}
+
+.m-scan-manual-btn:active {
+  background: rgba(255, 255, 255, 0.22);
+}
+
+.m-scan-error {
+  position: relative;
+  z-index: 2;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  padding: 24px 32px calc(48px + var(--safe-area-inset-bottom));
+  box-sizing: border-box;
+  text-align: center;
+}
+
+.m-scan-error-icon {
+  width: 72px;
+  height: 72px;
+  border-radius: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 34px;
+  color: #f5e4b8;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.m-scan-error-text {
+  max-width: 280px;
+  font-size: 14px;
+  line-height: 1.7;
+  color: rgba(255, 255, 255, 0.86);
+}
+
+.m-scan-error .m-scan-manual-btn {
+  margin-top: 10px;
+}
+
+/* 模型广场：支持积分抵扣的紧凑标记 */
+.m-model-points-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  height: 16px;
+  padding: 0 4px;
+  border: 1px solid rgba(217, 119, 6, 0.42);
+  border-radius: 4px;
+  background: #fff8eb;
+  color: #b45309;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1;
+  letter-spacing: 0.03em;
+  user-select: none;
+}

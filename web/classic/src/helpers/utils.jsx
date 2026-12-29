@@ -746,35 +746,7 @@ export const getEffectiveGroupRatio = (
   return perModel !== undefined ? perModel : groupRatio?.[group];
 };
 
-// 某个模型在某个分组下能不能用积分抵扣。
-//
-// **与下面 calculateModelPrice 里算积分价那段是同一套规则**（全局开关 + 单位积分额度
-// > 0 + 模型在渠道白名单里 + 该模型用的分组在积分分组里）。抽成导出的纯函数，是为了让
-// 模型广场的「仅看可积分抵扣」筛选与积分价展示读同一份判据 —— 各写一份的话，迟早出现
-// 「筛出来的模型点进去却没有积分价」，而且不报错。
-//
-// selectedGroup 传具体分组时，那个分组必须**同时**在模型可用分组与积分分组里；传
-// 'all'/空则只要有一个可用分组命中即可。白名单为 null = 后端没启用渠道白名单那一层，
-// 退回只看分组的旧口径。
-export const isPointsEligible = (
-  model,
-  { pointsConfig, selectedGroup } = {},
-) => {
-  if (!pointsConfig?.enabled || !(pointsConfig?.quotaPerPoint > 0))
-    return false;
-  const whitelist = pointsConfig.enabledModels;
-  if (Array.isArray(whitelist) && !whitelist.includes(model?.model_name)) {
-    return false;
-  }
-  const groups = Array.isArray(model?.enable_groups) ? model.enable_groups : [];
-  const pointGroups = pointsConfig.enabledGroups || [];
-  if (selectedGroup && selectedGroup !== 'all') {
-    return (
-      pointGroups.includes(selectedGroup) && groups.includes(selectedGroup)
-    );
-  }
-  return groups.some((g) => pointGroups.includes(g));
-};
+export { isPointsEligible } from './pointsEligibility';
 
 export const calculateModelPrice = ({
   record,

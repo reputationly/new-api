@@ -30,6 +30,8 @@ type Redemption struct {
 	RedeemedTime int64          `json:"redeemed_time" gorm:"bigint"`
 	Count        int            `json:"count" gorm:"-:all"` // only for api request
 	UsedUserId   int            `json:"used_user_id"`
+	UsedUsername string         `json:"used_username" gorm:"-"`
+	UsedEmail    string         `json:"used_email" gorm:"-"`
 	DeletedAt    gorm.DeletedAt `gorm:"index"`
 	ExpiredTime  int64          `json:"expired_time" gorm:"bigint"` // 兑换码本身的过期时间，0 表示不过期
 	// PointsExpireDays 兑入积分的有效期（天），仅 reward_type=points 生效，0 = 永不过期。
@@ -69,6 +71,7 @@ func GetAllRedemptions(startIdx int, num int) (redemptions []*Redemption, total 
 		return nil, 0, err
 	}
 
+	FillRedemptionUsedUserInfo(redemptions)
 	return redemptions, total, nil
 }
 
@@ -111,7 +114,51 @@ func SearchRedemptions(keyword string, startIdx int, num int) (redemptions []*Re
 		return nil, 0, err
 	}
 
+	FillRedemptionUsedUserInfo(redemptions)
 	return redemptions, total, nil
+}
+
+// FillRedemptionUsedUserInfo 批量填充兑换人的登录账号和邮箱，供管理员查看兑换记录。
+// 一条 IN 查询解决，避免逐行补用户信息造成 N+1；瞬态字段不入库。
+func FillRedemptionUsedUserInfo(redemptions []*Redemption) {
+	userIds := make([]int, 0)
+	seen := make(map[int]struct{})
+	for _, r := range redemptions {
+		if r != nil && r.UsedUserId > 0 {
+			if _, ok := seen[r.UsedUserId]; !ok {
+				seen[r.UsedUserId] = struct{}{}
+				userIds = append(userIds, r.UsedUserId)
+			}
+		}
+	}
+	if len(userIds) == 0 {
+		return
+	}
+	type row struct {
+		Id       int
+		Username string
+		Email    string
+	}
+	var rows []row
+	// Unscoped：用户注销后兑换记录仍需保留可追溯的账号和邮箱。
+	if err := DB.Unscoped().Model(&User{}).Select("id, username, email").
+		Where("id IN ?", userIds).Scan(&rows).Error; err != nil {
+		common.SysLog("failed to fill redemption used user info: " + err.Error())
+		return
+	}
+	userMap := make(map[int]row, len(rows))
+	for _, r := range rows {
+		userMap[r.Id] = r
+	}
+	for _, redemption := range redemptions {
+		if redemption == nil || redemption.UsedUserId <= 0 {
+			continue
+		}
+		if user, ok := userMap[redemption.UsedUserId]; ok {
+			redemption.UsedUsername = user.Username
+			redemption.UsedEmail = user.Email
+		}
+	}
 }
 
 func GetRedemptionById(id int) (*Redemption, error) {

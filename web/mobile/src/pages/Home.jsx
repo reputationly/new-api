@@ -4,7 +4,7 @@ import { Grid, NavBar, PullToRefresh } from 'antd-mobile';
 import {
   AppstoreOutline,
   ClockCircleOutline,
-  FileOutline,
+  GiftOutline,
   KeyOutline,
   MessageOutline,
   MovieOutline,
@@ -63,10 +63,10 @@ const quickEntries = [
     bg: 'linear-gradient(135deg,#42389d,#6656d6)',
   },
   {
-    title: '工单',
-    path: '/tickets',
-    icon: <FileOutline />,
-    bg: 'linear-gradient(135deg,#7c2d4f,#a4486f)',
+    title: '兑换码',
+    path: '/redeem',
+    icon: <GiftOutline />,
+    bg: 'linear-gradient(135deg,#b45309,#e0a83e)',
   },
 ];
 

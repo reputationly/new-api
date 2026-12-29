@@ -50,6 +50,7 @@ import {
   buildModelCategoryIndex,
   resolveModelCategory,
 } from '@classic/constants/playgroundAdmin.constants';
+import { isPointsEligible } from '@classic/helpers/pointsEligibility';
 
 import { showError } from '../shims/classic-utils';
 
@@ -81,6 +82,12 @@ const Models = () => {
   // 分组内按模型的倍率。后端已展开通配并算完三层，这里只查表（同 PC getEffectiveGroupRatio）
   const [groupModelRatioMap, setGroupModelRatioMap] = useState({});
   const [usableGroupMap, setUsableGroupMap] = useState({});
+  const [pointsConfig, setPointsConfig] = useState({
+    enabled: false,
+    quotaPerPoint: 0,
+    enabledGroups: [],
+    enabledModels: null,
+  });
   // 当前用户套餐对各模型的覆盖。未登录 / 无套餐 / 没覆盖任何模型时后端都给 null，
   // 此时页面必须与没有这个功能时完全一致。
   const [entitlementCoverage, setEntitlementCoverage] = useState(null);
@@ -104,6 +111,13 @@ const Models = () => {
           setGroupModelRatioMap(res.data.group_model_ratio || {});
           setUsableGroupMap(res.data.usable_group || {});
           setEntitlementCoverage(res.data.entitlement_coverage || null);
+          setPointsConfig({
+            enabled: !!res.data.points_enabled,
+            quotaPerPoint: Number(res.data.quota_per_point) || 0,
+            enabledGroups: res.data.points_enabled_groups || [],
+            // null = 后端未启用渠道白名单，退回只看分组的旧口径
+            enabledModels: res.data.points_enabled_models ?? null,
+          });
         } else {
           showError(res.data.message);
         }
@@ -115,6 +129,12 @@ const Models = () => {
   }, []);
 
   const vendorName = (id) => vendors.find((v) => v.id === id)?.name || '';
+
+  const supportsPoints = (model) =>
+    isPointsEligible(model, {
+      pointsConfig,
+      selectedGroup: group || 'all',
+    });
 
   const siteStatus = useMemo(() => {
     if (statusState?.status) return statusState.status;
@@ -495,6 +515,15 @@ const Models = () => {
                   >
                     {m.model_name}
                   </div>
+                  {supportsPoints(m) && (
+                    <span
+                      className='m-model-points-badge'
+                      title='支持积分兑换'
+                      aria-label='支持积分兑换'
+                    >
+                      积分
+                    </span>
+                  )}
                   {discountTag(
                     resolveGroupRatio(m).ratio,
                     // 有分时规则时用后端算好的固定折扣（= 终值 ÷ 此刻目录倍率），
@@ -665,6 +694,15 @@ const Models = () => {
               {vendorName(detail.vendor_id) && (
                 <span className='m-badge info'>
                   {vendorName(detail.vendor_id)}
+                </span>
+              )}
+              {supportsPoints(detail) && (
+                <span
+                  className='m-model-points-badge'
+                  title='支持积分兑换'
+                  aria-label='支持积分兑换'
+                >
+                  积分
                 </span>
               )}
               {discountTag(

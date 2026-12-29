@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { useMemo, useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Empty } from '@douyinfe/semi-ui';
 import CardTable from '../../common/ui/CardTable';
 import {
@@ -26,6 +26,11 @@ import {
 } from '@douyinfe/semi-illustrations';
 import { getRedemptionsColumns, isExpired } from './RedemptionsColumnDefs';
 import DeleteRedemptionModal from './modals/DeleteRedemptionModal';
+import RedemptionQRModal from './modals/RedemptionQRModal';
+import { showInfo } from '../../../helpers';
+import { REDEMPTION_STATUS } from '../../../constants/redemption.constants';
+import { canShowRedemptionQr } from '../../../hooks/redemptions/useRedemptionQrPolling';
+import './redemptions.css';
 
 const RedemptionsTable = (redemptionsData) => {
   const {
@@ -49,11 +54,42 @@ const RedemptionsTable = (redemptionsData) => {
   // Modal states
   const [showDeleteModal, setShowDeleteModal] = useState(false);
   const [deletingRecord, setDeletingRecord] = useState(null);
+  const [showQrModal, setShowQrModal] = useState(false);
+  const [qrRecord, setQrRecord] = useState(null);
+  const qrHandledRef = useRef(false);
 
   // Handle show delete modal
   const showDeleteRedemptionModal = (record) => {
     setDeletingRecord(record);
     setShowDeleteModal(true);
+  };
+
+  // Handle show QR code modal
+  const showQrCodeModal = (record) => {
+    if (!canShowRedemptionQr(record)) return;
+    qrHandledRef.current = false;
+    setQrRecord(record);
+    setShowQrModal(true);
+  };
+
+  const closeQrCodeModal = () => {
+    setShowQrModal(false);
+  };
+
+  const handleQrStatusChange = ({ status }) => {
+    if (qrHandledRef.current) return;
+    qrHandledRef.current = true;
+    // 状态已变化，先禁用当前行，防止刷新完成前再次打开二维码
+    if (qrRecord && status !== REDEMPTION_STATUS.UNUSED) {
+      qrRecord.status = status;
+    }
+    setShowQrModal(false);
+    if (status === REDEMPTION_STATUS.USED) {
+      showInfo(t('该兑换码已被用户兑换，记录已更新'));
+    } else {
+      showInfo(t('兑换码状态已变化，二维码已关闭'));
+    }
+    refresh();
   };
 
   // Get all columns
@@ -68,6 +104,7 @@ const RedemptionsTable = (redemptionsData) => {
       redemptions,
       activePage,
       showDeleteRedemptionModal,
+      showQrCodeModal,
     });
   }, [
     t,
@@ -79,6 +116,7 @@ const RedemptionsTable = (redemptionsData) => {
     redemptions,
     activePage,
     showDeleteRedemptionModal,
+    showQrCodeModal,
   ]);
 
   // Handle compact mode by removing fixed positioning
@@ -123,7 +161,7 @@ const RedemptionsTable = (redemptionsData) => {
             style={{ padding: 30 }}
           />
         }
-        className='rounded-xl overflow-hidden'
+        className='redemption-table rounded-xl overflow-hidden'
         size='middle'
       />
 
@@ -135,6 +173,14 @@ const RedemptionsTable = (redemptionsData) => {
         refresh={refresh}
         redemptions={redemptions}
         activePage={activePage}
+        t={t}
+      />
+
+      <RedemptionQRModal
+        visible={showQrModal}
+        record={qrRecord}
+        onCancel={closeQrCodeModal}
+        onStatusChange={handleQrStatusChange}
         t={t}
       />
     </>

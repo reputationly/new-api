@@ -1,0 +1,5 @@
+.redemption-table .semi-table-thead > .semi-table-row > .semi-table-row-heading,
+.redemption-table .semi-table-tbody > .semi-table-row > .semi-table-row-cell {
+  padding-left: 8px;
+  padding-right: 8px;
+}

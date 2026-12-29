@@ -1,9 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { isPointsEligible } from '../../../helpers/utils';
+import { isPointsEligible } from '../../../helpers/pointsEligibility';
 
 // 「仅看可积分抵扣」的筛选判据。
 //
-// **断言的是生产代码里那支函数本身**（helpers/utils.jsx 的 isPointsEligible），不是在
+// **断言的是生产代码里那支函数本身**（helpers/pointsEligibility.js 的 isPointsEligible），不是在
 // 这里再实现一遍 —— 早先这个文件内联了一份自己的实现，还在注释里写着"改了 hook 那边、
 // 忘了这边会红"，而实际上把真实判据改坏（去掉 quotaPerPoint > 0、去掉白名单、放松分组
 // 判断）这套用例照样全绿。**宣称覆盖而没有覆盖，比没有测试更糟。**
