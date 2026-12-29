@@ -9,7 +9,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
-	"github.com/QuantumNous/new-api/setting/system_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -42,6 +41,31 @@ var pointsAdminOptionKeySet = func() map[string]struct{} {
 	}
 	return set
 }()
+
+func pointsOptionAudit(c *gin.Context, key string) *model.OptionAudit {
+	action, summary := "points_option_update", "修改积分管理配置"
+	if key == "points_setting.register_rewards" {
+		action, summary = "points_registration_rewards_update", "修改注册积分奖励规则"
+	}
+	return &model.OptionAudit{
+		ActorID:   c.GetInt("id"),
+		Username:  c.GetString("username"),
+		Role:      c.GetInt("role"),
+		IP:        c.ClientIP(),
+		RequestID: c.GetString(common.RequestIdKey),
+		Action:    action,
+		Summary:   summary,
+		AlwaysLog: true,
+	}
+}
+
+func isAuditedPointsOptionKey(key string) bool {
+	if key == "points_setting.register_rewards" {
+		return true
+	}
+	_, ok := pointsAdminOptionKeySet[key]
+	return ok
+}
 
 // GetPointsAdminOptions 返回积分管理页需要的配置项（只含白名单键）。
 func GetPointsAdminOptions(c *gin.Context) {
@@ -125,25 +149,6 @@ type registerMethodState struct {
 	methodEnabled bool
 }
 
-func builtinRegisterMethodEnabled(method string) bool {
-	switch method {
-	case operation_setting.RegisterMethodPassword:
-		return common.PasswordRegisterEnabled
-	case operation_setting.RegisterMethodGitHub:
-		return common.GitHubOAuthEnabled
-	case operation_setting.RegisterMethodDiscord:
-		return system_setting.GetDiscordSettings().Enabled
-	case operation_setting.RegisterMethodOIDC:
-		return system_setting.GetOIDCSettings().Enabled
-	case operation_setting.RegisterMethodLinuxDO:
-		return common.LinuxDOOAuthEnabled
-	case operation_setting.RegisterMethodWeChat:
-		return common.WeChatAuthEnabled
-	default:
-		return false
-	}
-}
-
 func builtinRegisterMethodKind(method string) string {
 	if method == operation_setting.RegisterMethodPassword {
 		return "password"
@@ -161,7 +166,7 @@ func collectRegisterMethods() ([]registerMethodState, error) {
 			method:        method.Method,
 			name:          method.Name,
 			kind:          builtinRegisterMethodKind(method.Method),
-			methodEnabled: builtinRegisterMethodEnabled(method.Method),
+			methodEnabled: operation_setting.BuiltinRegisterMethodEnabled(method.Method),
 		})
 	}
 	providers, err := model.GetAllCustomOAuthProviders()
@@ -309,20 +314,28 @@ func UpdateRegistrationRewards(c *gin.Context) {
 		if !ok {
 			existing = operation_setting.RegisterPointsReward{Method: method}
 		}
-		if existing.Enabled != rule.Enabled || existing.Points != rule.Points || existing.ExpireDays != rule.ExpireDays {
-			common.ApiErrorMsg(c, fmt.Sprintf("%s 当前未开放注册，开放后才能配置奖励", state.name))
-			return
+		if sameRegisterRewardValues(existing, rule) {
+			continue
 		}
+		// 关闭方式允许把已启用的存量奖励关掉，但必须保持原 points/expire 不变。
+		if existing.Enabled && !rule.Enabled &&
+			existing.Points == rule.Points && existing.ExpireDays == rule.ExpireDays {
+			continue
+		}
+		if rule.Enabled && !existing.Enabled {
+			common.ApiErrorMsg(c, fmt.Sprintf("%s 当前未开放注册，开放后才能启用奖励", state.name))
+		} else {
+			common.ApiErrorMsg(c, fmt.Sprintf("%s 当前未开放注册，仅可关闭已启用的奖励或保持不变", state.name))
+		}
+		return
 	}
 
 	newRules := make([]operation_setting.RegisterPointsReward, 0, len(states))
 	for _, state := range states {
-		if registerMethodOpen(registerEnabled, state) {
-			if rule, ok := submitted[state.method]; ok {
-				rule.Method = state.method
-				newRules = append(newRules, rule)
-				continue
-			}
+		if rule, ok := submitted[state.method]; ok {
+			rule.Method = state.method
+			newRules = append(newRules, rule)
+			continue
 		}
 		if rule, ok := stored[state.method]; ok {
 			rule.Method = state.method
@@ -337,9 +350,17 @@ func UpdateRegistrationRewards(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if err := model.UpdateOption("points_setting.register_rewards", string(data)); err != nil {
+	if err := model.UpdateOptionWithAudit(
+		"points_setting.register_rewards",
+		string(data),
+		pointsOptionAudit(c, "points_setting.register_rewards"),
+	); err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	common.ApiSuccess(c, buildRegistrationRewardsResponse(states, newRules))
+}
+
+func sameRegisterRewardValues(a, b operation_setting.RegisterPointsReward) bool {
+	return a.Enabled == b.Enabled && a.Points == b.Points && a.ExpireDays == b.ExpireDays
 }

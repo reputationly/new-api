@@ -5,7 +5,6 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 )
 
@@ -26,10 +25,6 @@ func GetStoredRegisterRewards() ([]operation_setting.RegisterPointsReward, error
 			return nil
 		}
 		return append([]operation_setting.RegisterPointsReward(nil), ps.RegisterRewards...)
-	}
-	// 极简测试库可能只迁移了 OAuth 相关表；没有 options 表就没有已持久化规则。
-	if DB == nil || !DB.Migrator().HasTable(&Option{}) {
-		return memoryRules(), nil
 	}
 	values, err := getOptionValues(DB, []string{registerRewardsOptionKey})
 	if err != nil {
@@ -77,22 +72,32 @@ func MigrateLegacyRegisterRewards() error {
 	} else if expireDays > operation_setting.MaxPointsExpireDays {
 		expireDays = operation_setting.MaxPointsExpireDays
 	}
+	// 只有迁移时**当前开放**的注册方式才启用旧版赠分；关闭的方式写入显式
+	// disabled/zero 规则，使规则列表始终非空（幂等且不回落旧全局配置），
+	// 以后重新开放时也不会自动继承旧版奖励。
 	rules := make([]operation_setting.RegisterPointsReward, 0, len(operation_setting.BuiltinRegisterMethods())+len(providers))
+	enabledCount := 0
 	for _, method := range operation_setting.BuiltinRegisterMethods() {
-		rules = append(rules, operation_setting.RegisterPointsReward{
-			Method:     method.Method,
-			Enabled:    true,
-			Points:     ps.NewUserPoints,
-			ExpireDays: expireDays,
-		})
+		rule := operation_setting.RegisterPointsReward{Method: method.Method}
+		if operation_setting.BuiltinRegisterMethodOpen(method.Method) {
+			rule.Enabled = true
+			rule.Points = ps.NewUserPoints
+			rule.ExpireDays = expireDays
+			enabledCount++
+		}
+		rules = append(rules, rule)
 	}
 	for _, provider := range providers {
-		rules = append(rules, operation_setting.RegisterPointsReward{
-			Method:     operation_setting.CustomRegisterMethod(provider.Id),
-			Enabled:    true,
-			Points:     ps.NewUserPoints,
-			ExpireDays: expireDays,
-		})
+		rule := operation_setting.RegisterPointsReward{
+			Method: operation_setting.CustomRegisterMethod(provider.Id),
+		}
+		if common.RegisterEnabled && provider.Enabled {
+			rule.Enabled = true
+			rule.Points = ps.NewUserPoints
+			rule.ExpireDays = expireDays
+			enabledCount++
+		}
+		rules = append(rules, rule)
 	}
 	data, err := common.Marshal(rules)
 	if err != nil {
@@ -102,8 +107,8 @@ func MigrateLegacyRegisterRewards() error {
 		return err
 	}
 	common.SysLog(fmt.Sprintf(
-		"已将旧版新用户注册赠送 %d 积分迁移为 %d 条按注册方式奖励规则（有效期 %d 天）",
-		ps.NewUserPoints, len(rules), expireDays))
+		"已将旧版新用户注册赠送 %d 积分迁移为 %d 条按注册方式奖励规则（其中 %d 个开放方式启用，有效期 %d 天）",
+		ps.NewUserPoints, len(rules), enabledCount, expireDays))
 	return nil
 }
 
@@ -137,17 +142,7 @@ func removeRegisterRewardForMethod(method string) error {
 	if err != nil {
 		return err
 	}
-	if err := UpdateOption("points_setting.register_rewards", string(data)); err != nil {
-		if DB.Migrator().HasTable(&Option{}) {
-			return err
-		}
-		// 极简测试环境可能没有 options 表：至少同步内存配置，避免残留规则。
-		_, _ = config.GlobalConfig.UpdateFromMap("points_setting", map[string]string{
-			"register_rewards": string(data),
-		})
-		common.SysError("failed to persist register reward removal: " + err.Error())
-	}
-	return nil
+	return UpdateOption("points_setting.register_rewards", string(data))
 }
 
 func removeCustomOAuthRegisterReward(providerId int) error {

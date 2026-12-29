@@ -381,15 +381,21 @@ func applyOptionUpdate(c *gin.Context, option OptionUpdateRequest) {
 	if pricingOption && option.Value == nil {
 		option.Value = "null"
 	}
-	switch option.Value.(type) {
+	switch value := option.Value.(type) {
 	case bool:
-		option.Value = common.Interface2String(option.Value.(bool))
+		option.Value = common.Interface2String(value)
 	case float64:
-		option.Value = common.Interface2String(option.Value.(float64))
+		option.Value = common.Interface2String(value)
 	case int:
-		option.Value = common.Interface2String(option.Value.(int))
+		option.Value = common.Interface2String(value)
+	case []any, []int, map[string]any:
+		if data, marshalErr := common.Marshal(value); marshalErr == nil {
+			option.Value = string(data)
+		} else {
+			option.Value = fmt.Sprintf("%v", value)
+		}
 	default:
-		option.Value = fmt.Sprintf("%v", option.Value)
+		option.Value = fmt.Sprintf("%v", value)
 	}
 	// 计费相关的 key 单键 PUT 也必须走同一套「最终状态」校验：
 	// 否则旧接口仍能把仍被 fx 表达式引用的汇率删掉（本地复现：删完请求 400）。
@@ -400,6 +406,13 @@ func applyOptionUpdate(c *gin.Context, option OptionUpdateRequest) {
 	if groupBatchKeys[option.Key] {
 		savePricingOptions(c, map[string]string{option.Key: option.Value.(string)}, "group_config_update", "修改分组配置")
 		return
+	}
+	if normalized, handled, normalizeErr := normalizePointsAdminOptionValue(option.Key, option.Value.(string)); handled {
+		if normalizeErr != nil {
+			common.ApiErrorMsg(c, normalizeErr.Error())
+			return
+		}
+		option.Value = normalized
 	}
 	switch option.Key {
 	case "GitHubOAuthEnabled":
@@ -712,7 +725,11 @@ func applyOptionUpdate(c *gin.Context, option OptionUpdateRequest) {
 			}
 		}
 	}
-	err = model.UpdateOption(option.Key, option.Value.(string))
+	if isAuditedPointsOptionKey(option.Key) {
+		err = model.UpdateOptionWithAudit(option.Key, option.Value.(string), pointsOptionAudit(c, option.Key))
+	} else {
+		err = model.UpdateOption(option.Key, option.Value.(string))
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return

@@ -28,7 +28,6 @@ import {
   Typography,
 } from '@douyinfe/semi-ui';
 import {
-  compareObjects,
   API,
   showError,
   showSuccess,
@@ -71,6 +70,104 @@ export function buildCheckinInputs(options) {
   return next;
 }
 
+export const CHECKIN_BOUNDS_PAIRS = [
+  {
+    minKey: 'checkin_setting.min_quota',
+    maxKey: 'checkin_setting.max_quota',
+    errorMessage: '签到最小额度不能大于最大额度',
+  },
+  {
+    minKey: 'checkin_setting.min_points',
+    maxKey: 'checkin_setting.max_points',
+    errorMessage: '签到最小积分不能大于最大积分',
+  },
+];
+
+const toNumberValue = (value) => {
+  if (value === '' || value === null || value === undefined) return NaN;
+  return Number(value);
+};
+
+/**
+ * 生成按顺序提交的签到更新计划。
+ *
+ * 后端按单个 key 逐条校验 min<=max，对照的是当次请求前的当前值；因此同时修改
+ * 一对上下限时，必须先发能让中间状态合法的那一条：
+ * - 目标 min > 基线 max：先放宽 max（先发 max）；
+ * - 目标 max < 基线 min：先下移 min（先发 min）；
+ * - 其余情况中间状态天然合法，任意顺序。
+ * 目标本身 min > max 时直接返回错误，不产生任何请求。
+ */
+export function buildCheckinUpdatePlan(inputs, baseline) {
+  const changes = [];
+  Object.keys(inputs || {}).forEach((key) => {
+    if (
+      baseline &&
+      Object.prototype.hasOwnProperty.call(baseline, key) &&
+      inputs[key] !== baseline[key]
+    ) {
+      changes.push({ key, value: String(inputs[key]) });
+    }
+  });
+  if (!changes.length) return { error: null, updates: [] };
+
+  const changedKeys = new Set(changes.map((item) => item.key));
+  for (const pair of CHECKIN_BOUNDS_PAIRS) {
+    if (!changedKeys.has(pair.minKey) && !changedKeys.has(pair.maxKey)) {
+      continue;
+    }
+    const min = toNumberValue(inputs[pair.minKey] ?? baseline?.[pair.minKey]);
+    const max = toNumberValue(inputs[pair.maxKey] ?? baseline?.[pair.maxKey]);
+    if (Number.isFinite(min) && Number.isFinite(max) && min > max) {
+      return { error: pair.errorMessage, updates: [] };
+    }
+  }
+
+  const updatesByKey = new Map(changes.map((item) => [item.key, item]));
+  const constraints = [];
+  CHECKIN_BOUNDS_PAIRS.forEach((pair) => {
+    if (!changedKeys.has(pair.minKey) || !changedKeys.has(pair.maxKey)) return;
+    const targetMin = toNumberValue(inputs[pair.minKey]);
+    const targetMax = toNumberValue(inputs[pair.maxKey]);
+    const baseMin = toNumberValue(baseline?.[pair.minKey]);
+    const baseMax = toNumberValue(baseline?.[pair.maxKey]);
+    if (![targetMin, targetMax, baseMin, baseMax].every(Number.isFinite)) {
+      return;
+    }
+    if (targetMin > baseMax) {
+      constraints.push({ first: pair.maxKey, second: pair.minKey });
+    } else if (targetMax < baseMin) {
+      constraints.push({ first: pair.minKey, second: pair.maxKey });
+    }
+  });
+
+  const constraintByKey = new Map();
+  constraints.forEach((constraint) => {
+    constraintByKey.set(constraint.first, constraint);
+    constraintByKey.set(constraint.second, constraint);
+  });
+  const emitted = new Set();
+  const updates = [];
+  changes.forEach((change) => {
+    const constraint = constraintByKey.get(change.key);
+    if (!constraint) {
+      updates.push(change);
+      return;
+    }
+    if (emitted.has(constraint.first) || emitted.has(constraint.second)) {
+      return;
+    }
+    updates.push(
+      updatesByKey.get(constraint.first),
+      updatesByKey.get(constraint.second),
+    );
+    emitted.add(constraint.first);
+    emitted.add(constraint.second);
+  });
+
+  return { error: null, updates };
+}
+
 export default function SettingsCheckin(props) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
@@ -108,41 +205,32 @@ export default function SettingsCheckin(props) {
         { label: t('积分'), value: 'points' },
       ];
 
-  function onSubmit() {
-    const updateArray = compareObjects(inputs, inputsRow);
-    if (!updateArray.length) return showWarning(t('你似乎并没有修改什么'));
-    const requestQueue = updateArray.map((item) => {
-      let value = '';
-      if (typeof inputs[item.key] === 'boolean') {
-        value = String(inputs[item.key]);
-      } else {
-        value = String(inputs[item.key]);
-      }
-      return API.put(POINTS_ADMIN_OPTIONS_ENDPOINT, {
-        key: item.key,
-        value,
-      });
-    });
+  async function onSubmit() {
+    const plan = buildCheckinUpdatePlan(inputs, inputsRow);
+    if (plan.error) return showError(t(plan.error));
+    if (!plan.updates.length) {
+      return showWarning(t('你似乎并没有修改什么'));
+    }
     setLoading(true);
-    Promise.all(requestQueue)
-      .then((res) => {
-        const failures = (res || []).filter((r) => !r?.data?.success);
-        if (failures.length > 0) {
-          failures.forEach((r) =>
-            showError(r?.data?.message || t('部分保存失败，请重试')),
-          );
+    try {
+      for (const item of plan.updates) {
+        const res = await API.put(POINTS_ADMIN_OPTIONS_ENDPOINT, {
+          key: item.key,
+          value: item.value,
+        });
+        if (!res?.data?.success) {
+          showError(res?.data?.message || t('保存失败，请重试'));
           return;
         }
-        showSuccess(t('保存成功'));
-        setInputsRow(structuredClone(inputs));
-        props.refresh?.();
-      })
-      .catch((error) => {
-        showError(error?.response?.data?.message || t('保存失败，请重试'));
-      })
-      .finally(() => {
-        setLoading(false);
-      });
+      }
+      showSuccess(t('保存成功'));
+      setInputsRow(structuredClone(inputs));
+      props.refresh?.();
+    } catch (error) {
+      showError(error?.response?.data?.message || t('保存失败，请重试'));
+    } finally {
+      setLoading(false);
+    }
   }
 
   useEffect(() => {

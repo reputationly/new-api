@@ -19,7 +19,7 @@ func setupCustomOAuthCacheTestDB(t *testing.T) *gorm.DB {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, db.AutoMigrate(&CustomOAuthProvider{}, &UserOAuthBinding{}))
+	require.NoError(t, db.AutoMigrate(&Option{}, &CustomOAuthProvider{}, &UserOAuthBinding{}))
 
 	previousDB := DB
 	DB = db

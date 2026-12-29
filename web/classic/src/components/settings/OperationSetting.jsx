@@ -31,7 +31,6 @@ import { API, showError, toBoolean } from '../../helpers';
 const OperationSetting = () => {
   let [inputs, setInputs] = useState({
     /* 额度相关 */
-    QuotaForNewUser: 0,
     PreConsumedQuota: 0,
     'quota_setting.enable_free_model_pre_consume': true,
 

@@ -179,9 +179,6 @@ func TestPointsLotGrant_OAuthRegisterPath(t *testing.T) {
 	truncateTables(t)
 	ps := enablePointsForGrantPaths(t)
 
-	origQuota := common.QuotaForNewUser
-	common.QuotaForNewUser = 68493
-	t.Cleanup(func() { common.QuotaForNewUser = origQuota })
 	ps.NewUserPoints = 20
 	ps.NewUserExpireDays = 0
 
@@ -191,28 +188,29 @@ func TestPointsLotGrant_OAuthRegisterPath(t *testing.T) {
 	}))
 	u.FinalizeOAuthUserCreation(0)
 
-	want := int64(68493) + int64(common.PointsToQuota(20))
+	want := int64(common.PointsToQuota(20))
 	var balance int64
 	require.NoError(t, DB.Unscoped().Model(&User{}).Where("id = ?", u.Id).
 		Select("points_balance").Scan(&balance).Error)
-	require.EqualValues(t, want, balance, "QuotaForNewUser 与 NewUserPoints 两笔都要到账")
+	require.EqualValues(t, want, balance, "注册赠分应足额到账")
 
-	// 两条流水与改造前同值、口径独立
-	quotaEntry := ledgerOf(t, u.Id, FundRefUser, "register-quota:"+itoa(u.Id))
-	require.Equal(t, FundAccountPoints, quotaEntry.Account)
-	require.Equal(t, FundKindGift, quotaEntry.Kind)
-	require.Equal(t, FundSourceRegister, quotaEntry.Source)
-	require.EqualValues(t, 68493, quotaEntry.QuotaDelta)
-
+	// 新用户初始额度已移除：只应有一条注册赠分流水，不得再生成 register-quota。
+	var legacyCount int64
+	require.NoError(t, DB.Model(&FundEntry{}).
+		Where("user_id = ? AND ref_id LIKE ?", u.Id, "register-quota:%").
+		Count(&legacyCount).Error)
+	require.Zero(t, legacyCount)
 	pointsEntry := ledgerOf(t, u.Id, FundRefUser, "register-points:"+itoa(u.Id))
-	require.EqualValues(t, common.PointsToQuota(20), pointsEntry.QuotaDelta,
-		"赠分那条不得包含注册礼额度")
+	require.Equal(t, FundAccountPoints, pointsEntry.Account)
+	require.Equal(t, FundKindGift, pointsEntry.Kind)
+	require.Equal(t, FundSourceRegister, pointsEntry.Source)
+	require.EqualValues(t, common.PointsToQuota(20), pointsEntry.QuotaDelta)
 
-	// 两条批次，都永不过期
+	// 一条批次，永不过期
 	var lots []PointsLot
 	require.NoError(t, DB.Where("user_id = ? AND source = ?", u.Id, FundSourceRegister).
 		Order("id").Find(&lots).Error)
-	require.Len(t, lots, 2)
+	require.Len(t, lots, 1)
 	for _, l := range lots {
 		require.Zero(t, l.ExpiresAt, "有效期 0 → 永不过期")
 	}
@@ -242,44 +240,39 @@ func TestRegisterGrant_SurvivesReusedUserId(t *testing.T) {
 	truncateTables(t)
 	ps := enablePointsForGrantPaths(t)
 
-	origQuota := common.QuotaForNewUser
-	common.QuotaForNewUser = 68493
-	t.Cleanup(func() { common.QuotaForNewUser = origQuota })
 	ps.NewUserPoints = 20
 	ps.NewUserExpireDays = 0
 
 	const id = 5301
-	// 模拟「上一个同 id 用户」留下的两条流水（已硬删，行还在）
-	for _, ref := range []string{"register-quota:5301", "register-points:5301"} {
-		_, err := InsertFundEntry(&FundEntry{
-			UserId: id, Account: FundAccountPoints, Kind: FundKindGift,
-			QuotaDelta: 1, CashFen: 0, Source: FundSourceRegister,
-			RefType: FundRefUser, RefId: ref,
-		})
-		require.NoError(t, err)
-	}
+	// 模拟「上一个同 id 用户」留下的注册赠分流水（已硬删，行还在）
+	_, err := InsertFundEntry(&FundEntry{
+		UserId: id, Account: FundAccountPoints, Kind: FundKindGift,
+		QuotaDelta: 1, CashFen: 0, Source: FundSourceRegister,
+		RefType: FundRefUser, RefId: "register-points:5301",
+	})
+	require.NoError(t, err)
 
 	u := &User{Id: id, Username: "reuse_reg_1", Password: "pass12345", DisplayName: "t"}
 	require.NoError(t, u.Insert(0), "id 被复用时注册不得失败")
 
-	want := int64(68493) + int64(common.PointsToQuota(20))
+	want := int64(common.PointsToQuota(20))
 	var balance int64
 	require.NoError(t, DB.Unscoped().Model(&User{}).Where("id = ?", id).
 		Select("points_balance").Scan(&balance).Error)
 	require.EqualValues(t, want, balance, "注册礼必须足额到账")
 
-	// 两条批次都在，且永不过期
+	// 批次在，且永不过期
 	var lots []PointsLot
 	require.NoError(t, DB.Where("user_id = ? AND source = ?", id, FundSourceRegister).
 		Order("id").Find(&lots).Error)
-	require.Len(t, lots, 2)
+	require.Len(t, lots, 1)
 	require.EqualValues(t, want, sumActiveRemaining(listLots(t, id)))
 
-	// 新写的那两条流水用的是带时刻的键（前缀不变，便于报表按前缀归集）
+	// 新写的那条流水用的是带时刻的键（前缀不变，便于报表按前缀归集）
 	var newEntries []FundEntry
 	require.NoError(t, DB.Where("user_id = ? AND ref_type = ? AND ref_id LIKE ?",
 		id, FundRefUser, "register-%#%").Order("id").Find(&newEntries).Error)
-	require.Len(t, newEntries, 2, "两条注册礼流水都要补上，不能只补一条")
+	require.Len(t, newEntries, 1, "注册赠分流水不能因 id 复用而缺失")
 }
 
 // 正常路径（没有 id 复用）的幂等键必须保持原格式，否则报表口径会变。
@@ -287,59 +280,41 @@ func TestRegisterGrant_NormalPathKeepsPlainRef(t *testing.T) {
 	truncateTables(t)
 	ps := enablePointsForGrantPaths(t)
 
-	origQuota := common.QuotaForNewUser
-	common.QuotaForNewUser = 68493
-	t.Cleanup(func() { common.QuotaForNewUser = origQuota })
 	ps.NewUserPoints = 20
 
 	u := &User{Id: 5302, Username: "plain_ref_1", Password: "pass12345"}
 	require.NoError(t, u.Insert(0))
 
-	require.NotZero(t, ledgerOf(t, u.Id, FundRefUser, "register-quota:5302").QuotaDelta)
 	require.NotZero(t, ledgerOf(t, u.Id, FundRefUser, "register-points:5302").QuotaDelta)
 }
 
-// Q4（二期第 1 轮验收）：积分系统关闭时注册礼进的是现金余额、根本不会过期，
-// 日志里不能出现「有效期至 MM-DD」——否则用户会以为这笔钱也会作废。
-func TestRegisterLog_OmitsExpiryWhenPointsDisabled(t *testing.T) {
+// 新用户初始额度已彻底移除：积分系统关闭时注册也不发任何额度或积分。
+func TestInsert_PointsDisabledGrantsNoRegistrationQuota(t *testing.T) {
 	truncateTables(t)
-
-	origQuota := common.QuotaForNewUser
-	common.QuotaForNewUser = 68493
-	t.Cleanup(func() { common.QuotaForNewUser = origQuota })
 
 	ps := operation_setting.GetPointsSetting()
 	snap := *ps
 	ps.Enabled = false
-	// 即使配了有效期也不该出现——关闭时这笔进现金池
-	ps.NewUserExpireDays = 30
+	ps.NewUserPoints = 100
 	t.Cleanup(func() { *ps = snap })
 
 	u := &User{Id: 5401, Username: "log_off_1", Password: "pass12345"}
 	require.NoError(t, u.Insert(0))
 
-	var logs []Log
-	require.NoError(t, DB.Where("user_id = ? AND type = ?", u.Id, LogTypeSystem).
-		Order("id").Find(&logs).Error)
-	require.NotEmpty(t, logs, "注册礼应有日志")
-	joined := ""
-	for _, l := range logs {
-		joined += l.Content + "\n"
-	}
-	require.Contains(t, joined, "新用户注册赠送")
-	require.NotContains(t, joined, "有效期至", "积分关闭时不得写有效期")
+	var persisted User
+	require.NoError(t, DB.Where("id = ?", u.Id).First(&persisted).Error)
+	require.Zero(t, persisted.Quota, "积分关闭时也不得再发新用户初始额度")
+	require.Zero(t, persisted.PointsBalance)
 }
 
-// 积分系统启用且配了有效期时，注册礼日志必须带上到期日（决策 10：获得时提示有效期）。
+// 积分系统启用且配了有效期时，注册赠分日志必须带上到期日（决策 10：获得时提示有效期）。
 func TestRegisterLog_IncludesExpiryWhenPointsEnabled(t *testing.T) {
 	truncateTables(t)
 
-	origQuota := common.QuotaForNewUser
-	common.QuotaForNewUser = 68493
-	t.Cleanup(func() { common.QuotaForNewUser = origQuota })
-
 	ps := enablePointsForGrantPaths(t)
+	ps.NewUserPoints = 20
 	ps.NewUserExpireDays = 30
+	ps.RegisterRewards = nil
 
 	u := &User{Id: 5402, Username: "log_on_1", Password: "pass12345"}
 	require.NoError(t, u.Insert(0))
@@ -351,5 +326,6 @@ func TestRegisterLog_IncludesExpiryWhenPointsEnabled(t *testing.T) {
 	for _, l := range logs {
 		joined += l.Content + "\n"
 	}
+	require.Contains(t, joined, "新用户注册赠送 20 积分")
 	require.Contains(t, joined, "有效期至")
 }

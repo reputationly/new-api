@@ -8,6 +8,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/system_setting"
 )
 
 // QuotaPerPointAuto 是 QuotaPerPoint 的「自动」取值：按当前 QPU 与汇率实时推算
@@ -40,7 +41,7 @@ type PointsSetting struct {
 
 	// 有效期（天）。0 一律表示**永不过期**，不做「0 = 继承全局默认」的二义设计。
 	// 改配置只影响之后的发放：已发批次的到期时刻在发放那一刻已固化。
-	NewUserExpireDays     int `json:"new_user_expire_days"`     // 注册礼（含 QuotaForNewUser 折入部分）
+	NewUserExpireDays     int `json:"new_user_expire_days"`     // 旧版全局注册赠分有效期（迁移与未配置显式规则时的回退）
 	KycVerifiedExpireDays int `json:"kyc_verified_expire_days"` // 实名本人
 	KycInviterExpireDays  int `json:"kyc_inviter_expire_days"`  // 邀请人
 
@@ -102,6 +103,32 @@ func IsBuiltinRegisterMethod(method string) bool {
 		}
 	}
 	return false
+}
+
+// BuiltinRegisterMethodEnabled 返回内置注册方式自身的入口开关（不含全局 RegisterEnabled）。
+func BuiltinRegisterMethodEnabled(method string) bool {
+	switch method {
+	case RegisterMethodPassword:
+		return common.PasswordRegisterEnabled
+	case RegisterMethodGitHub:
+		return common.GitHubOAuthEnabled
+	case RegisterMethodDiscord:
+		return system_setting.GetDiscordSettings().Enabled
+	case RegisterMethodOIDC:
+		return system_setting.GetOIDCSettings().Enabled
+	case RegisterMethodLinuxDO:
+		return common.LinuxDOOAuthEnabled
+	case RegisterMethodWeChat:
+		return common.WeChatAuthEnabled
+	default:
+		return false
+	}
+}
+
+// BuiltinRegisterMethodOpen 返回内置注册方式当前是否可注册新用户
+// （全局注册开关与方式入口开关均开启）。
+func BuiltinRegisterMethodOpen(method string) bool {
+	return common.RegisterEnabled && BuiltinRegisterMethodEnabled(method)
 }
 
 // CustomRegisterMethod 用稳定的 custom OAuth provider id 生成注册方式键。
@@ -214,7 +241,7 @@ type ChannelPointsReward struct {
 	AffCode string `json:"aff_code"`
 
 	// ExpireDays 该渠道注册礼积分的有效期（天），0 = 永不过期。
-	// 只影响 NewUserPoints 那一笔；QuotaForNewUser 折入的那笔始终用 NewUserExpireDays。
+	// 只影响 NewUserPoints 那一笔。
 	ExpireDays int `json:"expire_days"`
 }
 

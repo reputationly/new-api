@@ -63,7 +63,20 @@ export function getRegistrationDraft(method, drafts) {
   return draft ? { ...draft } : normalizeRegisterRule(method?.rule);
 }
 
-/** 只校验开放中的行；关闭的入口不可编辑，任何存量值原样保留。 */
+/** 关闭的入口不能启用或改数值；仅已启用的存量规则允许在这里关闭。 */
+export function canDisableClosedRegistrationRule(method) {
+  if (!method || method.open) return false;
+  return normalizeRegisterRule(method.rule).enabled;
+}
+
+/** 关闭行是否处于「待停用」草稿状态（保存时发 enabled:false）。 */
+export function isClosedRegistrationPendingDisable(method, drafts) {
+  if (!canDisableClosedRegistrationRule(method)) return false;
+  const draft = getRegistrationDraft(method, drafts);
+  return !toBool(draft.enabled);
+}
+
+/** 只校验开放中的行；关闭的入口不可编辑数值，任何存量值原样保留。 */
 export function validateRegistrationDraft(method, draft) {
   if (!method?.open) return null;
   const enabled = toBool(draft?.enabled);
@@ -114,15 +127,20 @@ export function validateRegistrationRules(methods, drafts) {
   return null;
 }
 
-/** 保存时只提交开放中的注册方式；关闭行的规则由后端保留。 */
+/**
+ * 保存时提交全部开放中的注册方式，以及关闭行里「待停用」的存量规则。
+ * 关闭行的待停用规则必须带上原始 points/expire_days，后端只接受原值停用；
+ * 其余未改动的关闭行不提交，由后端保留。
+ */
 export function buildRegistrationRulesPayload(methods, drafts) {
-  return (Array.isArray(methods) ? methods : [])
-    .filter((method) => method && method.open && method.method)
-    .map((method) => {
+  const payload = [];
+  (Array.isArray(methods) ? methods : []).forEach((method) => {
+    if (!method || !method.method) return;
+    if (method.open) {
       const draft = getRegistrationDraft(method, drafts);
       const points = Number(draft.points);
       const expireDays = Number(draft.expire_days);
-      return {
+      payload.push({
         method: method.method,
         enabled: !!draft.enabled,
         points: Number.isFinite(points) && points >= 0 ? Math.floor(points) : 0,
@@ -130,8 +148,20 @@ export function buildRegistrationRulesPayload(methods, drafts) {
           Number.isFinite(expireDays) && expireDays >= 0
             ? Math.floor(expireDays)
             : 0,
-      };
-    });
+      });
+      return;
+    }
+    if (isClosedRegistrationPendingDisable(method, drafts)) {
+      const stored = normalizeRegisterRule(method.rule);
+      payload.push({
+        method: method.method,
+        enabled: false,
+        points: stored.points,
+        expire_days: stored.expire_days,
+      });
+    }
+  });
+  return payload;
 }
 
 export function registrationDraftsKey(methods, drafts) {

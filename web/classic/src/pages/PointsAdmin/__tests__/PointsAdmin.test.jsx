@@ -31,7 +31,7 @@ vi.mock('../../Setting/Operation/components/ChannelPointsRewards', () => ({
   default: (props) => <div>CHANNEL_REWARDS:{String(props.disabled)}</div>,
 }));
 vi.mock('../RegisterRewardsPanel', () => ({
-  default: () => <div>REGISTER_REWARDS</div>,
+  default: (props) => <div>REGISTER_REWARDS:{String(props.pointsEnabled)}</div>,
 }));
 
 import { API, AdminRoute } from '../../../helpers';
@@ -119,12 +119,16 @@ describe('积分管理页签', () => {
         '/console/points?tab=register-rewards',
       ),
     );
-    expect(await screen.findByText('REGISTER_REWARDS')).toBeInTheDocument();
+    expect(
+      await screen.findByText('REGISTER_REWARDS:true'),
+    ).toBeInTheDocument();
   });
 
   it('直接访问合法 tab 深链会渲染对应页签', async () => {
     renderPointsAdmin('/console/points?tab=register-rewards');
-    expect(await screen.findByText('REGISTER_REWARDS')).toBeInTheDocument();
+    expect(
+      await screen.findByText('REGISTER_REWARDS:true'),
+    ).toBeInTheDocument();
   });
 
   it('未知 tab 回退到默认兑换码页签', async () => {
@@ -142,6 +146,50 @@ describe('积分管理页签', () => {
 
     expect(await screen.findByText('配置接口不可用')).toBeInTheDocument();
     expect(screen.queryByText(/POINTS_SETTINGS/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '重试' })).toBeInTheDocument();
+  });
+
+  it.each([
+    ['rules', 'POINTS_SETTINGS:true'],
+    ['checkin', 'CHECKIN_SETTINGS'],
+    ['channel-rewards', 'CHANNEL_REWARDS:false'],
+  ])('%s 页签加载失败后可点击重试重新加载设置', async (tab, expectedText) => {
+    API.get.mockResolvedValueOnce({
+      data: { success: false, message: '配置接口不可用' },
+    });
+    renderPointsAdmin(`/console/points?tab=${tab}`);
+
+    expect(await screen.findByText('配置接口不可用')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+
+    expect(await screen.findByText(expectedText)).toBeInTheDocument();
+    expect(API.get).toHaveBeenCalledTimes(2);
+    expect(API.get).toHaveBeenLastCalledWith('/api/points/admin/options');
+  });
+
+  it('将积分系统关闭状态传给注册奖励表', async () => {
+    API.get.mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: [{ key: 'points_setting.enabled', value: 'false' }],
+      },
+    });
+    renderPointsAdmin('/console/points?tab=register-rewards');
+
+    expect(
+      await screen.findByText('REGISTER_REWARDS:false'),
+    ).toBeInTheDocument();
+  });
+
+  it('配置加载失败时注册奖励表收到未知状态，不冒充已开启或已关闭', async () => {
+    API.get.mockResolvedValueOnce({
+      data: { success: false, message: '配置接口不可用' },
+    });
+    renderPointsAdmin('/console/points?tab=register-rewards');
+
+    expect(
+      await screen.findByText('REGISTER_REWARDS:null'),
+    ).toBeInTheDocument();
   });
 });
 

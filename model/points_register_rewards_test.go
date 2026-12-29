@@ -190,9 +190,6 @@ func TestNewUserPointsGrantForMethod_MasterSwitchOff(t *testing.T) {
 // 同一注册方式在一次注册里只解析一次：实际到账、到期天数和日志必须一致。
 func TestInsert_AppliesRegistrationMethodReward(t *testing.T) {
 	truncateTables(t)
-	origQuota := common.QuotaForNewUser
-	common.QuotaForNewUser = 0
-	t.Cleanup(func() { common.QuotaForNewUser = origQuota })
 
 	withPointsGrantTest(t, func(ps *operation_setting.PointsSetting) {
 		ps.NewUserPoints = 999
@@ -232,9 +229,6 @@ func TestInsert_AppliesRegistrationMethodReward(t *testing.T) {
 
 func TestInsert_LegacyCallerGetsNoPerMethodRewardWhenRulesExist(t *testing.T) {
 	truncateTables(t)
-	origQuota := common.QuotaForNewUser
-	common.QuotaForNewUser = 0
-	t.Cleanup(func() { common.QuotaForNewUser = origQuota })
 
 	withPointsGrantTest(t, func(ps *operation_setting.PointsSetting) {
 		ps.NewUserPoints = 999
@@ -253,9 +247,6 @@ func TestInsert_LegacyCallerGetsNoPerMethodRewardWhenRulesExist(t *testing.T) {
 
 func TestOAuthRegister_AppliesMethodRewardAndLogsExpiry(t *testing.T) {
 	truncateTables(t)
-	origQuota := common.QuotaForNewUser
-	common.QuotaForNewUser = 0
-	t.Cleanup(func() { common.QuotaForNewUser = origQuota })
 
 	withPointsGrantTest(t, func(ps *operation_setting.PointsSetting) {
 		ps.RegisterRewards = []operation_setting.RegisterPointsReward{
@@ -300,6 +291,40 @@ func snapshotPointsConfigForTest(t *testing.T) {
 	require.NoError(t, err)
 	t.Cleanup(func() {
 		_, _ = config.GlobalConfig.UpdateFromMap("points_setting", backup)
+	})
+}
+
+func snapshotConfigModuleForTest(t *testing.T, name string) {
+	t.Helper()
+	cfg := config.GlobalConfig.Get(name)
+	require.NotNil(t, cfg)
+	backup, err := config.ConfigToMap(cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, _ = config.GlobalConfig.UpdateFromMap(name, backup)
+	})
+}
+
+func setConfigModuleForTest(t *testing.T, name string, updates map[string]string) {
+	t.Helper()
+	found, err := config.GlobalConfig.UpdateFromMap(name, updates)
+	require.True(t, found)
+	require.NoError(t, err)
+}
+
+func backupRegisterMethodFlagsForTest(t *testing.T) {
+	t.Helper()
+	origRegister := common.RegisterEnabled
+	origPassword := common.PasswordRegisterEnabled
+	origGitHub := common.GitHubOAuthEnabled
+	origLinuxDO := common.LinuxDOOAuthEnabled
+	origWeChat := common.WeChatAuthEnabled
+	t.Cleanup(func() {
+		common.RegisterEnabled = origRegister
+		common.PasswordRegisterEnabled = origPassword
+		common.GitHubOAuthEnabled = origGitHub
+		common.LinuxDOOAuthEnabled = origLinuxDO
+		common.WeChatAuthEnabled = origWeChat
 	})
 }
 
@@ -352,8 +377,18 @@ func seedCustomOAuthProviderForTest(t *testing.T, db *gorm.DB, id int, name stri
 	return provider
 }
 
-func TestMigrateLegacyRegisterRewards_SeedsBuiltinAndCustomMethods(t *testing.T) {
+func TestMigrateLegacyRegisterRewards_SeedsOpenMethodsAndDisablesClosed(t *testing.T) {
 	db := setupRegisterRewardsModelDB(t)
+	snapshotConfigModuleForTest(t, "discord")
+	snapshotConfigModuleForTest(t, "oidc")
+	backupRegisterMethodFlagsForTest(t)
+	common.RegisterEnabled = true
+	common.PasswordRegisterEnabled = true
+	common.GitHubOAuthEnabled = false
+	common.LinuxDOOAuthEnabled = false
+	common.WeChatAuthEnabled = true
+	setConfigModuleForTest(t, "discord", map[string]string{"enabled": "true"})
+	setConfigModuleForTest(t, "oidc", map[string]string{"enabled": "false"})
 	seedCustomOAuthProviderForTest(t, db, 12, "jiangcheng", true)
 	seedCustomOAuthProviderForTest(t, db, 14, "disabled-provider", false)
 	setPointsSettingForTest(t, map[string]string{
@@ -367,12 +402,20 @@ func TestMigrateLegacyRegisterRewards_SeedsBuiltinAndCustomMethods(t *testing.T)
 	ps := operation_setting.GetPointsSetting()
 	require.Len(t, ps.RegisterRewards, 8)
 
+	expected := map[string]operation_setting.RegisterPointsReward{
+		"password":  {Method: "password", Enabled: true, Points: 100, ExpireDays: 30},
+		"github":    {Method: "github", Enabled: false, Points: 0, ExpireDays: 0},
+		"discord":   {Method: "discord", Enabled: true, Points: 100, ExpireDays: 30},
+		"oidc":      {Method: "oidc", Enabled: false, Points: 0, ExpireDays: 0},
+		"linuxdo":   {Method: "linuxdo", Enabled: false, Points: 0, ExpireDays: 0},
+		"wechat":    {Method: "wechat", Enabled: true, Points: 100, ExpireDays: 30},
+		"custom:12": {Method: "custom:12", Enabled: true, Points: 100, ExpireDays: 30},
+		"custom:14": {Method: "custom:14", Enabled: false, Points: 0, ExpireDays: 0},
+	}
 	var methods []string
 	for _, rule := range ps.RegisterRewards {
 		methods = append(methods, rule.Method)
-		require.True(t, rule.Enabled)
-		require.Equal(t, 100, rule.Points)
-		require.Equal(t, 30, rule.ExpireDays)
+		require.Equal(t, expected[rule.Method], rule, rule.Method)
 	}
 	require.Equal(t, []string{
 		"password", "github", "discord", "oidc", "linuxdo", "wechat", "custom:12", "custom:14",
@@ -383,10 +426,59 @@ func TestMigrateLegacyRegisterRewards_SeedsBuiltinAndCustomMethods(t *testing.T)
 	var persisted []operation_setting.RegisterPointsReward
 	require.NoError(t, common.UnmarshalJsonStr(opt.Value, &persisted))
 	require.Len(t, persisted, 8)
+	for _, rule := range persisted {
+		require.Equal(t, expected[rule.Method], rule, rule.Method)
+	}
 
 	// 幂等：再次执行不会覆盖/重复写入
 	require.NoError(t, MigrateLegacyRegisterRewards())
 	require.Len(t, operation_setting.GetPointsSetting().RegisterRewards, 8)
+}
+
+func TestMigrateLegacyRegisterRewards_AllClosedStillPersistsDisabledRules(t *testing.T) {
+	db := setupRegisterRewardsModelDB(t)
+	snapshotConfigModuleForTest(t, "discord")
+	snapshotConfigModuleForTest(t, "oidc")
+	backupRegisterMethodFlagsForTest(t)
+	common.RegisterEnabled = false
+	common.PasswordRegisterEnabled = true
+	common.GitHubOAuthEnabled = true
+	common.LinuxDOOAuthEnabled = true
+	common.WeChatAuthEnabled = true
+	setConfigModuleForTest(t, "discord", map[string]string{"enabled": "true"})
+	setConfigModuleForTest(t, "oidc", map[string]string{"enabled": "true"})
+	seedCustomOAuthProviderForTest(t, db, 12, "jiangcheng", true)
+	setPointsSettingForTest(t, map[string]string{
+		"enabled":              "true",
+		"new_user_points":      "100",
+		"new_user_expire_days": "30",
+		"register_rewards":     "[]",
+	})
+
+	require.NoError(t, MigrateLegacyRegisterRewards())
+	rules := operation_setting.GetPointsSetting().RegisterRewards
+	require.Len(t, rules, 7)
+	for _, rule := range rules {
+		require.False(t, rule.Enabled, rule.Method)
+		require.Zero(t, rule.Points, rule.Method)
+		require.Zero(t, rule.ExpireDays, rule.Method)
+	}
+	var opt Option
+	require.NoError(t, db.Where("`key` = ?", "points_setting.register_rewards").First(&opt).Error)
+	var persisted []operation_setting.RegisterPointsReward
+	require.NoError(t, common.UnmarshalJsonStr(opt.Value, &persisted))
+	require.Len(t, persisted, 7)
+
+	// 幂等：再次启动迁移不得覆盖为启用，也不得重新回落旧全局赠分
+	require.NoError(t, MigrateLegacyRegisterRewards())
+	require.Len(t, operation_setting.GetPointsSetting().RegisterRewards, 7)
+
+	// 方式之后重新开放，也不能自动拿旧版 new_user_points
+	common.RegisterEnabled = true
+	common.PasswordRegisterEnabled = true
+	points, quota, _, _ := NewUserPointsGrantForMethod(0, operation_setting.RegisterMethodPassword)
+	require.Zero(t, points)
+	require.Zero(t, quota)
 }
 
 func TestGetStoredRegisterRewards_PrefersPersistedDBOverStaleMemory(t *testing.T) {

@@ -35,6 +35,12 @@ var pricingWriteMu sync.Mutex
 var pricingApplyMu sync.RWMutex
 var optionDefaults map[string]string
 
+// isRetiredOption 判断配置键是否已下线。旧库里可能残留该键（例如历史上存过 0），
+// 同步时跳过、保存时拒绝，避免已删除的功能被旧行或旧客户端重新写回来。
+func isRetiredOption(key string) bool {
+	return key == "QuotaForNewUser"
+}
+
 // LockPricingRead keeps a request's pricing inputs on one in-memory revision.
 func LockPricingRead() func() {
 	pricingApplyMu.RLock()
@@ -168,7 +174,6 @@ func InitOptionMap() {
 	common.OptionMap["WeChatAccountQRCodeImageURL"] = ""
 	common.OptionMap["TurnstileSiteKey"] = ""
 	common.OptionMap["TurnstileSecretKey"] = ""
-	common.OptionMap["QuotaForNewUser"] = strconv.Itoa(common.QuotaForNewUser)
 	common.OptionMap["QuotaForInviter"] = strconv.Itoa(common.QuotaForInviter)
 	common.OptionMap["QuotaForInvitee"] = strconv.Itoa(common.QuotaForInvitee)
 	common.OptionMap["QuotaRemindThreshold"] = strconv.Itoa(common.QuotaRemindThreshold)
@@ -261,7 +266,7 @@ func loadOptionsFromDatabase(startup bool) {
 			legacyQuotaDisplayWarningLogged.CompareAndSwap(false, true) {
 			common.SysLog(fmt.Sprintf("WARNING: ignoring legacy general_setting.quota_display_type=%q; quota display is fixed to CNY", option.Value))
 		}
-		if option.Key == pricingWriteLockKey || option.Key == legacyModelSourceRateKey || isRetiredFXOption(option.Key) || option.Key == legacySiteFXBackupKey || IsFixedQuotaDisplayOption(option.Key) {
+		if option.Key == pricingWriteLockKey || option.Key == legacyModelSourceRateKey || isRetiredOption(option.Key) || isRetiredFXOption(option.Key) || option.Key == legacySiteFXBackupKey || IsFixedQuotaDisplayOption(option.Key) {
 			continue
 		}
 		// 启动首次加载时 OptionMap 只是预填的占位值，不能据此断定运行时配置已生效：
@@ -350,8 +355,21 @@ func OptionValuesFromDatabase() map[string]string {
 }
 
 func UpdateOption(key string, value string) error {
+	return updateOption(key, value, nil)
+}
+
+// UpdateOptionWithAudit 与 UpdateOption 行为一致，并在成功写入时记录管理员操作审计。
+// 审计日志与配置写入在 LOG_DB == DB 时同一事务提交，否则按现有 OptionAudit 模式提交后补记。
+func UpdateOptionWithAudit(key string, value string, audit *OptionAudit) error {
+	return updateOption(key, value, audit)
+}
+
+func updateOption(key string, value string, audit *OptionAudit) error {
 	if IsFixedQuotaDisplayOption(key) {
 		return fmt.Errorf("额度展示固定为人民币，配置 %s 不可修改", key)
+	}
+	if isRetiredOption(key) {
+		return fmt.Errorf("配置 %s 已停用", key)
 	}
 	if isRetiredFXOption(key) || key == legacySiteFXBackupKey {
 		return fmt.Errorf("配置 %s 不可修改，请使用全局模型源汇率", key)
@@ -361,19 +379,52 @@ func UpdateOption(key string, value string) error {
 			return err
 		}
 	}
+	var auditLog *Log
 	// Save to database first
 	// 新键首次保存时 FirstOrCreate 与 Save 必须同事务：Save 失败要回滚掉刚插入的
 	// 空值行，否则其他副本后续重放会把空配置当成真实值。写库失败必须报出去，
 	// 不能更新内存并回 success；报错后 updateOptionMap 不执行，内存与库保持一致。
 	if err := DB.Transaction(func(tx *gorm.DB) error {
+		if audit != nil {
+			before, err := getOptionValues(tx, []string{key})
+			if err != nil {
+				return err
+			}
+			common.OptionMapRWMutex.RLock()
+			if _, persisted := before[key]; !persisted {
+				if defaultValue, ok := optionDefaults[key]; ok {
+					before[key] = defaultValue
+				} else if current, ok := common.OptionMap[key]; ok {
+					before[key] = common.Interface2String(current)
+				}
+			}
+			common.OptionMapRWMutex.RUnlock()
+			auditLog, err = audit.log(before, map[string]string{key: value})
+			if err != nil {
+				return err
+			}
+		}
 		option := Option{Key: key}
 		if err := tx.FirstOrCreate(&option, Option{Key: key}).Error; err != nil {
 			return err
 		}
 		option.Value = value
-		return tx.Save(&option).Error
+		if err := tx.Save(&option).Error; err != nil {
+			return err
+		}
+		if auditLog != nil && LOG_DB == DB {
+			return tx.Create(auditLog).Error
+		}
+		return nil
 	}); err != nil {
 		return err
+	}
+	if auditLog != nil && LOG_DB != DB {
+		if LOG_DB == nil {
+			common.SysError("配置已提交，但审计日志库未初始化")
+		} else if err := LOG_DB.Create(auditLog).Error; err != nil {
+			common.SysError("配置已提交，但审计写入失败: " + err.Error())
+		}
 	}
 	// 库已写入：即使下面的内存应用失败，其他副本也必须能感知到这次改动。
 	err := updateOptionMap(key, value)
@@ -384,6 +435,16 @@ func UpdateOption(key string, value string) error {
 	}
 	NotifyCacheChanged(CacheDomainOptions)
 	return err
+}
+
+// GetOptionValueFromDatabase 读取单个配置项的持久化值；不存在时 ok=false。
+func GetOptionValueFromDatabase(key string) (value string, ok bool, err error) {
+	values, err := getOptionValues(DB, []string{key})
+	if err != nil {
+		return "", false, err
+	}
+	value, ok = values[key]
+	return value, ok, nil
 }
 
 // invalidatesMediaPricingCache 报告该配置键是否影响 /api/pricing 的媒体能力或视频计费矩阵。
@@ -556,6 +617,9 @@ func (e *OptionValidationError) Unwrap() error { return e.error }
 func ValidateOptionValueForBatch(key, value string) error {
 	if IsFixedQuotaDisplayOption(key) {
 		return fmt.Errorf("额度展示固定为人民币，配置 %s 不可修改", key)
+	}
+	if isRetiredOption(key) {
+		return fmt.Errorf("配置 %s 已停用", key)
 	}
 	if isRetiredFXOption(key) || key == legacySiteFXBackupKey {
 		return fmt.Errorf("配置 %s 不可修改，请使用全局模型源汇率", key)
@@ -898,8 +962,6 @@ func updateOptionMap(key string, value string) (err error) {
 		common.TurnstileSiteKey = value
 	case "TurnstileSecretKey":
 		common.TurnstileSecretKey = value
-	case "QuotaForNewUser":
-		common.QuotaForNewUser, _ = strconv.Atoi(value)
 	case "QuotaForInviter":
 		common.QuotaForInviter, _ = strconv.Atoi(value)
 	case "QuotaForInvitee":

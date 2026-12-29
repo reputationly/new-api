@@ -56,7 +56,7 @@ func TestCustomOAuthCRUDSyncsRegistryAndVersion(t *testing.T) {
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
-	require.NoError(t, db.AutoMigrate(&model.CustomOAuthProvider{}, &model.UserOAuthBinding{}))
+	require.NoError(t, db.AutoMigrate(&model.Option{}, &model.CustomOAuthProvider{}, &model.UserOAuthBinding{}))
 
 	previousDB := model.DB
 	model.DB = db

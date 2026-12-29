@@ -13,10 +13,6 @@ import (
 func TestInsert_RegisterUnderSingleConnKeepsPostCommitSteps(t *testing.T) {
 	truncateTables(t)
 
-	origQuota := common.QuotaForNewUser
-	common.QuotaForNewUser = 68493
-	t.Cleanup(func() { common.QuotaForNewUser = origQuota })
-
 	ps := operation_setting.GetPointsSetting()
 	origEnabled, origNew := ps.Enabled, ps.NewUserPoints
 	ps.Enabled, ps.NewUserPoints = true, 10
@@ -44,6 +40,6 @@ func TestInsert_RegisterUnderSingleConnKeepsPostCommitSteps(t *testing.T) {
 	require.Greater(t, logCount, int64(0))
 
 	// 批次与余额一致
-	require.EqualValues(t, 68493+common.PointsToQuota(10), persisted.PointsBalance)
+	require.EqualValues(t, common.PointsToQuota(10), persisted.PointsBalance)
 	require.EqualValues(t, persisted.PointsBalance, sumActiveRemaining(listLots(t, u.Id)))
 }

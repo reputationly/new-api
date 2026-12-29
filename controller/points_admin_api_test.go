@@ -229,8 +229,8 @@ func TestPointsAdminOptions_PUTWritesAllowlistedKeysAndValidates(t *testing.T) {
 		{"checkin_setting.min_quota", `{"key":"checkin_setting.min_quota","value":100}`},
 		{"checkin_setting.max_quota", `{"key":"checkin_setting.max_quota","value":200}`},
 		{"checkin_setting.reward_type", `{"key":"checkin_setting.reward_type","value":"points"}`},
-		{"checkin_setting.min_points", `{"key":"checkin_setting.min_points","value":5}`},
 		{"checkin_setting.max_points", `{"key":"checkin_setting.max_points","value":10}`},
+		{"checkin_setting.min_points", `{"key":"checkin_setting.min_points","value":5}`},
 		{"checkin_setting.points_expire_weeks", `{"key":"checkin_setting.points_expire_weeks","value":2}`},
 		{"points_setting.enabled", `{"key":"points_setting.enabled","value":true}`},
 		{"points_setting.require_kyc", `{"key":"points_setting.require_kyc","value":false}`},
@@ -573,6 +573,72 @@ func TestRegistrationRewards_PUTRejectsClosedMethodChanges(t *testing.T) {
 	w = putJSON(t, UpdateRegistrationRewards,
 		`{"rules":[{"method":"oidc","enabled":true,"points":70,"expire_days":9}]}`, nil)
 	require.Contains(t, w.Body.String(), `"success":false`)
+}
+
+func TestRegistrationRewards_PUTAllowedClosedRuleDisableAndNoop(t *testing.T) {
+	db := setupPointsAdminAPIDB(t)
+	snapshotPointsAdminConfig(t, "points_setting", map[string]string{
+		"register_rewards": `[{"method":"oidc","enabled":true,"points":66,"expire_days":9}]`,
+	})
+	snapshotPointsAdminConfig(t, "oidc", map[string]string{"enabled": "false"})
+	backupPointsAdminGlobalFlags(t)
+	common.RegisterEnabled = true
+
+	// 关闭方式禁止启用/改值
+	w := putJSON(t, UpdateRegistrationRewards,
+		`{"rules":[{"method":"oidc","enabled":true,"points":67,"expire_days":9}]}`, nil)
+	require.Contains(t, w.Body.String(), `"success":false`)
+	w = putJSON(t, UpdateRegistrationRewards,
+		`{"rules":[{"method":"oidc","enabled":false,"points":67,"expire_days":9}]}`, nil)
+	require.Contains(t, w.Body.String(), `"success":false`)
+
+	// 与存量规则完全一致 no-op：接受
+	w = putJSON(t, UpdateRegistrationRewards,
+		`{"rules":[{"method":"oidc","enabled":true,"points":66,"expire_days":9}]}`, nil)
+	require.Contains(t, w.Body.String(), `"success":true`, w.Body.String())
+
+	// 关闭方式允许把已启用的存量规则关掉，且保留原 points/expire
+	w = putJSON(t, UpdateRegistrationRewards,
+		`{"rules":[{"method":"oidc","enabled":false,"points":66,"expire_days":9}]}`, nil)
+	resp := decodePointsAdminRewards(t, w.Body.Bytes())
+	require.True(t, resp.Success, w.Body.String())
+	oidc := findRewardMethod(t, resp.Data.Methods, "oidc")
+	require.Equal(t, pointsAdminRewardRule{Enabled: false, Points: 66, ExpireDays: 9}, oidc.Rule)
+
+	var opt model.Option
+	require.NoError(t, db.Where("`key` = ?", "points_setting.register_rewards").First(&opt).Error)
+	var persisted []operation_setting.RegisterPointsReward
+	require.NoError(t, common.UnmarshalJsonStr(opt.Value, &persisted))
+	var persistedOIDC operation_setting.RegisterPointsReward
+	for _, rule := range persisted {
+		if rule.Method == "oidc" {
+			persistedOIDC = rule
+		}
+	}
+	require.Equal(t, operation_setting.RegisterPointsReward{
+		Method: "oidc", Enabled: false, Points: 66, ExpireDays: 9,
+	}, persistedOIDC)
+
+	// 已关闭的存量规则：再次启用、改积分、清零都拒绝；相同 disabled 值可重复保存
+	for _, body := range []string{
+		`{"rules":[{"method":"oidc","enabled":true,"points":66,"expire_days":9}]}`,
+		`{"rules":[{"method":"oidc","enabled":false,"points":67,"expire_days":9}]}`,
+		`{"rules":[{"method":"oidc","enabled":false,"points":0,"expire_days":0}]}`,
+	} {
+		w = putJSON(t, UpdateRegistrationRewards, body, nil)
+		require.Contains(t, w.Body.String(), `"success":false`, body)
+	}
+	w = putJSON(t, UpdateRegistrationRewards,
+		`{"rules":[{"method":"oidc","enabled":false,"points":66,"expire_days":9}]}`, nil)
+	require.Contains(t, w.Body.String(), `"success":true`, w.Body.String())
+
+	// 全局注册关闭时同样允许关闭存量已启用规则
+	common.RegisterEnabled = false
+	require.NoError(t, model.UpdateOption("points_setting.register_rewards",
+		`[{"method":"oidc","enabled":true,"points":66,"expire_days":9}]`))
+	w = putJSON(t, UpdateRegistrationRewards,
+		`{"rules":[{"method":"oidc","enabled":false,"points":66,"expire_days":9}]}`, nil)
+	require.Contains(t, w.Body.String(), `"success":true`, w.Body.String())
 }
 
 func TestRegistrationRewards_PUTValidationErrors(t *testing.T) {

@@ -19,6 +19,8 @@ type OptionAudit struct {
 	RequestID string
 	Action    string
 	Summary   string
+	// AlwaysLog 为 true 时，即使写入值与旧值相同也记录一条变更（每次成功写入都留痕）。
+	AlwaysLog bool
 }
 
 type optionAuditChange struct {
@@ -64,6 +66,19 @@ func (audit OptionAudit) log(before, after map[string]string) (*Log, error) {
 			depth = 2
 		}
 		diffOption(key, nil, optionAuditValue(oldRaw, oldExists), optionAuditValue(newRaw, newExists), oldExists, newExists, depth, add)
+	}
+	if total == 0 && audit.AlwaysLog {
+		for _, key := range keys {
+			oldRaw, oldExists := before[key]
+			newRaw, newExists := after[key]
+			add(optionAuditChange{
+				Key:          key,
+				Before:       optionAuditValue(oldRaw, oldExists),
+				After:        optionAuditValue(newRaw, newExists),
+				BeforeExists: oldExists,
+				AfterExists:  newExists,
+			})
+		}
 	}
 	if total == 0 {
 		return nil, nil

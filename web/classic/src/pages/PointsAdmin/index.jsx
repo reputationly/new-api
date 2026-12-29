@@ -1,5 +1,14 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Banner, Card, Spin, Tabs, Tag, Typography } from '@douyinfe/semi-ui';
+import {
+  Banner,
+  Button,
+  Card,
+  Space,
+  Spin,
+  Tabs,
+  Tag,
+  Typography,
+} from '@douyinfe/semi-ui';
 import { useTranslation } from 'react-i18next';
 import { Navigate, useSearchParams } from 'react-router-dom';
 import { API } from '../../helpers';
@@ -12,6 +21,8 @@ import SettingsPoints from '../Setting/Operation/SettingsPoints';
 import SettingsCheckin from '../Setting/Operation/SettingsCheckin';
 import ChannelPointsRewards from '../Setting/Operation/components/ChannelPointsRewards';
 import RegisterRewardsPanel from './RegisterRewardsPanel';
+
+const { Text } = Typography;
 
 export const POINTS_ADMIN_TABS = [
   { key: 'redemption', label: '兑换码' },
@@ -44,6 +55,7 @@ const PointsAdmin = () => {
 
   const loadOptions = useCallback(async () => {
     setOptionsLoading(true);
+    setOptionsError('');
     try {
       const res = await API.get(POINTS_ADMIN_OPTIONS_ENDPOINT);
       const body = res?.data;
@@ -76,6 +88,22 @@ const PointsAdmin = () => {
   );
 
   const pointsEnabled = options['points_setting.enabled'] === true;
+  const pointsStatus = optionsLoading || optionsError ? null : pointsEnabled;
+
+  const renderOptionsError = () => (
+    <Banner
+      type='danger'
+      closeIcon={null}
+      description={
+        <Space>
+          <Text>{optionsError}</Text>
+          <Button size='small' theme='borderless' onClick={loadOptions}>
+            {t('重试')}
+          </Button>
+        </Space>
+      }
+    />
+  );
 
   const tabs = useMemo(
     () => [
@@ -91,7 +119,13 @@ const PointsAdmin = () => {
       {
         key: 'register-rewards',
         label: t('注册积分奖励'),
-        content: <RegisterRewardsPanel />,
+        content: (
+          <RegisterRewardsPanel
+            pointsEnabled={pointsStatus}
+            pointsLoading={optionsLoading}
+            pointsError={!!optionsError}
+          />
+        ),
       },
       {
         key: 'rules',
@@ -99,11 +133,7 @@ const PointsAdmin = () => {
         content: (
           <Card style={{ marginTop: 12 }}>
             {optionsError ? (
-              <Banner
-                type='danger'
-                closeIcon={null}
-                description={optionsError}
-              />
+              renderOptionsError()
             ) : (
               <Spin spinning={optionsLoading}>
                 <SettingsPoints options={options} refresh={loadOptions} />
@@ -118,11 +148,7 @@ const PointsAdmin = () => {
         content: (
           <Card style={{ marginTop: 12 }}>
             {optionsError ? (
-              <Banner
-                type='danger'
-                closeIcon={null}
-                description={optionsError}
-              />
+              renderOptionsError()
             ) : (
               <Spin spinning={optionsLoading}>
                 <SettingsCheckin
@@ -141,11 +167,7 @@ const PointsAdmin = () => {
         content: (
           <div style={{ marginTop: 12 }}>
             {optionsError ? (
-              <Banner
-                type='danger'
-                closeIcon={null}
-                description={optionsError}
-              />
+              renderOptionsError()
             ) : (
               <Spin spinning={optionsLoading}>
                 <ChannelPointsRewards
@@ -165,6 +187,7 @@ const PointsAdmin = () => {
       optionsError,
       optionsLoading,
       pointsEnabled,
+      pointsStatus,
       setTab,
       t,
     ],

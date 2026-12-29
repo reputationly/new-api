@@ -694,11 +694,9 @@ func (user *User) Insert(inviterId int) error {
 			return err
 		}
 	}
-	applyNewUserRegisterGrant(user)
-	// 注册礼分两路配置（QuotaForNewUser 与积分设置），运营可只发其一、都发或都不发。
-	// 积分系统启用时两者都落进积分池，且**必须走 GrantPointsTx 建批次**——
+	// 注册礼由积分设置按注册方式（或渠道规则）决定；必须走 GrantPointsTx 建批次——
 	// 随 Create 一起落库的话这笔余额没有批次，下次 sync 会被当成 surplus。
-	newUserPoints, newUserPointsQuota, pointsChannel, pointsExpireDays := newUserPointsGrantWithExpiry(
+	newUserPoints, newUserPointsQuota, pointsChannel, pointsExpireDays := NewUserPointsGrantForMethod(
 		inviterId, user.RegistrationMethod)
 	user.PointsBalance = 0
 	//user.SetAccessToken(common.GetUUID())
@@ -743,18 +741,12 @@ func (user *User) Insert(inviterId int) error {
 		}
 	}
 
-	if common.QuotaForNewUser > 0 {
-		RecordLog(user.Id, LogTypeSystem, newUserRegisterGrantLogLine())
-	}
-	// 额度与积分各记一条：两者是两个钱包，合成一条反而看不出哪份进了哪边。
-	// 渠道奖励额度通常远高于默认值，日志里必须带上是哪个渠道给的，否则对账时
+	// 渠道奖励金额通常远高于默认值，日志里必须带上是哪个渠道给的，否则对账时
 	// 只看见一个偏大的数字，查不出该记到谁的推广账上。
 	if newUserPoints > 0 {
 		RecordLog(user.Id, LogTypeSystem, newUserPointsLog(newUserPoints, pointsChannel)+
 			PointsExpiryLogSuffix(ExpireAtDays(common.GetTimestamp(), pointsExpireDays)))
 	}
-	// 积分池的入账流水已在事务内由 GrantPointsTx 写过，这里只补积分系统未启用时的现金池那条。
-	recordNewUserCashGrantEntry(user.Id, common.QuotaForNewUser)
 	// 只要存在邀请人就记录邀请关系（aff_count++），与奖励解耦。
 	// 邀请奖励改为被邀请人实名后发放积分（service.GrantKycPoints），此处不再发放任何额度。
 	if inviterId != 0 {
@@ -774,10 +766,9 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 			return err
 		}
 	}
-	applyNewUserRegisterGrant(user)
 	// 注册礼见 Insert 处注释；OAuth 路径同样在调用方事务内走 GrantPointsTx 建批次，
 	// 积分数带给提交后的 FinalizeOAuthUserCreation 记日志
-	newUserPoints, newUserPointsQuota, pointsChannel, pointsExpireDays := newUserPointsGrantWithExpiry(
+	newUserPoints, newUserPointsQuota, pointsChannel, pointsExpireDays := NewUserPointsGrantForMethod(
 		inviterId, user.RegistrationMethod)
 	user.PointsBalance = 0
 	user.newUserPointsGranted = newUserPoints
@@ -817,18 +808,12 @@ func (user *User) FinalizeOAuthUserCreation(inviterId int) {
 		}
 	}
 
-	if common.QuotaForNewUser > 0 {
-		RecordLog(user.Id, LogTypeSystem, newUserRegisterGrantLogLine())
-	}
 	// 用 InsertWithTx 带过来的发放数（user 就是写库时那个实例），与 Insert 路径同源
 	if user.newUserPointsGranted > 0 {
 		RecordLog(user.Id, LogTypeSystem, newUserPointsLog(
 			user.newUserPointsGranted, user.newUserPointsChannel)+
 			PointsExpiryLogSuffix(ExpireAtDays(common.GetTimestamp(), user.newUserPointsExpireDays)))
 	}
-	// 同 Insert 路径：积分池的入账流水已在事务内由 GrantPointsTx 写过，
-	// 这里只补积分系统未启用时的现金池那条。
-	recordNewUserCashGrantEntry(user.Id, common.QuotaForNewUser)
 	// 只要存在邀请人就记录邀请关系（aff_count++），与奖励解耦。
 	// 邀请奖励改为被邀请人实名后发放积分（service.GrantKycPoints），此处不再发放任何额度。
 	if inviterId != 0 {
@@ -1487,78 +1472,16 @@ func RootUserExists() bool {
 	return true
 }
 
-// recordNewUserGrantEntries 为注册礼补记流水（注册额度 + 注册赠分）。
+// grantRegisterPointsTx 在注册事务内发放注册赠分。
 //
-// 两份都是赠送（CashFen=0，不计营收）。幂等键用 userId——一个用户只注册一次。
-// 额度与积分分两条：它们进的是两个钱包，合成一条就看不出哪份落在哪边，
-// 而「现金池里混了多少赠送」正是资金对账要回答的问题。
-//
-// recordNewUserCashGrantEntry 注册礼里**现金池**那一条流水。
-//
-// 积分池的两条（register-quota / register-points）已在注册事务内由 GrantPointsTx
-// 与余额、批次一起写入，这里再写一次会撞唯一键（也因此不能写成 best-effort）。
-// 积分系统未启用时注册礼仍进现金池（applyNewUserRegisterGrant），那条保持提交后补记。
-func recordNewUserCashGrantEntry(userId int, quotaGranted int) {
-	if quotaGranted <= 0 {
-		return
-	}
-	account := newUserRegisterGrantAccount()
-	if account != FundAccountCash {
-		return
-	}
-	RecordFundEntry(&FundEntry{
-		UserId:     userId,
-		Account:    account,
-		Kind:       FundKindGift,
-		QuotaDelta: int64(quotaGranted),
-		CashFen:    0,
-		Source:     FundSourceRegister,
-		RefType:    FundRefUser,
-		RefId:      fmt.Sprintf("register-quota:%d", userId),
-	})
-}
-
-// newUserPointsGrantWithExpiry 返回注册赠分及其到期天数。
-//
-// 命中渠道规则或按注册方式规则时用该规则自己的 ExpireDays（0 就是永不过期，
-// 不回落默认值——0 一律表示永不过期，这是全局无二义约定），旧全局兜底用
-// NewUserExpireDays。
-func newUserPointsGrantWithExpiry(inviterId int, method string) (points, quota int, channel string, expireDays int) {
-	return NewUserPointsGrantForMethod(inviterId, method)
-}
-
-// grantRegisterPointsTx 在注册事务内发放注册礼的两笔积分。
-//
-// 两笔分别对应历史口径的两条流水：QuotaForNewUser 折入的部分（register-quota）
-// 与注册赠分（register-points，命中渠道规则或按注册方式规则时改用规则额度）。它们进的是
-// 同一个积分池，所以各自建一条批次、各自一条流水——合成一笔就看不出哪份钱是哪个
-// 活动发的，而「渠道奖励发出去多少」正是运营要看的。
+// 命中渠道规则或按注册方式规则时用规则额度；日志在提交后由调用方补记，
+// 批次、余额与流水在这里与事务一起落库。
 func grantRegisterPointsTx(tx *gorm.DB, userId int, points int, pointsQuota int, channel string, expireDays int) error {
 	ps := operation_setting.GetPointsSetting()
 	if !ps.Enabled {
 		return nil
 	}
 	now := common.GetTimestamp()
-
-	if common.QuotaForNewUser > 0 {
-		// 幂等键可能已被「上一个用过同一个 id 的、已被硬删的用户」占着（id 复用）。
-		// PointsUserRefId 会退化成带发放时刻的键，而不是让整个注册失败。
-		refId := PointsUserRefId("register-quota", userId, now, tx)
-		if _, err := GrantPointsTx(tx, PointsGrant{
-			UserId:    userId,
-			Quota:     int64(common.QuotaForNewUser),
-			Source:    FundSourceRegister,
-			RefId:     refId,
-			ExpiresAt: ExpireAtDays(now, ps.NewUserExpireDays),
-			Now:       now,
-			Fund: FundEntry{
-				Kind: FundKindGift, Source: FundSourceRegister,
-				RefType: FundRefUser, RefId: refId,
-			},
-		}); err != nil {
-			return err
-		}
-	}
 
 	if points > 0 && pointsQuota > 0 {
 		refId := PointsUserRefId("register-points", userId, now, tx)
@@ -1578,59 +1501,6 @@ func grantRegisterPointsTx(tx *gorm.DB, userId int, points int, pointsQuota int,
 		}
 	}
 	return nil
-}
-
-// applyNewUserRegisterGrant 决定注册礼落到哪个钱包。
-//
-// 赠送一律走积分池：发进 User.Quota（现金池）会让资金对账的「真实入账」虚高，
-// 与签到、兑换码已收敛的口径一致。
-//
-// 积分系统未启用时保持原样发额度——那种部署里整个赠送体系不存在，
-// 收敛过去等于把注册礼作废（积分不可用），与签到/兑换码的降级逻辑同理。
-//
-// 积分系统启用时这里**只**做「不发额度」的决定：积分那部分必须由 grantRegisterPointsTx
-// 走 GrantPointsTx 建批次。随 Create 一起落库会让这笔余额没有批次，下次 sync 直接
-// 表现为 surplus（用户凭空多分）。
-func applyNewUserRegisterGrant(user *User) {
-	if common.QuotaForNewUser <= 0 {
-		return
-	}
-	if operation_setting.GetPointsSetting().Enabled {
-		return
-	}
-	user.Quota = common.QuotaForNewUser
-}
-
-// newUserRegisterGrantAccount 注册礼额度实际落到的账户，供流水记账取用。
-func newUserRegisterGrantAccount() string {
-	if operation_setting.GetPointsSetting().Enabled {
-		return FundAccountPoints
-	}
-	return FundAccountCash
-}
-
-// newUserRegisterGrantLogLine 注册礼的日志文案（含有效期后缀），两条注册路径共用。
-//
-// 有效期只在**积分系统启用时**才该出现：关闭时这笔进的是现金余额
-// （applyNewUserRegisterGrant），根本不会过期，写上「有效期至 MM-DD」会让人
-// 误以为它也会作废。
-func newUserRegisterGrantLogLine() string {
-	line := newUserRegisterGrantLog()
-	ps := operation_setting.GetPointsSetting()
-	if !ps.Enabled {
-		return line
-	}
-	return line + PointsExpiryLogSuffix(ExpireAtDays(common.GetTimestamp(), ps.NewUserExpireDays))
-}
-
-// newUserRegisterGrantLog 注册礼的日志文案，口径跟随实际落点：
-// 进积分池就按积分数展示，进现金池才按额度展示。两者数字量级差约 685 倍，
-// 用错口径会让运营在日志里看到一个完全对不上的数。
-func newUserRegisterGrantLog() string {
-	if operation_setting.GetPointsSetting().Enabled {
-		return fmt.Sprintf("新用户注册赠送 %d 积分", common.QuotaToPoints(common.QuotaForNewUser))
-	}
-	return fmt.Sprintf("新用户注册赠送 %s", logger.LogQuota(common.QuotaForNewUser))
 }
 
 // closeFundAccountTx 账户硬删除时冲销其余额，保持资金对账自洽（见 FundKindClosed）。

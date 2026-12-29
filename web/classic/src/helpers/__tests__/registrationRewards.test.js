@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   buildRegistrationDrafts,
   buildRegistrationRulesPayload,
+  canDisableClosedRegistrationRule,
   countRegistrationMethods,
   getRegistrationDraft,
+  isClosedRegistrationPendingDisable,
   normalizeRegisterRule,
   normalizeRegistrationRewards,
   registrationDraftsKey,
@@ -38,6 +40,15 @@ const closedGithub = {
   open: false,
   reason: 'method_disabled',
   rule: { enabled: true, points: 50, expire_days: 10 },
+};
+
+const closedDiscord = {
+  method: 'discord',
+  name: 'Discord',
+  kind: 'builtin_oauth',
+  open: false,
+  reason: 'method_disabled',
+  rule: { enabled: false, points: 0, expire_days: 0 },
 };
 
 describe('normalizeRegisterRule / normalizeRegistrationRewards', () => {
@@ -202,17 +213,69 @@ describe('注册奖励草稿与校验', () => {
 });
 
 describe('保存 payload', () => {
-  it('只提交开放中的方法（关闭行交给后端保留）', () => {
-    const methods = [openPassword, openCustom, closedGithub];
+  it('canDisableClosedRegistrationRule 只允许关闭已启用的存量规则', () => {
+    expect(canDisableClosedRegistrationRule(closedGithub)).toBe(true);
+    expect(canDisableClosedRegistrationRule(closedDiscord)).toBe(false);
+    expect(canDisableClosedRegistrationRule(openCustom)).toBe(false);
+  });
+
+  it('识别关闭行的待停用草稿', () => {
+    const drafts = buildRegistrationDrafts([closedGithub, closedDiscord]);
+    expect(isClosedRegistrationPendingDisable(closedGithub, drafts)).toBe(
+      false,
+    );
+    expect(
+      isClosedRegistrationPendingDisable(closedGithub, {
+        ...drafts,
+        github: { ...drafts.github, enabled: false },
+      }),
+    ).toBe(true);
+    expect(
+      isClosedRegistrationPendingDisable(closedDiscord, {
+        ...drafts,
+        discord: { ...drafts.discord, enabled: true },
+      }),
+    ).toBe(false);
+  });
+
+  it('提交开放方法与待停用的关闭行；关闭行按原始值停用', () => {
+    const methods = [openPassword, openCustom, closedGithub, closedDiscord];
     const drafts = {
       password: { enabled: true, points: 50, expire_days: 0 },
       'custom:12': { enabled: true, points: 100, expire_days: 30 },
+      // 关闭行草稿里的数值即使被改过，也不能带进 payload
       github: { enabled: false, points: 0, expire_days: 0 },
+      discord: { enabled: false, points: 0, expire_days: 0 },
     };
     expect(buildRegistrationRulesPayload(methods, drafts)).toEqual([
       { method: 'password', enabled: true, points: 50, expire_days: 0 },
       { method: 'custom:12', enabled: true, points: 100, expire_days: 30 },
+      { method: 'github', enabled: false, points: 50, expire_days: 10 },
     ]);
+  });
+
+  it('未改动的关闭行、没有启用存量规则的关闭行都不提交', () => {
+    const methods = [openPassword, closedGithub, closedDiscord];
+    const drafts = buildRegistrationDrafts(methods);
+    expect(buildRegistrationRulesPayload(methods, drafts)).toEqual([
+      { method: 'password', enabled: false, points: 0, expire_days: 0 },
+    ]);
+  });
+
+  it('脏检查纳入关闭行待停用状态', () => {
+    const methods = [openPassword, closedGithub];
+    const baseline = buildRegistrationDrafts(methods);
+    const pendingDisable = {
+      ...baseline,
+      github: { ...baseline.github, enabled: false },
+    };
+    expect(registrationDraftsKey(methods, pendingDisable)).not.toBe(
+      registrationDraftsKey(methods, baseline),
+    );
+    // 撤销更改恢复 baseline 后不再有变化
+    expect(registrationDraftsKey(methods, structuredClone(baseline))).toBe(
+      registrationDraftsKey(methods, baseline),
+    );
   });
 
   it('脏检查基于实际提交的 payload', () => {

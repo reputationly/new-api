@@ -70,12 +70,6 @@ func NewUserPointsGrantForMethod(inviterId int, method string) (points int, quot
 	return 0, 0, "", 0
 }
 
-// NewUserPointsGrant 兼容旧调用：视为无注册方式的内部调用（走旧全局兜底）。
-func NewUserPointsGrant(inviterId int) (points int, quota int, channel string) {
-	points, quota, channel, _ = NewUserPointsGrantForMethod(inviterId, "")
-	return
-}
-
 // newUserPointsLog 拼注册赠分的日志文案。命中渠道奖励时带上渠道名——渠道奖励额度
 // 通常远高于默认值，不标注的话对账时只看见一个偏大的数字，查不出该记到谁的推广账上。
 //

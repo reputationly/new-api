@@ -17,8 +17,11 @@ import { POINTS_ADMIN_REGISTRATION_REWARDS_ENDPOINT } from '../../helpers/points
 import {
   buildRegistrationDrafts,
   buildRegistrationRulesPayload,
+  canDisableClosedRegistrationRule,
   countRegistrationMethods,
   getRegistrationDraft,
+  isClosedRegistrationPendingDisable,
+  normalizeRegisterRule,
   normalizeRegistrationRewards,
   registrationDraftsKey,
   validateRegistrationRules,
@@ -56,7 +59,11 @@ function methodHint(method, t) {
   return method.method;
 }
 
-export default function RegisterRewardsPanel() {
+export default function RegisterRewardsPanel({
+  pointsEnabled = null,
+  pointsLoading = false,
+  pointsError = false,
+}) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
@@ -110,14 +117,36 @@ export default function RegisterRewardsPanel() {
   const counts = useMemo(() => countRegistrationMethods(methods), [methods]);
 
   const updateDraft = useCallback((method, patch) => {
-    if (!method.open) return;
-    setDrafts((prev) => ({
-      ...prev,
-      [method.method]: {
-        ...getRegistrationDraft(method, prev),
-        ...patch,
-      },
-    }));
+    if (!method || !method.method) return;
+    if (method.open) {
+      setDrafts((prev) => ({
+        ...prev,
+        [method.method]: {
+          ...getRegistrationDraft(method, prev),
+          ...patch,
+        },
+      }));
+      return;
+    }
+    // 关闭行只允许把已启用的存量规则关闭：不能开启，也不能改数值。
+    if (!canDisableClosedRegistrationRule(method)) return;
+    const patchKeys = Object.keys(patch || {});
+    if (
+      patchKeys.length !== 1 ||
+      patchKeys[0] !== 'enabled' ||
+      patch.enabled !== false
+    ) {
+      return;
+    }
+    setDrafts((prev) => {
+      const current = getRegistrationDraft(method, prev);
+      const stored = normalizeRegisterRule(method.rule);
+      if (!stored.enabled || current.enabled !== stored.enabled) return prev;
+      return {
+        ...prev,
+        [method.method]: { ...stored, enabled: false },
+      };
+    });
   }, []);
 
   const onReset = useCallback(() => {
@@ -214,12 +243,17 @@ export default function RegisterRewardsPanel() {
         width: 250,
         render: (_, method) => {
           const draft = getRegistrationDraft(method, drafts);
+          const closedCanDisable =
+            !method.open &&
+            canDisableClosedRegistrationRule(method) &&
+            draft.enabled;
+          const switchDisabled = saving || (!method.open && !closedCanDisable);
           return (
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Switch
                 checked={draft.enabled}
-                disabled={!method.open || saving}
-                style={{ opacity: method.open ? 1 : 0.45 }}
+                disabled={switchDisabled}
+                style={{ opacity: switchDisabled ? 0.45 : 1 }}
                 aria-label={`${method.name} ${t('注册赠分开关')}`}
                 onChange={(checked) =>
                   updateDraft(method, { enabled: checked })
@@ -268,18 +302,23 @@ export default function RegisterRewardsPanel() {
         width: 190,
         render: (_, method) => {
           if (!method.open) {
-            const hasStoredRule =
-              method.rule && method.rule.enabled && method.rule.points > 0;
+            const storedRule = normalizeRegisterRule(method.rule);
+            const pendingDisable = isClosedRegistrationPendingDisable(
+              method,
+              drafts,
+            );
             return (
               <div>
-                <Tag color='grey' shape='circle'>
-                  {t('未开放')}
+                <Tag color={pendingDisable ? 'orange' : 'grey'} shape='circle'>
+                  {pendingDisable ? t('待停用') : t('未开放')}
                 </Tag>
                 <div>
                   <Text type='tertiary' size='small'>
-                    {hasStoredRule
-                      ? t('入口未开放，已保留原有规则')
-                      : t('入口开放后才能配置')}
+                    {pendingDisable
+                      ? t('入口未开放，保存后停止赠分')
+                      : storedRule.enabled
+                        ? t('入口未开放，已保留原有规则')
+                        : t('入口开放后才能配置')}
                   </Text>
                 </div>
               </div>
@@ -289,16 +328,60 @@ export default function RegisterRewardsPanel() {
           if (draft.enabled) {
             const complete =
               Number.isFinite(Number(draft.points)) && Number(draft.points) > 0;
+            if (!complete) {
+              return (
+                <div>
+                  <Tag color='orange' shape='circle'>
+                    {t('待完善')}
+                  </Tag>
+                  <div>
+                    <Text type='tertiary' size='small'>
+                      {t('开启时赠送积分需大于 0')}
+                    </Text>
+                  </div>
+                </div>
+              );
+            }
+            if (pointsEnabled === false) {
+              return (
+                <div>
+                  <Tag color='orange' shape='circle'>
+                    {t('暂不发放')}
+                  </Tag>
+                  <div>
+                    <Text type='tertiary' size='small'>
+                      {t('积分系统未启用，暂不发放')}
+                    </Text>
+                  </div>
+                </div>
+              );
+            }
+            if (pointsEnabled === true) {
+              return (
+                <div>
+                  <Tag color='green' shape='circle'>
+                    {t('已生效')}
+                  </Tag>
+                  <div>
+                    <Text type='tertiary' size='small'>
+                      {t('注册成功后发放')}
+                    </Text>
+                  </div>
+                </div>
+              );
+            }
             return (
               <div>
-                <Tag color={complete ? 'green' : 'orange'} shape='circle'>
-                  {complete ? t('已生效') : t('待完善')}
+                <Tag color='grey' shape='circle'>
+                  {t('待确认')}
                 </Tag>
                 <div>
                   <Text type='tertiary' size='small'>
-                    {complete
-                      ? t('注册成功后发放')
-                      : t('开启时赠送积分需大于 0')}
+                    {pointsLoading
+                      ? t('积分系统状态加载中')
+                      : pointsError
+                        ? t('积分系统状态加载失败，暂无法确认是否发放')
+                        : t('积分系统状态未知，暂无法确认是否发放')}
                   </Text>
                 </div>
               </div>
@@ -319,7 +402,7 @@ export default function RegisterRewardsPanel() {
         },
       },
     ],
-    [drafts, saving, t, updateDraft],
+    [drafts, pointsEnabled, pointsError, pointsLoading, saving, t, updateDraft],
   );
 
   return (
@@ -332,7 +415,7 @@ export default function RegisterRewardsPanel() {
             </Typography.Title>
             <Text type='tertiary' size='small'>
               {t(
-                '按新用户实际使用的注册入口发放积分；未开放的注册入口不能开启或修改奖励。',
+                '按新用户实际使用的注册入口发放积分；未开放的注册入口不能开启或修改数值奖励，但可关闭已启用的存量奖励。',
               )}
             </Text>
           </div>
@@ -351,12 +434,12 @@ export default function RegisterRewardsPanel() {
             <div className='text-xs leading-6'>
               <div>
                 {t(
-                  '列表会自动跟随注册方式配置。入口开放状态来自「系统设置 → 登录注册」与自定义 OAuth；新增 OAuth 提供商会自动出现在这里。',
+                  '列表会自动跟随注册方式配置。入口开放状态来自「系统设置 → 登录注册」与自定义 OAuth；新增 OAuth 提供商会自动出现在这里，默认不赠送积分。',
                 )}
               </div>
               <div>
                 {t(
-                  '入口关闭时该行置灰，不能开启或修改；已有规则会保留，重新开放后恢复。注册入口开关由超级管理员在登录注册 / OAuth 配置中维护。',
+                  '入口关闭时该行置灰：不能开启，也不能修改赠送积分与有效期；已启用的存量奖励可以在这里关闭，保存后停止发放。其他存量规则会保留，重新开放后恢复。注册入口开关由超级管理员在登录注册 / OAuth 配置中维护。',
                 )}
               </div>
               <div>
@@ -374,7 +457,7 @@ export default function RegisterRewardsPanel() {
             type='warning'
             closeIcon={null}
             description={t(
-              '全站注册已关闭：所有注册入口当前都不可用，重新开启全站注册后才能配置注册奖励。',
+              '全站注册已关闭：所有注册入口当前都不可用。重新开启全站注册后才能新配置或开启奖励；已启用的存量奖励仍可在这里关闭。',
             )}
             style={{ marginBottom: 16 }}
           />
@@ -404,14 +487,16 @@ export default function RegisterRewardsPanel() {
           size='middle'
           loading={loading}
           scroll={{ x: 'max-content' }}
-          onRow={(record) =>
-            record?.open
-              ? {}
-              : {
-                  'aria-disabled': true,
-                  style: { backgroundColor: 'var(--semi-color-fill-0)' },
-                }
-          }
+          onRow={(record) => {
+            if (record?.open) return {};
+            const draft = getRegistrationDraft(record, drafts);
+            const canClose =
+              canDisableClosedRegistrationRule(record) && draft.enabled;
+            return {
+              'aria-disabled': !canClose,
+              style: { backgroundColor: 'var(--semi-color-fill-0)' },
+            };
+          }}
           empty={<Empty description={t('暂无可配置的注册方式')} />}
         />
 
@@ -425,7 +510,7 @@ export default function RegisterRewardsPanel() {
           }}
         >
           <Text type='tertiary' size='small'>
-            {t('新增内置或自定义 OAuth 提供商会自动列入本表')}
+            {t('新增内置或自定义 OAuth 提供商会自动列入本表，默认不赠送积分')}
           </Text>
           <Text type='tertiary' size='small'>
             {t('注册入口已开放 {{open}} / {{total}}', {

@@ -44,9 +44,6 @@ func TestRegisterPasswordPath_SetsMethodAndAppliesMethodReward(t *testing.T) {
 	origEmailVerification := common.EmailVerificationEnabled
 	common.EmailVerificationEnabled = false
 	t.Cleanup(func() { common.EmailVerificationEnabled = origEmailVerification })
-	origQuotaForNewUser := common.QuotaForNewUser
-	common.QuotaForNewUser = 0
-	t.Cleanup(func() { common.QuotaForNewUser = origQuotaForNewUser })
 
 	rec := callRegister(t, `{"username":"method_pw_user","password":"password123"}`)
 	require.Contains(t, rec.Body.String(), `"success":true`, rec.Body.String())
@@ -70,9 +67,6 @@ func TestFindOrCreateOAuthUser_CustomProviderSetsStableMethod(t *testing.T) {
 	})
 	backupPointsAdminGlobalFlags(t)
 	common.RegisterEnabled = true
-	origQuotaForNewUser := common.QuotaForNewUser
-	common.QuotaForNewUser = 0
-	t.Cleanup(func() { common.QuotaForNewUser = origQuotaForNewUser })
 
 	providerConfig := &model.CustomOAuthProvider{
 		Id:       12,

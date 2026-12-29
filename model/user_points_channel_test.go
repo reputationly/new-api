@@ -31,7 +31,7 @@ func TestNewUserPointsGrant_NoInviter_UsesDefault(t *testing.T) {
 		}
 	})
 
-	points, quota, channel := NewUserPointsGrant(0)
+	points, quota, channel, _ := NewUserPointsGrantForMethod(0, "")
 	require.Equal(t, 100, points)
 	require.Greater(t, quota, 0)
 	require.Empty(t, channel, "无邀请人不该带渠道标记")
@@ -46,7 +46,7 @@ func TestNewUserPointsGrant_ChannelOverrides(t *testing.T) {
 		}
 	})
 
-	points, _, channel := NewUserPointsGrant(7)
+	points, _, channel, _ := NewUserPointsGrantForMethod(7, "")
 	require.Equal(t, 500, points)
 	require.Equal(t, "渠道A", channel)
 }
@@ -60,7 +60,7 @@ func TestNewUserPointsGrant_UnmatchedInviterUsesDefault(t *testing.T) {
 		}
 	})
 
-	points, _, channel := NewUserPointsGrant(8)
+	points, _, channel, _ := NewUserPointsGrantForMethod(8, "")
 	require.Equal(t, 100, points, "不在配置里的邀请人走默认值")
 	require.Empty(t, channel)
 }
@@ -75,7 +75,7 @@ func TestNewUserPointsGrant_ChannelZeroMeansNoGrant(t *testing.T) {
 		}
 	})
 
-	points, quota, channel := NewUserPointsGrant(7)
+	points, quota, channel, _ := NewUserPointsGrantForMethod(7, "")
 	require.Zero(t, points, "覆盖成 0 必须是不送，而不是回落到 NewUserPoints")
 	require.Zero(t, quota)
 	require.Empty(t, channel)
@@ -90,7 +90,7 @@ func TestNewUserPointsGrant_DisabledRuleFallsBack(t *testing.T) {
 		}
 	})
 
-	points, _, channel := NewUserPointsGrant(7)
+	points, _, channel, _ := NewUserPointsGrantForMethod(7, "")
 	require.Equal(t, 100, points, "停用的规则等同未配置，完全退回默认行为")
 	require.Empty(t, channel)
 }
@@ -105,7 +105,7 @@ func TestNewUserPointsGrant_MasterSwitchOffBlocksChannel(t *testing.T) {
 		}
 	})
 
-	points, quota, _ := NewUserPointsGrant(7)
+	points, quota, _, _ := NewUserPointsGrantForMethod(7, "")
 	require.Zero(t, points)
 	require.Zero(t, quota)
 }
@@ -120,7 +120,7 @@ func TestNewUserPointsGrant_ChannelLabelFallsBackToUsername(t *testing.T) {
 		}
 	})
 
-	_, _, channel := NewUserPointsGrant(7)
+	_, _, channel, _ := NewUserPointsGrantForMethod(7, "")
 	require.Equal(t, "reseller_a", channel)
 }
 
