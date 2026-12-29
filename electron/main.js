@@ -255,7 +255,9 @@ function startServer() {
     }
 
     // 生产模式：启动二进制服务器
-    const env = { ...process.env, PORT: PORT.toString() };
+    // The embedded UI is served over plain HTTP on 127.0.0.1, so the session
+    // cookie must not be marked Secure.
+    const env = { ...process.env, PORT: PORT.toString(), SESSION_COOKIE_SECURE: 'false' };
 
     if (!fs.existsSync(dataDir)) {
       fs.mkdirSync(dataDir, { recursive: true });

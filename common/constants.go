@@ -83,13 +83,19 @@ var CryptoSecret = uuid.New().String()
 // Passkey/安全验证这些地方调用,普通带鉴权的请求只读不写(见 middleware/auth.go 的
 // authHelper),cookie 不会因为在用而续期。所以这个值就是一次登录能连续用多久。
 //
-// 取 23 小时而不是整 24:每天同一时段上班的人,今天登录的会话到明天同一时刻恰好还没
-// 过期的话,会在当天工作中途断掉;差一小时就能保证「每天开工时重新登录一次」,断点落在
-// 人不在的时候。
+// 取 6 天 23 小时(而不是整天):每天同一时段上班的人,整 7 天会让上周登录的会话在
+// 本周同一时刻恰好还没过期,于是断在当天工作中途;差一小时就能保证「每周开工时重新
+// 登录一次」,断点落在人不在的时候。注意每次请求都会回库校验用户状态/角色/分组
+// (见 middleware/auth.go 的 authHelper),会话变长不会让权限变更延迟生效。
 //
 // 定义在 common 而不是各自写死:main.go 的 session store 与 router/mobile-router.go 的
 // 「桌面版偏好」cookie 必须一致(偏好不该比登录态活得久),分开写迟早会漂。
-const SessionMaxAgeSeconds = 23 * 3600
+const SessionMaxAgeSeconds = 7*24*3600 - 3600
+
+// SessionCookieSecure 登录会话与「桌面版偏好」cookie 是否带 Secure 属性(只经 HTTPS 发送)。
+// 生产链路是 ELB 终止 TLS → WAF → BMS,浏览器侧始终走 HTTPS,所以默认开启;
+// 本地 HTTP 调试或 HTTP e2e 可通过 SESSION_COOKIE_SECURE=false 关闭。
+var SessionCookieSecure = true
 
 var OptionMap map[string]string
 var OptionMapRWMutex sync.RWMutex

@@ -50,6 +50,7 @@ services:
       - SHUTDOWN_TIMEOUT=${SHUTDOWN_TIMEOUT:-8}
       - TRUSTED_PROXY_CIDR=${TRUSTED_PROXY_CIDR}  # 反向代理子网，用于从X-Forwarded-For取真实IP (Trusted proxy CIDR for real IP extraction)
       - SESSION_SECRET=${SESSION_SECRET}  # 多机部署时设置，必须修改这个随机字符串！！ （multi-node deployment, set this to a random string!!!!!!!）
+      - SESSION_COOKIE_SECURE=${SESSION_COOKIE_SECURE:-true}  # Cookie Secure 属性，生产 HTTPS 保持 true；仅 HTTP 调试设 false
       # 在线升级（Watchtower）：下面两个值必须跟 watchtower 服务里的 WATCHTOWER_HTTP_API_TOKEN 一致
       - WATCHTOWER_API_TOKEN=${WATCHTOWER_API_TOKEN:-CHANGE_ME_TO_RANDOM_TOKEN}
       - WATCHTOWER_API_URL=http://watchtower:8080

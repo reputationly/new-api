@@ -21,6 +21,7 @@ cd "$E2E"   # 后端会在工作目录下写 logs/，别写进仓库
 env PORT=3300 \
   SQLITE_PATH="$E2E/e2e.db" \
   SESSION_SECRET=e2e-session-secret \
+  SESSION_COOKIE_SECURE=false \
   CRITICAL_RATE_LIMIT_ENABLE=false \
   GLOBAL_API_RATE_LIMIT_ENABLE=false \
   GLOBAL_WEB_RATE_LIMIT_ENABLE=false \

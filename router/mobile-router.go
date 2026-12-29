@@ -58,10 +58,10 @@ func rememberDesktopPreference(c *gin.Context) {
 	switch c.Query(desktopPreferenceParam) {
 	case "1":
 		c.SetSameSite(http.SameSiteLaxMode)
-		c.SetCookie(desktopPreferenceCookie, "1", desktopPreferenceMaxAge, "/", "", false, false)
+		c.SetCookie(desktopPreferenceCookie, "1", desktopPreferenceMaxAge, "/", "", common.SessionCookieSecure, false)
 	case "0":
 		c.SetSameSite(http.SameSiteLaxMode)
-		c.SetCookie(desktopPreferenceCookie, "", -1, "/", "", false, false)
+		c.SetCookie(desktopPreferenceCookie, "", -1, "/", "", common.SessionCookieSecure, false)
 	}
 }
 

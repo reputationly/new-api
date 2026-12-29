@@ -61,6 +61,7 @@ func InitEnv() {
 			SessionSecret = ss
 		}
 	}
+	SessionCookieSecure = GetEnvOrDefaultBool("SESSION_COOKIE_SECURE", true)
 	if os.Getenv("CRYPTO_SECRET") != "" {
 		CryptoSecret = os.Getenv("CRYPTO_SECRET")
 	} else {
