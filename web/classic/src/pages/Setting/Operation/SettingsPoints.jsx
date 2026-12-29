@@ -18,7 +18,7 @@ import {
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 import { quotaPerPointHintText } from '../../../helpers/quota';
-import ChannelPointsRewards from './components/ChannelPointsRewards';
+import { POINTS_ADMIN_OPTIONS_ENDPOINT } from '../../../helpers/pointsAdmin';
 
 export default function SettingsPoints(props) {
   const { t } = useTranslation();
@@ -27,13 +27,10 @@ export default function SettingsPoints(props) {
   const [inputs, setInputs] = useState({
     'points_setting.enabled': false,
     'points_setting.require_kyc': true,
-    // 0 = 自动；实际显示的是 /api/option/ 下发的后端值
+    // 0 = 自动；实际显示的是 /api/points/admin/options 下发的后端值
     'points_setting.quota_per_point': 0,
     'points_setting.kyc_verified_points': 0,
     'points_setting.kyc_inviter_points': 0,
-    'points_setting.new_user_points': 0,
-    // 有效期（天）：0 = 永不过期。改配置只影响之后的发放，已发批次的到期时刻在发放时已固化。
-    'points_setting.new_user_expire_days': 0,
     'points_setting.kyc_verified_expire_days': 0,
     'points_setting.kyc_inviter_expire_days': 0,
     'points_setting.enabled_channels': [],
@@ -97,7 +94,7 @@ export default function SettingsPoints(props) {
       // 表现为点了保存、提示成功、配置却没变。
       const raw = inputs[item.key];
       const value = Array.isArray(raw) ? JSON.stringify(raw) : String(raw);
-      return API.put('/api/option/', {
+      return API.put(POINTS_ADMIN_OPTIONS_ENDPOINT, {
         key: item.key,
         value,
       });
@@ -105,13 +102,19 @@ export default function SettingsPoints(props) {
     setLoading(true);
     Promise.all(requestQueue)
       .then((res) => {
-        if (res.includes(undefined))
-          return showError(t('部分保存失败，请重试'));
+        const failures = (res || []).filter((r) => !r?.data?.success);
+        if (failures.length > 0) {
+          failures.forEach((r) =>
+            showError(r?.data?.message || t('部分保存失败，请重试')),
+          );
+          return;
+        }
         showSuccess(t('保存成功'));
-        props.refresh();
+        setInputsRow(structuredClone(inputs));
+        props.refresh?.();
       })
-      .catch(() => {
-        showError(t('保存失败，请重试'));
+      .catch((error) => {
+        showError(error?.response?.data?.message || t('保存失败，请重试'));
       })
       .finally(() => {
         setLoading(false);
@@ -124,11 +127,16 @@ export default function SettingsPoints(props) {
       if (Object.keys(inputs).includes(key)) {
         // 数组字段存的是 JSON 串，直接塞给 Select 会渲染成一个字符串选项
         if (Array.isArray(inputs[key])) {
-          try {
-            const parsed = JSON.parse(props.options[key] || '[]');
-            currentInputs[key] = Array.isArray(parsed) ? parsed : [];
-          } catch {
-            currentInputs[key] = [];
+          const raw = props.options[key];
+          if (Array.isArray(raw)) {
+            currentInputs[key] = raw;
+          } else {
+            try {
+              const parsed = JSON.parse(raw || '[]');
+              currentInputs[key] = Array.isArray(parsed) ? parsed : [];
+            } catch {
+              currentInputs[key] = [];
+            }
           }
           continue;
         }
@@ -137,9 +145,7 @@ export default function SettingsPoints(props) {
     }
     setInputs((prev) => ({ ...prev, ...currentInputs }));
     setInputsRow(structuredClone({ ...inputs, ...currentInputs }));
-    if (refForm.current) {
-      refForm.current.setValues({ ...inputs, ...currentInputs });
-    }
+    refForm.current?.setValues({ ...inputs, ...currentInputs });
   }, [props.options]);
 
   return (
@@ -158,6 +164,15 @@ export default function SettingsPoints(props) {
               )}
               style={{ marginBottom: 16 }}
             />
+            <Typography.Text
+              type='tertiary'
+              size='small'
+              style={{ display: 'block', marginBottom: 16 }}
+            >
+              {t(
+                '新用户注册奖励已移至「注册积分奖励」页签，渠道积分奖励已移至「渠道积分奖励」页签。',
+              )}
+            </Typography.Text>
             <Row gutter={16}>
               <Col xs={24} sm={12} md={8} lg={8} xl={8}>
                 <Form.Switch
@@ -198,16 +213,6 @@ export default function SettingsPoints(props) {
             <Row gutter={16}>
               <Col xs={24} sm={12} md={8} lg={8} xl={8}>
                 <Form.InputNumber
-                  field={'points_setting.new_user_points'}
-                  label={t('新用户注册赠送积分')}
-                  extraText={t('0 = 关闭；注册即到账，不受实名开关约束')}
-                  onChange={handleFieldChange('points_setting.new_user_points')}
-                  min={0}
-                  disabled={!inputs['points_setting.enabled']}
-                />
-              </Col>
-              <Col xs={24} sm={12} md={8} lg={8} xl={8}>
-                <Form.InputNumber
                   field={'points_setting.kyc_verified_points'}
                   label={t('实名认证赠送积分(本人)')}
                   extraText={t('0 = 关闭')}
@@ -231,11 +236,10 @@ export default function SettingsPoints(props) {
                 />
               </Col>
             </Row>
-            {/* 有效期与上面三个赠送额一一对应。0 一律表示永不过期（不是「继承默认」），
+            {/* 有效期与上面两个实名赠送额一一对应。0 一律表示永不过期（不是「继承默认」），
                 改配置只影响之后的发放——已发批次的到期时刻在发放时就固化了。 */}
             <Row gutter={16}>
               {[
-                ['points_setting.new_user_expire_days', '注册赠分有效期（天）'],
                 [
                   'points_setting.kyc_verified_expire_days',
                   '实名赠分有效期（天）',
@@ -310,16 +314,6 @@ export default function SettingsPoints(props) {
           </Form.Section>
         </Form>
       </Spin>
-
-      {/*
-        放在积分设置之后、且不在那个 Form 里：它自己管加载与保存（单独一个 JSON
-        option key），塞进上面的 compareObjects 批量提交会把数组当标量比对。
-      */}
-      <ChannelPointsRewards
-        options={props.options}
-        refresh={props.refresh}
-        disabled={!inputs['points_setting.enabled']}
-      />
     </>
   );
 }

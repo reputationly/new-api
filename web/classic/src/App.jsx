@@ -39,7 +39,7 @@ import PasswordResetForm from './components/auth/PasswordResetForm';
 import PasswordResetConfirm from './components/auth/PasswordResetConfirm';
 import Channel from './pages/Channel';
 import Token from './pages/Token';
-import Redemption from './pages/Redemption';
+import PointsAdmin, { LegacyRedemptionRedirect } from './pages/PointsAdmin';
 import TopUp from './pages/TopUp';
 import Log from './pages/Log';
 import Chat from './pages/Chat';
@@ -268,7 +268,15 @@ function App() {
           path='/console/redemption'
           element={
             <AdminRoute>
-              <Redemption />
+              <LegacyRedemptionRedirect />
+            </AdminRoute>
+          }
+        />
+        <Route
+          path='/console/points'
+          element={
+            <AdminRoute>
+              <PointsAdmin />
             </AdminRoute>
           }
         />

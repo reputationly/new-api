@@ -3,6 +3,7 @@ package operation_setting
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -46,6 +47,150 @@ type PointsSetting struct {
 	// ChannelRewards 渠道积分奖励：按**邀请人**覆盖 NewUserPoints。
 	// 用渠道商自己的邀请链接注册的新人拿这里的数，其他人拿 NewUserPoints。
 	ChannelRewards []ChannelPointsReward `json:"channel_rewards"`
+
+	// RegisterRewards 按注册方式配置的新用户奖励规则，覆盖 NewUserPoints。
+	// 非空时完全取代旧的全局 NewUserPoints / NewUserExpireDays；某方式没有条目即不发放。
+	RegisterRewards []RegisterPointsReward `json:"register_rewards"`
+}
+
+// 稳定的注册方式键。存进奖励规则里的必须是这些键（custom 用稳定的 provider id），
+// 不能使用可变的 URL slug 或展示名。
+const (
+	RegisterMethodPassword     = "password"
+	RegisterMethodGitHub       = "github"
+	RegisterMethodDiscord      = "discord"
+	RegisterMethodOIDC         = "oidc"
+	RegisterMethodLinuxDO      = "linuxdo"
+	RegisterMethodWeChat       = "wechat"
+	RegisterMethodCustomPrefix = "custom:"
+)
+
+// RegisterMethodInfo 内置注册方式的方法键与展示名。
+type RegisterMethodInfo struct {
+	Method string
+	Name   string
+}
+
+// 内置注册方式的稳定顺序。Telegram 不在其中：代码里没有 Telegram 新用户创建路径。
+var builtinRegisterMethods = []RegisterMethodInfo{
+	{Method: RegisterMethodPassword, Name: "邮箱 / 密码注册"},
+	{Method: RegisterMethodGitHub, Name: "GitHub"},
+	{Method: RegisterMethodDiscord, Name: "Discord"},
+	{Method: RegisterMethodOIDC, Name: "OIDC"},
+	{Method: RegisterMethodLinuxDO, Name: "LinuxDO"},
+	{Method: RegisterMethodWeChat, Name: "微信"},
+}
+
+// BuiltinRegisterMethods 返回内置注册方式列表的副本，顺序稳定。
+func BuiltinRegisterMethods() []RegisterMethodInfo {
+	return append([]RegisterMethodInfo(nil), builtinRegisterMethods...)
+}
+
+// RegisterPointsReward 一条按注册方式的奖励规则。
+type RegisterPointsReward struct {
+	Method     string `json:"method"`
+	Enabled    bool   `json:"enabled"`
+	Points     int    `json:"points"`
+	ExpireDays int    `json:"expire_days"`
+}
+
+// IsBuiltinRegisterMethod 判断是否为内置注册方式键。
+func IsBuiltinRegisterMethod(method string) bool {
+	for _, m := range builtinRegisterMethods {
+		if m.Method == method {
+			return true
+		}
+	}
+	return false
+}
+
+// CustomRegisterMethod 用稳定的 custom OAuth provider id 生成注册方式键。
+func CustomRegisterMethod(providerId int) string {
+	return fmt.Sprintf("%s%d", RegisterMethodCustomPrefix, providerId)
+}
+
+// ParseCustomRegisterMethod 解析 custom:<provider_id>，只接受规范形式且 id 为正整数。
+func ParseCustomRegisterMethod(method string) (int, bool) {
+	if !strings.HasPrefix(method, RegisterMethodCustomPrefix) {
+		return 0, false
+	}
+	idStr := strings.TrimPrefix(method, RegisterMethodCustomPrefix)
+	id, err := strconv.Atoi(idStr)
+	if err != nil || id <= 0 {
+		return 0, false
+	}
+	if CustomRegisterMethod(id) != method {
+		return 0, false
+	}
+	return id, true
+}
+
+// IsKnownRegisterMethod 判断方法键格式是否为已知注册方式（内置或规范 custom:<id>）。
+func IsKnownRegisterMethod(method string) bool {
+	if IsBuiltinRegisterMethod(method) {
+		return true
+	}
+	_, ok := ParseCustomRegisterMethod(method)
+	return ok
+}
+
+// ValidateRegisterPointsReward 校验单条注册方式奖励规则。
+func ValidateRegisterPointsReward(rule RegisterPointsReward) error {
+	if strings.TrimSpace(rule.Method) == "" {
+		return errors.New("注册奖励规则缺少注册方式")
+	}
+	if !IsKnownRegisterMethod(rule.Method) {
+		return fmt.Errorf("未知的注册方式：%s", rule.Method)
+	}
+	if rule.Points < 0 {
+		return fmt.Errorf("注册方式 %s 的奖励积分不能为负", rule.Method)
+	}
+	if rule.Enabled && rule.Points <= 0 {
+		return fmt.Errorf("注册方式 %s 启用奖励时积分必须大于 0", rule.Method)
+	}
+	if rule.ExpireDays < 0 || rule.ExpireDays > MaxPointsExpireDays {
+		return fmt.Errorf("注册方式 %s 的有效期需在 0~%d 天之间", rule.Method, MaxPointsExpireDays)
+	}
+	return nil
+}
+
+// CheckRegisterPointsRewards 保存前校验注册方式奖励配置。
+func CheckRegisterPointsRewards(jsonStr string) error {
+	if strings.TrimSpace(jsonStr) == "" {
+		return errors.New("注册奖励配置不能为空，必须是 JSON 数组")
+	}
+	var rules []RegisterPointsReward
+	if err := common.Unmarshal([]byte(jsonStr), &rules); err != nil {
+		return err
+	}
+	seen := make(map[string]bool, len(rules))
+	for _, rule := range rules {
+		if err := ValidateRegisterPointsReward(rule); err != nil {
+			return err
+		}
+		if seen[rule.Method] {
+			return fmt.Errorf("注册方式 %s 配置了多条奖励规则", rule.Method)
+		}
+		seen[rule.Method] = true
+	}
+	return nil
+}
+
+// GetRegisterPointsReward 查询某个注册方式已存储的奖励规则（包含停用规则）。
+//
+// 命中停用规则也算「存在」：调用方据此不发奖，而不是回落旧全局配置。
+func GetRegisterPointsReward(method string) (*RegisterPointsReward, bool) {
+	if method == "" {
+		return nil, false
+	}
+	settings := GetPointsSetting()
+	for i := range settings.RegisterRewards {
+		r := &settings.RegisterRewards[i]
+		if r.Method == method {
+			return r, true
+		}
+	}
+	return nil, false
 }
 
 // ChannelPointsReward 一条渠道奖励规则。
@@ -141,6 +286,7 @@ var pointsSetting = PointsSetting{
 	KycInviterPoints:  0,
 	NewUserPoints:     0,
 	ChannelRewards:    []ChannelPointsReward{},
+	RegisterRewards:   []RegisterPointsReward{},
 }
 
 func init() {

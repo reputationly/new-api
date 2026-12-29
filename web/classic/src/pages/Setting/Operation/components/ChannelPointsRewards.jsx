@@ -15,6 +15,7 @@ import {
 import { IconDelete, IconPlus } from '@douyinfe/semi-icons';
 import { useTranslation } from 'react-i18next';
 import { API, copy, showError, showSuccess } from '../../../../helpers';
+import { POINTS_ADMIN_OPTIONS_ENDPOINT } from '../../../../helpers/pointsAdmin';
 
 const { Text } = Typography;
 
@@ -25,6 +26,7 @@ const affLinkOf = (affCode) =>
   affCode ? `${window.location.origin}/register?aff=${affCode}` : '';
 
 function parseRules(raw) {
+  if (Array.isArray(raw)) return raw;
   if (!raw || !String(raw).trim()) return [];
   try {
     const parsed = JSON.parse(raw);
@@ -35,7 +37,7 @@ function parseRules(raw) {
 }
 
 /**
- * 渠道积分奖励：按邀请人覆盖「新用户注册赠送积分」。
+ * 渠道积分奖励：按邀请人覆盖「注册积分奖励」中的注册方式规则。
  *
  * 独立成组件而不是塞进 SettingsPoints：那边是「一堆标量字段 + compareObjects 批量
  * 提交」的模式，这里是一张需要搜用户、发链接、单独存 JSON 的表，混在一起会让两套
@@ -43,9 +45,9 @@ function parseRules(raw) {
  */
 // buildNewRuleDraft 新建规则的初值。**有效期必须出现在 draft 里**：输入框是用
 // initValue 显示预填值的，而 draft 只在 onChange 时才写入——运营不动输入框直接保存，
-// 存下的规则就没有 expire_days，后端按 0（永不过期）处理：界面显示 90 天、实际永不过期，
+// 存下的规则就没有 expire_days，后端按 0（永不过期）处理：界面显示的天数、实际永不过期，
 // 而且没有任何提示。所以打开弹窗时就把预填值放进 draft，「看到的就是存下的」。
-export const buildNewRuleDraft = (defaultDays) => ({
+export const buildNewRuleDraft = (defaultDays = 0) => ({
   points: 0,
   expire_days: Math.max(0, Math.floor(Number(defaultDays) || 0)),
 });
@@ -65,11 +67,6 @@ export default function ChannelPointsRewards({ options, refresh, disabled }) {
 
   // 已配过的邀请人不再出现在搜索结果里：后端 CheckChannelPointsRewards 会拒绝重复
   // 的 inviter_id，与其让人选完了才在保存时报错，不如根本选不到。
-  // 新建规则时把「注册礼有效期」预填进去：渠道奖励通常就该跟注册礼同一口径。
-  // 这只是表单初值——保存下去的是明确天数，0 依然表示永不过期，不会「继承」。
-  const defaultExpireDays = Number(
-    options?.['points_setting.new_user_expire_days'] ?? 0,
-  );
 
   const configuredIds = useMemo(
     () => new Set(rules.map((r) => r.inviter_id)),
@@ -111,7 +108,7 @@ export default function ChannelPointsRewards({ options, refresh, disabled }) {
     async (next) => {
       setSaving(true);
       try {
-        const res = await API.put('/api/option/', {
+        const res = await API.put(POINTS_ADMIN_OPTIONS_ENDPOINT, {
           key: OPTION_KEY,
           value: JSON.stringify(next),
         });
@@ -122,8 +119,8 @@ export default function ChannelPointsRewards({ options, refresh, disabled }) {
         } else {
           showError(res.data?.message || t('保存失败'));
         }
-      } catch {
-        showError(t('保存失败，请重试'));
+      } catch (error) {
+        showError(error?.response?.data?.message || t('保存失败，请重试'));
       } finally {
         setSaving(false);
       }
@@ -220,6 +217,7 @@ export default function ChannelPointsRewards({ options, refresh, disabled }) {
           <Switch
             checked={v !== false}
             disabled={disabled || saving}
+            aria-label={`${record.username || record.inviter_id} ${t('启用渠道奖励')}`}
             onChange={(checked) =>
               persist(
                 rules.map((r) =>
@@ -238,7 +236,7 @@ export default function ChannelPointsRewards({ options, refresh, disabled }) {
         render: (_, record) => (
           <Popconfirm
             title={t('确定删除该渠道奖励？')}
-            content={t('删除后通过该渠道注册的新用户将回到默认注册赠分')}
+            content={t('删除后通过该渠道注册的新用户将回到注册方式奖励')}
             onConfirm={() =>
               persist(rules.filter((r) => r.inviter_id !== record.inviter_id))
             }
@@ -266,7 +264,8 @@ export default function ChannelPointsRewards({ options, refresh, disabled }) {
           theme='outline'
           disabled={disabled}
           onClick={() => {
-            setDraft(buildNewRuleDraft(defaultExpireDays));
+            // 不再继承旧版全局「新用户注册赠分有效期」；新建渠道默认 0 天（永不过期）。
+            setDraft(buildNewRuleDraft(0));
             setUserOptions([]);
             setModalVisible(true);
           }}
@@ -283,12 +282,12 @@ export default function ChannelPointsRewards({ options, refresh, disabled }) {
           <div className='text-xs leading-6'>
             <div>
               {t(
-                '用这里配置的渠道商邀请链接注册的新用户，注册赠分按本表的数值发放，覆盖上方的「新用户注册赠送积分」。其他渠道注册的用户不受影响。',
+                '用这里配置的渠道商邀请链接注册的新用户，注册赠分按本表的数值发放，优先于「注册积分奖励」中的注册方式规则；未命中渠道规则的用户按注册方式奖励发放。',
               )}
             </div>
             <div>
               {t(
-                '对外宣传口径：注册即到账、可直接抵扣用量，不需要实名。填 0 表示该渠道不送积分。',
+                '对外宣传口径：注册即到账、可直接抵扣用量，不需要实名。填 0 表示该渠道不送积分，不会回落到注册方式奖励。',
               )}
             </div>
             <div>
@@ -319,7 +318,7 @@ export default function ChannelPointsRewards({ options, refresh, disabled }) {
         loading={saving}
         empty={
           <Empty
-            description={t('尚未配置渠道奖励，所有新用户按默认注册赠分发放')}
+            description={t('尚未配置渠道奖励，所有新用户按注册方式奖励发放')}
           />
         }
       />
@@ -370,7 +369,7 @@ export default function ChannelPointsRewards({ options, refresh, disabled }) {
               }))
             }
             style={{ width: '100%' }}
-            extraText={t('0 = 该渠道不赠送积分（不会回落到默认值）')}
+            extraText={t('0 = 该渠道不赠送积分（不会回落到注册方式奖励）')}
           />
           <Form.InputNumber
             field='expire_days'
@@ -380,7 +379,7 @@ export default function ChannelPointsRewards({ options, refresh, disabled }) {
             max={3650}
             precision={0}
             step={1}
-            initValue={defaultExpireDays}
+            initValue={0}
             onChange={(v) =>
               setDraft((prev) => ({
                 ...prev,
@@ -388,9 +387,7 @@ export default function ChannelPointsRewards({ options, refresh, disabled }) {
               }))
             }
             style={{ width: '100%' }}
-            extraText={t(
-              '只影响这条渠道的注册赠分；「新用户注册赠送积分」折进的注册礼仍用积分设置里的有效期。0 = 永不过期。',
-            )}
+            extraText={t('只影响这条渠道的注册赠分，0 = 永不过期。')}
           />
           <Form.Input
             field='remark'

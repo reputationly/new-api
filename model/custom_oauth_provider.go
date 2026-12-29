@@ -130,6 +130,11 @@ func UpdateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 
 // DeleteCustomOAuthProvider deletes a custom OAuth provider by ID
 func DeleteCustomOAuthProvider(id int) error {
+	// 先移除注册方式奖励规则，再删除 provider。写库失败时中止删除，
+	// 避免 provider 已删除但旧规则仍在库里、被未来复用的 id 继承。
+	if err := removeCustomOAuthRegisterReward(id); err != nil {
+		return err
+	}
 	// First, delete all user bindings for this provider
 	if err := DB.Where("provider_id = ?", id).Delete(&UserOAuthBinding{}).Error; err != nil {
 		return err

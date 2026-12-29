@@ -28,33 +28,52 @@ func IsUserPointsEligible(userId int) bool {
 	return cache.KycStatus == KYCStatusApproved || cache.EnterpriseStatus == EnterpriseStatusApproved
 }
 
-// NewUserPointsGrant 返回新用户注册应发放的积分数、对应 quota unit，以及命中的渠道备注
-// （未命中渠道规则时为空串）。未配置则前两个为 0。
+// NewUserPointsGrantForMethod 返回某个注册方式新用户应发放的积分数、对应 quota unit、
+// 命中的渠道备注（未命中渠道规则时为空串）以及到期天数（0 = 永不过期）。
 //
 // 只受积分系统总开关约束，**不受 RequireKyc 约束**：注册礼是拉新钩子，注册那一刻就要
 // 落进账户、在使用日志里看得见、并且能直接花，跟着实名门走就没有钩子可言。规模由积分
 // 数额与注册门槛（邮箱验证/Turnstile）控制，损失面由白名单分组兜底。渠道奖励沿用同一
 // 口径——它的宣传话术就是「注册立得」，加实名门会让对外承诺与实际到账时机对不上。
 //
-// inviterId 命中渠道奖励时**彻底覆盖** NewUserPoints，包括覆盖成 0（该渠道不送）。
-// 想让某渠道回落到默认值，把那条规则删掉或停用，而不是填 0。
-func NewUserPointsGrant(inviterId int) (points int, quota int, channel string) {
+// 优先级：积分总开关 → 命中的渠道奖励（彻底覆盖，包括覆盖成 0）→ 按注册方式的奖励
+// 规则（停用/0 即不发放，不回落）→ register_rewards 为空时回落旧全局 NewUserPoints
+// → 显式规则列表里没有该方式则不发放。method 为空（管理员创建、旧内部调用）时不会
+// 命中任何按方式规则，只会在规则列表为空时走旧全局兜底。
+func NewUserPointsGrantForMethod(inviterId int, method string) (points int, quota int, channel string, expireDays int) {
 	ps := operation_setting.GetPointsSetting()
 	if !ps.Enabled {
-		return 0, 0, ""
+		return 0, 0, "", 0
 	}
-	p := ps.NewUserPoints
 	if r, ok := operation_setting.GetChannelPointsReward(inviterId); ok {
-		p = r.Points
+		if r.Points <= 0 {
+			return 0, 0, "", 0
+		}
 		channel = r.Remark
 		if channel == "" {
 			channel = r.Username
 		}
+		return r.Points, common.PointsToQuota(r.Points), channel, r.ExpireDays
 	}
-	if p <= 0 {
-		return 0, 0, ""
+	if r, ok := operation_setting.GetRegisterPointsReward(method); ok {
+		if !r.Enabled || r.Points <= 0 {
+			return 0, 0, "", 0
+		}
+		return r.Points, common.PointsToQuota(r.Points), "", r.ExpireDays
 	}
-	return p, common.PointsToQuota(p), channel
+	if len(ps.RegisterRewards) == 0 {
+		if ps.NewUserPoints <= 0 {
+			return 0, 0, "", 0
+		}
+		return ps.NewUserPoints, common.PointsToQuota(ps.NewUserPoints), "", ps.NewUserExpireDays
+	}
+	return 0, 0, "", 0
+}
+
+// NewUserPointsGrant 兼容旧调用：视为无注册方式的内部调用（走旧全局兜底）。
+func NewUserPointsGrant(inviterId int) (points int, quota int, channel string) {
+	points, quota, channel, _ = NewUserPointsGrantForMethod(inviterId, "")
+	return
 }
 
 // newUserPointsLog 拼注册赠分的日志文案。命中渠道奖励时带上渠道名——渠道奖励额度

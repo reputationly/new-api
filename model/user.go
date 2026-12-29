@@ -68,6 +68,11 @@ type User struct {
 	CreatedAt        int64          `json:"created_at" gorm:"autoCreateTime;column:created_at"`
 	LastLoginAt      int64          `json:"last_login_at" gorm:"default:0;column:last_login_at"`
 
+	// RegistrationMethod 本次新用户创建所使用的注册方式（password/github/discord/oidc/
+	// linuxdo/wechat/custom:<provider_id>），只用于决定按方式的注册奖励，不落库。
+	// 管理员创建与旧内部调用留空，不命中按方式奖励。
+	RegistrationMethod string `json:"-" gorm:"-"`
+
 	// 本次注册实际发放的积分数（不是 quota unit），由 InsertWithTx 写入、
 	// FinalizeOAuthUserCreation 读出记日志。未导出 => GORM 不解析、JSON 不序列化，
 	// 只在这两步之间传值。不从 PointsBalance 反算：反算走的是实时 quota_per_point，
@@ -75,6 +80,8 @@ type User struct {
 	newUserPointsGranted int
 	// 命中的渠道备注，同样只在这两步之间传值；空串表示走的是默认注册赠分
 	newUserPointsChannel string
+	// 本次注册赠分的到期天数，同样只在这两步之间传值，用于 Finalize 日志与发放一致
+	newUserPointsExpireDays int
 }
 
 func (user *User) ToBaseUser() *UserBase {
@@ -691,8 +698,8 @@ func (user *User) Insert(inviterId int) error {
 	// 注册礼分两路配置（QuotaForNewUser 与积分设置），运营可只发其一、都发或都不发。
 	// 积分系统启用时两者都落进积分池，且**必须走 GrantPointsTx 建批次**——
 	// 随 Create 一起落库的话这笔余额没有批次，下次 sync 会被当成 surplus。
-	newUserPoints, _, pointsChannel, pointsExpireDays := newUserPointsGrantWithExpiry(
-		inviterId, operation_setting.GetPointsSetting().NewUserExpireDays)
+	newUserPoints, newUserPointsQuota, pointsChannel, pointsExpireDays := newUserPointsGrantWithExpiry(
+		inviterId, user.RegistrationMethod)
 	user.PointsBalance = 0
 	//user.SetAccessToken(common.GetUUID())
 	user.AffCode = common.GetRandomString(4)
@@ -715,7 +722,7 @@ func (user *User) Insert(inviterId int) error {
 		if err := tx.Create(user).Error; err != nil {
 			return err
 		}
-		return grantRegisterPointsTx(tx, user.Id, inviterId)
+		return grantRegisterPointsTx(tx, user.Id, newUserPoints, newUserPointsQuota, pointsChannel, pointsExpireDays)
 	}); err != nil {
 		return err
 	}
@@ -770,10 +777,12 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 	applyNewUserRegisterGrant(user)
 	// 注册礼见 Insert 处注释；OAuth 路径同样在调用方事务内走 GrantPointsTx 建批次，
 	// 积分数带给提交后的 FinalizeOAuthUserCreation 记日志
-	newUserPoints, _, pointsChannel := NewUserPointsGrant(inviterId)
+	newUserPoints, newUserPointsQuota, pointsChannel, pointsExpireDays := newUserPointsGrantWithExpiry(
+		inviterId, user.RegistrationMethod)
 	user.PointsBalance = 0
 	user.newUserPointsGranted = newUserPoints
 	user.newUserPointsChannel = pointsChannel
+	user.newUserPointsExpireDays = pointsExpireDays
 	user.AffCode = common.GetRandomString(4)
 	// 持久化邀请关系：OAuth 注册路径构造 user 时未设 InviterId，须在此落库，
 	// 否则被邀请人 inviter_id=0，既不出现在「我邀请的用户」，邀请人也拿不到实名后的邀请积分。
@@ -789,7 +798,7 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 		return err
 	}
 
-	return grantRegisterPointsTx(tx, user.Id, inviterId)
+	return grantRegisterPointsTx(tx, user.Id, newUserPoints, newUserPointsQuota, pointsChannel, pointsExpireDays)
 }
 
 // FinalizeOAuthUserCreation performs post-transaction tasks for OAuth user creation.
@@ -813,8 +822,9 @@ func (user *User) FinalizeOAuthUserCreation(inviterId int) {
 	}
 	// 用 InsertWithTx 带过来的发放数（user 就是写库时那个实例），与 Insert 路径同源
 	if user.newUserPointsGranted > 0 {
-		RecordLog(user.Id, LogTypeSystem,
-			newUserPointsLog(user.newUserPointsGranted, user.newUserPointsChannel))
+		RecordLog(user.Id, LogTypeSystem, newUserPointsLog(
+			user.newUserPointsGranted, user.newUserPointsChannel)+
+			PointsExpiryLogSuffix(ExpireAtDays(common.GetTimestamp(), user.newUserPointsExpireDays)))
 	}
 	// 同 Insert 路径：积分池的入账流水已在事务内由 GrantPointsTx 写过，
 	// 这里只补积分系统未启用时的现金池那条。
@@ -1508,25 +1518,22 @@ func recordNewUserCashGrantEntry(userId int, quotaGranted int) {
 	})
 }
 
-// newUserPointsGrantWithExpiry 在 NewUserPointsGrant 之上带出到期天数。
+// newUserPointsGrantWithExpiry 返回注册赠分及其到期天数。
 //
-// 命中渠道规则时用该规则自己的 ExpireDays（0 就是永不过期，不回落默认值——
-// 0 一律表示永不过期，这是全局无二义约定），否则用注册礼的有效期。
-func newUserPointsGrantWithExpiry(inviterId int, defaultDays int) (points, quota int, channel string, expireDays int) {
-	points, quota, channel = NewUserPointsGrant(inviterId)
-	if r, ok := operation_setting.GetChannelPointsReward(inviterId); ok {
-		return points, quota, channel, r.ExpireDays
-	}
-	return points, quota, channel, defaultDays
+// 命中渠道规则或按注册方式规则时用该规则自己的 ExpireDays（0 就是永不过期，
+// 不回落默认值——0 一律表示永不过期，这是全局无二义约定），旧全局兜底用
+// NewUserExpireDays。
+func newUserPointsGrantWithExpiry(inviterId int, method string) (points, quota int, channel string, expireDays int) {
+	return NewUserPointsGrantForMethod(inviterId, method)
 }
 
 // grantRegisterPointsTx 在注册事务内发放注册礼的两笔积分。
 //
 // 两笔分别对应历史口径的两条流水：QuotaForNewUser 折入的部分（register-quota）
-// 与积分设置里的 NewUserPoints（register-points，命中渠道规则时被覆盖）。它们进的是
+// 与注册赠分（register-points，命中渠道规则或按注册方式规则时改用规则额度）。它们进的是
 // 同一个积分池，所以各自建一条批次、各自一条流水——合成一笔就看不出哪份钱是哪个
 // 活动发的，而「渠道奖励发出去多少」正是运营要看的。
-func grantRegisterPointsTx(tx *gorm.DB, userId int, inviterId int) error {
+func grantRegisterPointsTx(tx *gorm.DB, userId int, points int, pointsQuota int, channel string, expireDays int) error {
 	ps := operation_setting.GetPointsSetting()
 	if !ps.Enabled {
 		return nil
@@ -1553,7 +1560,6 @@ func grantRegisterPointsTx(tx *gorm.DB, userId int, inviterId int) error {
 		}
 	}
 
-	points, pointsQuota, channel, expireDays := newUserPointsGrantWithExpiry(inviterId, ps.NewUserExpireDays)
 	if points > 0 && pointsQuota > 0 {
 		refId := PointsUserRefId("register-points", userId, now, tx)
 		if _, err := GrantPointsTx(tx, PointsGrant{

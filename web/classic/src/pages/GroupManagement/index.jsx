@@ -80,7 +80,7 @@ const OPTION_KEYS = [
 
 const BOOLEAN_KEYS = ['DefaultUseAutoGroup', 'points_setting.enabled'];
 
-// 只读不写：积分总开关归「运营设置 → 积分设置」管，这里只用它决定白名单是否生效。
+// 只读不写：积分总开关归「积分管理 → 积分设置」管，这里只用它决定白名单是否生效。
 // 放进保存队列的话，两个页面就都能改同一个 key，谁后保存谁生效。
 const READ_ONLY_KEYS = new Set(['points_setting.enabled']);
 

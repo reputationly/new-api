@@ -85,7 +85,7 @@ import {
   ListTodo,
   Wallet,
   Layers,
-  Gift,
+  Coins,
   UserRound,
   UserCog,
   UserPlus,
@@ -198,7 +198,7 @@ export function getLucideIcon(key, selected = false) {
     case 'playgroundAdmin':
       return <FlaskConical {...commonProps} color={iconColor} />;
     case 'redemption':
-      return <Gift {...commonProps} color={iconColor} />;
+      return <Coins {...commonProps} color={iconColor} />;
     case 'user':
       return <UserCog {...commonProps} color={iconColor} />;
     case 'arkAssetsAdmin':

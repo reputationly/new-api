@@ -62,6 +62,10 @@ func TestSetApiRouterRegistersSplitGroups(t *testing.T) {
 		"PUT /api/playground_admin/option",
 		"GET /api/playground_admin/model_availability",
 		"GET /api/subscription/admin/plans",
+		"GET /api/points/admin/options",
+		"PUT /api/points/admin/options",
+		"GET /api/points/admin/registration-rewards",
+		"PUT /api/points/admin/registration-rewards",
 	} {
 		if !registered[route] {
 			t.Errorf("route not registered: %s", route)

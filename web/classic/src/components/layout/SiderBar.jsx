@@ -37,7 +37,7 @@ export const routerMap = {
   home: '/',
   channel: '/console/channel',
   token: '/console/token',
-  redemption: '/console/redemption',
+  redemption: '/console/points',
   topup: '/console/topup',
   user: '/console/user',
   subscription: '/console/subscription',
@@ -331,9 +331,9 @@ const SiderBar = ({ onNavigate = () => {} }) => {
         className: isRoot() ? '' : 'tableHiddle',
       },
       {
-        text: t('兑换码管理'),
+        text: t('积分管理'),
         itemKey: 'redemption',
-        to: '/redemption',
+        to: '/console/points',
         className: isAdmin() ? '' : 'tableHiddle',
       },
       {

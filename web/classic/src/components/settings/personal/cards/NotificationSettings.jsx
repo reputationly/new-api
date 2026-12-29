@@ -330,8 +330,8 @@ const NotificationSettings = ({
         },
         {
           key: 'redemption',
-          title: t('兑换码管理'),
-          description: t('兑换码生成管理'),
+          title: t('积分管理'),
+          description: t('兑换码、注册奖励与积分设置'),
         },
         { key: 'user', title: t('用户管理'), description: t('用户账户管理') },
         {

@@ -362,6 +362,13 @@ func UpdateOption(c *gin.Context) {
 		})
 		return
 	}
+	applyOptionUpdate(c, option)
+}
+
+// applyOptionUpdate 对单个配置项执行与 /api/option/ 完全一致的校验、落库与副作用。
+// 供 /api/option/（RootAuth）与 /api/points/admin/options（AdminAuth + 精确白名单）共用。
+func applyOptionUpdate(c *gin.Context, option OptionUpdateRequest) {
+	var err error
 	pricingOption := pricingBatchKeys[option.Key]
 	if model.IsFixedQuotaDisplayOption(option.Key) {
 		common.ApiErrorMsg(c, "额度展示固定为人民币")
@@ -420,6 +427,13 @@ func UpdateOption(c *gin.Context) {
 			return
 		}
 	case "checkin_setting.reward_type":
+		if option.Value != model.CheckinRewardQuota && option.Value != model.CheckinRewardPoints {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": "签到奖励类型只能是 quota 或 points",
+			})
+			return
+		}
 		// 签到奖励发额度会把营销赠送混进 User.Quota（现金池），令「真实入账」口径虚高。
 		// 赠送一律走积分池，现金池只留真金白银。
 		//
@@ -510,6 +524,15 @@ func UpdateOption(c *gin.Context) {
 		}
 	case "points_setting.channel_rewards":
 		err = operation_setting.CheckChannelPointsRewards(option.Value.(string))
+		if err != nil {
+			c.JSON(http.StatusOK, gin.H{
+				"success": false,
+				"message": err.Error(),
+			})
+			return
+		}
+	case "points_setting.register_rewards":
+		err = operation_setting.CheckRegisterPointsRewards(option.Value.(string))
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,

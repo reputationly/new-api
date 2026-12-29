@@ -515,6 +515,14 @@ func SetApiRouter(router *gin.Engine) {
 			redemptionRoute.DELETE("/invalid", controller.DeleteInvalidRedemption)
 			redemptionRoute.DELETE("/:id", controller.DeleteRedemption)
 		}
+		pointsAdminRoute := apiRouter.Group("/points/admin")
+		pointsAdminRoute.Use(middleware.AdminAuth())
+		{
+			pointsAdminRoute.GET("/options", controller.GetPointsAdminOptions)
+			pointsAdminRoute.PUT("/options", controller.UpdatePointsAdminOption)
+			pointsAdminRoute.GET("/registration-rewards", controller.GetRegistrationRewards)
+			pointsAdminRoute.PUT("/registration-rewards", controller.UpdateRegistrationRewards)
+		}
 		logRoute := apiRouter.Group("/log")
 		logRoute.GET("/", middleware.AdminAuth(), controller.GetAllLogs)
 		logRoute.DELETE("/", middleware.RootAuth(), controller.DeleteHistoryLogs)

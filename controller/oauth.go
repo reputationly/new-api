@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
@@ -143,7 +144,7 @@ func HandleOAuth(c *gin.Context) {
 	}
 
 	// 6. Find or create user
-	user, err := findOrCreateOAuthUser(c, provider, oauthUser, session)
+	user, err := findOrCreateOAuthUser(c, provider, providerName, oauthUser, session)
 	if err != nil {
 		switch err.(type) {
 		case *OAuthUserDeletedError:
@@ -232,8 +233,20 @@ func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
 	})
 }
 
+// oauthRegisterMethod 返回该 OAuth provider 对应的稳定注册方式键。
+// custom OAuth 必须用 provider 的稳定 id，而不是可变的 URL slug。
+func oauthRegisterMethod(providerName string, provider oauth.Provider) string {
+	if genericProvider, ok := provider.(*oauth.GenericOAuthProvider); ok {
+		return operation_setting.CustomRegisterMethod(genericProvider.GetProviderId())
+	}
+	if operation_setting.IsBuiltinRegisterMethod(providerName) {
+		return providerName
+	}
+	return ""
+}
+
 // findOrCreateOAuthUser finds existing user or creates new user
-func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *oauth.OAuthUser, session sessions.Session) (*model.User, error) {
+func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, providerName string, oauthUser *oauth.OAuthUser, session sessions.Session) (*model.User, error) {
 	user := &model.User{}
 
 	// Check if user already exists with new ID
@@ -298,6 +311,7 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 	}
 	user.Role = common.RoleCommonUser
 	user.Status = common.UserStatusEnabled
+	user.RegistrationMethod = oauthRegisterMethod(providerName, provider)
 
 	// Handle affiliate code
 	affCode := session.Get("aff")

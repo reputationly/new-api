@@ -725,6 +725,16 @@ func InitResources() error {
 		return err
 	}
 
+	// 旧版全局 new_user_points 一次性迁移为按注册方式的奖励规则（幂等，仅在主节点执行）。
+	// 必须放在 InitRedisClient 之后：model.UpdateOption 会通过 NotifyCacheChanged 递增
+	// options 版本号通知其他副本，Redis 未初始化时这是一次空操作，落后副本最长会按
+	// 旧规则（内存里仍是 0 条显式规则）运行一个同步周期，甚至用旧值覆盖迁移结果。
+	if common.IsMasterNode {
+		if err := model.MigrateLegacyRegisterRewards(); err != nil {
+			common.SysError("failed to migrate legacy register rewards: " + err.Error())
+		}
+	}
+
 	perfmetrics.Init()
 
 	// 启动系统监控

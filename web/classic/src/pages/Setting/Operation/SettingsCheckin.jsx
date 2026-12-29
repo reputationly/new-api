@@ -18,30 +18,63 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import React, { useEffect, useState, useRef } from 'react';
-import { Button, Col, Form, Row, Spin, Typography } from '@douyinfe/semi-ui';
+import {
+  Banner,
+  Button,
+  Col,
+  Form,
+  Row,
+  Spin,
+  Typography,
+} from '@douyinfe/semi-ui';
 import {
   compareObjects,
   API,
   showError,
   showSuccess,
   showWarning,
+  toBoolean,
 } from '../../../helpers';
 import { isPointsEnabled } from '../../../helpers/quota';
 import { useTranslation } from 'react-i18next';
+import { POINTS_ADMIN_OPTIONS_ENDPOINT } from '../../../helpers/pointsAdmin';
+
+export const DEFAULT_CHECKIN_INPUTS = {
+  'checkin_setting.enabled': false,
+  'checkin_setting.min_quota': 1000,
+  'checkin_setting.max_quota': 10000,
+  'checkin_setting.reward_type': 'quota',
+  'checkin_setting.min_points': 0,
+  'checkin_setting.max_points': 0,
+  // 签到积分的有效期：获得所在周之后第 N 周的周日 23:59（北京时间）过期。0 = 永不过期。
+  'checkin_setting.points_expire_weeks': 0,
+};
+
+/**
+ * `/api/points/admin/options` 可能只返回已落库的 key；缺失字段要沿用默认值，
+ * 否则一次部分响应就会把签到表单里的开关/上下限清空。
+ */
+export function buildCheckinInputs(options) {
+  const next = { ...DEFAULT_CHECKIN_INPUTS };
+  if (!options || typeof options !== 'object') return next;
+  Object.keys(DEFAULT_CHECKIN_INPUTS).forEach((key) => {
+    if (
+      Object.prototype.hasOwnProperty.call(options, key) &&
+      options[key] !== undefined
+    ) {
+      next[key] =
+        key === 'checkin_setting.enabled'
+          ? toBoolean(options[key])
+          : options[key];
+    }
+  });
+  return next;
+}
 
 export default function SettingsCheckin(props) {
   const { t } = useTranslation();
   const [loading, setLoading] = useState(false);
-  const [inputs, setInputs] = useState({
-    'checkin_setting.enabled': false,
-    'checkin_setting.min_quota': 1000,
-    'checkin_setting.max_quota': 10000,
-    'checkin_setting.reward_type': 'quota',
-    'checkin_setting.min_points': 0,
-    'checkin_setting.max_points': 0,
-    // 签到积分的有效期：获得所在周之后第 N 周的周日 23:59（北京时间）过期。0 = 永不过期。
-    'checkin_setting.points_expire_weeks': 0,
-  });
+  const [inputs, setInputs] = useState({ ...DEFAULT_CHECKIN_INPUTS });
   const refForm = useRef();
   const [inputsRow, setInputsRow] = useState(inputs);
 
@@ -57,7 +90,11 @@ export default function SettingsCheckin(props) {
   //
   // 存量已是额度时保留一个禁用项：Select 的值若不在 optionList 中会显示空白，
   // 运营反而看不出当前处于什么模式，也就不知道要切。
-  const pointsEnabled = isPointsEnabled();
+  const pointsEnabledOption = props.options?.['points_setting.enabled'];
+  const pointsEnabled =
+    pointsEnabledOption === undefined
+      ? isPointsEnabled()
+      : toBoolean(pointsEnabledOption);
   const currentRewardType = inputs['checkin_setting.reward_type'];
   const rewardTypeOptions = pointsEnabled
     ? [
@@ -81,7 +118,7 @@ export default function SettingsCheckin(props) {
       } else {
         value = String(inputs[item.key]);
       }
-      return API.put('/api/option/', {
+      return API.put(POINTS_ADMIN_OPTIONS_ENDPOINT, {
         key: item.key,
         value,
       });
@@ -89,17 +126,19 @@ export default function SettingsCheckin(props) {
     setLoading(true);
     Promise.all(requestQueue)
       .then((res) => {
-        if (requestQueue.length === 1) {
-          if (res.includes(undefined)) return;
-        } else if (requestQueue.length > 1) {
-          if (res.includes(undefined))
-            return showError(t('部分保存失败，请重试'));
+        const failures = (res || []).filter((r) => !r?.data?.success);
+        if (failures.length > 0) {
+          failures.forEach((r) =>
+            showError(r?.data?.message || t('部分保存失败，请重试')),
+          );
+          return;
         }
         showSuccess(t('保存成功'));
-        props.refresh();
+        setInputsRow(structuredClone(inputs));
+        props.refresh?.();
       })
-      .catch(() => {
-        showError(t('保存失败，请重试'));
+      .catch((error) => {
+        showError(error?.response?.data?.message || t('保存失败，请重试'));
       })
       .finally(() => {
         setLoading(false);
@@ -107,15 +146,10 @@ export default function SettingsCheckin(props) {
   }
 
   useEffect(() => {
-    const currentInputs = {};
-    for (let key in props.options) {
-      if (Object.keys(inputs).includes(key)) {
-        currentInputs[key] = props.options[key];
-      }
-    }
+    const currentInputs = buildCheckinInputs(props.options);
     setInputs(currentInputs);
     setInputsRow(structuredClone(currentInputs));
-    refForm.current.setValues(currentInputs);
+    refForm.current?.setValues(currentInputs);
   }, [props.options]);
 
   return (
@@ -131,8 +165,20 @@ export default function SettingsCheckin(props) {
               type='tertiary'
               style={{ marginBottom: 16, display: 'block' }}
             >
-              {t('签到功能允许用户每日签到获取随机额度奖励')}
+              {pointsEnabled
+                ? t('签到功能允许用户每日签到获取随机积分奖励')
+                : t('签到功能允许用户每日签到获取随机额度或积分奖励')}
             </Typography.Text>
+            {pointsEnabled && (
+              <Banner
+                type='info'
+                closeIcon={null}
+                description={t(
+                  '积分模式下签到只发放积分；额度奖励会把赠送混入现金池，因此已停用。',
+                )}
+                style={{ marginBottom: 16 }}
+              />
+            )}
             <Row gutter={16}>
               <Col xs={24} sm={12} md={8} lg={8} xl={8}>
                 <Form.Switch
@@ -232,6 +278,28 @@ export default function SettingsCheckin(props) {
                 />
               </Col>
             </Row>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                flexWrap: 'wrap',
+                marginBottom: 16,
+              }}
+            >
+              <Typography.Text type='tertiary' size='small'>
+                {t('未实名用户不参加积分签到，门槛跟随「积分设置」中的开关。')}
+              </Typography.Text>
+              {typeof props.onNavigateTab === 'function' && (
+                <Button
+                  size='small'
+                  theme='borderless'
+                  onClick={() => props.onNavigateTab('rules')}
+                >
+                  {t('积分设置')}
+                </Button>
+              )}
+            </div>
             <Row>
               <Button size='default' onClick={onSubmit}>
                 {t('保存签到设置')}

@@ -282,7 +282,7 @@ export default function GroupExtraSettings({
         {t('积分抵扣白名单')}
       </Title>
       {/*
-        总开关在这里**只读**。它归「运营设置 → 积分设置」管，控制的东西远不止分组
+        总开关在这里**只读**。它归「积分管理 → 积分设置」管，控制的东西远不止分组
         （抵扣比例、KYC 要求、赠送积分…）。两个页面都能改同一个 key 的话，
         改完这边、那边还开着旧状态，谁后保存谁生效——这种双写不值得为省一次跳转而留。
       */}
@@ -296,9 +296,9 @@ export default function GroupExtraSettings({
         <Button
           size='small'
           theme='borderless'
-          onClick={() => navigate('/console/setting?tab=operation')}
+          onClick={() => navigate('/console/points?tab=rules')}
         >
-          {t('去运营设置开关')}
+          {t('去积分管理开关')}
         </Button>
       </div>
       <Text type='tertiary' size='small' className='mb-2 block'>

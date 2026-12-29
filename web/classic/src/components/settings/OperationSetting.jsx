@@ -25,8 +25,6 @@ import SettingsWatermark from '../../pages/Setting/Operation/SettingsWatermark';
 import SettingsLog from '../../pages/Setting/Operation/SettingsLog';
 import SettingsMonitoring from '../../pages/Setting/Operation/SettingsMonitoring';
 import SettingsCreditLimit from '../../pages/Setting/Operation/SettingsCreditLimit';
-import SettingsCheckin from '../../pages/Setting/Operation/SettingsCheckin';
-import SettingsPoints from '../../pages/Setting/Operation/SettingsPoints';
 import SettingsAdminNotification from '../../pages/Setting/Operation/SettingsAdminNotification';
 import { API, showError, toBoolean } from '../../helpers';
 
@@ -72,7 +70,7 @@ const OperationSetting = () => {
     SensitiveWords: '',
     SensitiveRefusalText: '',
 
-    /* 内容审核设置：keyword_enabled 必须在此声明为布尔，理由同下面积分设置那段注释 */
+    /* 内容审核设置：布尔 key 必须在此声明，getOptions 只对声明为布尔的 key 做 toBoolean */
     'moderation.mode': 'off',
     // 默认值必须与 setting/system_setting/moderation.go 的 moderationSettings 一致：
     // /api/option/ 没回来时（getOptions 失败只弹 toast，不改 inputs）页面显示的就是
@@ -120,35 +118,12 @@ const OperationSetting = () => {
     AutomaticRetryStatusCodes:
       '100-199,300-399,401-407,409-499,500-503,505-523,525-599',
     'monitor_setting.auto_test_channel_enabled': false,
-    'monitor_setting.auto_test_channel_minutes': 10 /* 签到设置 */,
-    'checkin_setting.enabled': false,
-    'checkin_setting.min_quota': 1000,
-    'checkin_setting.max_quota': 10000,
-    'checkin_setting.reward_type': 'quota',
-    'checkin_setting.min_points': 0,
-    'checkin_setting.max_points': 0,
-    // 子组件 SettingsCheckin 只接收这里声明过的 key（它按自身状态过滤 props.options，
-    // 首轮拿到的是这里的初值），漏声明就会在页面上显示为空。
-    'checkin_setting.points_expire_weeks': 0,
-
-    /* 积分设置：布尔 key 必须在此声明，getOptions 只对声明为布尔的 key 做
-       toBoolean，否则 "false" 字符串透传给 Form.Switch 会显示为开 */
-    'points_setting.enabled': false,
-    'points_setting.require_kyc': true,
-    // 0 = 自动（按 QPU / (汇率 × 100) 实时推算）。这里只是加载完成前的占位，
-    // 实际显示的是 /api/option/ 下发的后端值。
-    'points_setting.quota_per_point': 0,
-    'points_setting.kyc_verified_points': 0,
-    'points_setting.kyc_inviter_points': 0,
-    'points_setting.new_user_points': 0,
-    'points_setting.new_user_expire_days': 0,
-    'points_setting.kyc_verified_expire_days': 0,
-    'points_setting.kyc_inviter_expire_days': 0,
+    'monitor_setting.auto_test_channel_minutes': 10,
 
     /* 令牌设置 */
     'token_setting.max_user_tokens': 1000,
 
-    /* 管理员通知设置：5 个 notify_* 必须在此声明为布尔，理由同上（积分设置那段注释） */
+    /* 管理员通知设置：5 个 notify_* 必须在此声明为布尔，理由同上（布尔 key 必须提前声明） */
     'notification_setting.wechat_work_webhook_url': '',
     'notification_setting.dingtalk_webhook_url': '',
     'notification_setting.notify_feedback': false,
@@ -221,14 +196,6 @@ const OperationSetting = () => {
         {/* 额度设置 */}
         <Card style={{ marginTop: '10px' }}>
           <SettingsCreditLimit options={inputs} refresh={onRefresh} />
-        </Card>
-        {/* 签到设置 */}
-        <Card style={{ marginTop: '10px' }}>
-          <SettingsCheckin options={inputs} refresh={onRefresh} />
-        </Card>
-        {/* 积分设置 */}
-        <Card style={{ marginTop: '10px' }}>
-          <SettingsPoints options={inputs} refresh={onRefresh} />
         </Card>
         {/* 管理员通知设置 */}
         <Card style={{ marginTop: '10px' }}>

@@ -356,6 +356,11 @@ func UpdateOption(key string, value string) error {
 	if isRetiredFXOption(key) || key == legacySiteFXBackupKey {
 		return fmt.Errorf("配置 %s 不可修改，请使用全局模型源汇率", key)
 	}
+	if key == "points_setting.register_rewards" {
+		if err := operation_setting.CheckRegisterPointsRewards(value); err != nil {
+			return err
+		}
+	}
 	// Save to database first
 	// 新键首次保存时 FirstOrCreate 与 Save 必须同事务：Save 失败要回滚掉刚插入的
 	// 空值行，否则其他副本后续重放会把空配置当成真实值。写库失败必须报出去，
@@ -612,6 +617,9 @@ func getOptionValues(tx *gorm.DB, keys []string) (map[string]string, error) {
 func updateOptionMap(key string, value string) (err error) {
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
+	if common.OptionMap == nil {
+		common.OptionMap = make(map[string]string)
+	}
 	common.OptionMap[key] = value
 
 	// 检查是否是模型配置 - 使用更规范的方式处理
