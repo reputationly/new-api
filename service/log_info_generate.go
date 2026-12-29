@@ -135,6 +135,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	if aliasSource := common.GetContextKeyString(ctx, constant.ContextKeyAliasSourceModel); aliasSource != "" {
 		adminInfo["alias_source_model"] = aliasSource
 	}
+	if requestParams := AdminRequestParams(ctx, relayInfo); len(requestParams) > 0 {
+		adminInfo["request_params"] = requestParams
+	}
 
 	AppendChannelAffinityAdminInfo(ctx, adminInfo)
 

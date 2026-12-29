@@ -356,8 +356,12 @@ type TaskPrivateData struct {
 	// PrivateData 是 json:"-"，不会出现在任何对外响应里。
 	ClientIp string `json:"client_ip,omitempty"`
 	// ClientUserAgent 同 ClientIp：提交时客户端的 User-Agent。
-	ClientUserAgent string              `json:"client_user_agent,omitempty"`
-	BillingContext  *TaskBillingContext `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
+	ClientUserAgent string `json:"client_user_agent,omitempty"`
+	// RequestParams 管理员使用日志需要的请求参数快照（如异步图片的尺寸/像素）。
+	// 与 ClientIp 同理：提交后请求体不再保留，而延迟记账的终值日志发生在轮询期；
+	// 只用于 admin_info.request_params 展示，不参与计费。
+	RequestParams  map[string]interface{} `json:"request_params,omitempty"`
+	BillingContext *TaskBillingContext    `json:"billing_context,omitempty"` // 计费参数快照（用于轮询阶段重新计算）
 	// BilledUsage 异步图片任务结算时落下的引擎实测用量快照。对外查询端点
 	// （GET /v1/images/generations/{id}）要回真实 usage；结算发生在轮询期，
 	// 那时回执早已不在，只能随任务存。旧任务没有这项，回显退化为占位值。

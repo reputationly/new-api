@@ -52,6 +52,47 @@ import { getEntitlementLogInfo } from '../../helpers/entitlementLog';
 import { buildArkLogDetails } from '../../helpers/arkBilling';
 import { parseTiersFromExpr } from '../../helpers/billingExprTerms';
 
+// 图片与原始思考参数可能字段很多且随模型变化，统一收进一个折叠 JSON：
+// 默认只占一行，管理员需要时再展开查看/复制。
+const sortJsonValue = (value) => {
+  if (Array.isArray(value)) {
+    return value.map(sortJsonValue);
+  }
+  if (value && typeof value === 'object') {
+    return Object.keys(value)
+      .sort()
+      .reduce((acc, key) => {
+        acc[key] = sortJsonValue(value[key]);
+        return acc;
+      }, {});
+  }
+  return value;
+};
+
+const AdminRequestParamsJson = ({ params, t }) => (
+  <details style={{ maxWidth: '720px' }}>
+    <summary style={{ cursor: 'pointer', color: 'var(--semi-color-primary)' }}>
+      {t('查看 JSON')}
+    </summary>
+    <pre
+      style={{
+        margin: '8px 0 0',
+        padding: '10px 12px',
+        maxHeight: '360px',
+        overflow: 'auto',
+        borderRadius: '8px',
+        background: 'var(--semi-color-fill-0)',
+        fontSize: '12px',
+        lineHeight: 1.5,
+        whiteSpace: 'pre-wrap',
+        wordBreak: 'break-word',
+      }}
+    >
+      {JSON.stringify(sortJsonValue(params), null, 2)}
+    </pre>
+  </details>
+);
+
 export const useLogsData = () => {
   const { t } = useTranslation();
 
@@ -448,6 +489,9 @@ export const useLogsData = () => {
       // 历史日志（含 V1 期）是美元口径，见 normalizeLogPricing 的注释。
       let other = normalizeLogPricing(getLogOther(logs[i].other));
       const pricingDetail = logs[i].pricing_detail;
+      const adminRequestParams = isAdminUser
+        ? other?.admin_info?.request_params
+        : null;
       let expandDataLocal = [];
       if (logs[i].type === 2 && other?.estimatedLegacyFX && !pricingDetail) {
         expandDataLocal.push({
@@ -829,6 +873,16 @@ export const useLogsData = () => {
         expandDataLocal.push({
           key: t('计费模式'),
           value: localCountMode,
+        });
+      }
+      if (
+        isAdminUser &&
+        adminRequestParams &&
+        Object.keys(adminRequestParams).length > 0
+      ) {
+        expandDataLocal.push({
+          key: t('请求参数'),
+          value: <AdminRequestParamsJson params={adminRequestParams} t={t} />,
         });
       }
       if (isAdminUser && logs[i].type === 1) {

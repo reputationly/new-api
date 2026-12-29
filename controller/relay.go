@@ -850,6 +850,10 @@ func RelayTask(c *gin.Context) {
 		// 轮询阶段没有请求上下文，结算/退款日志的 IP 只能靠这里冻结。
 		task.PrivateData.ClientIp = c.ClientIP()
 		task.PrivateData.ClientUserAgent = model.ClientUserAgent(c)
+		// 管理员日志的请求参数同样只在提交时存在；延迟记账的终值日志在轮询期生成。
+		if requestParams := service.TaskAdminRequestParams(c); len(requestParams) > 0 {
+			task.PrivateData.RequestParams = requestParams
+		}
 		task.PrivateData.BillingContext = &model.TaskBillingContext{
 			PricingCurrency: relayInfo.PriceData.PricingCurrency,
 			ModelSourceRate: relayInfo.PriceData.ModelSourceRate,

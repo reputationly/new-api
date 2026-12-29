@@ -184,6 +184,11 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo) {
 	other["request_path"] = c.Request.URL.Path
 	other["price_unit"] = common.PriceUnitCNY
 	appendPricingCurrency(other, info.PriceData)
+	if requestParams := TaskAdminRequestParams(c); len(requestParams) > 0 {
+		other["admin_info"] = map[string]interface{}{
+			"request_params": requestParams,
+		}
+	}
 	other["model_price"] = info.PriceData.ModelPrice
 	if info.PriceData.ModelRatio > 0 {
 		other["model_ratio"] = info.PriceData.ModelRatio
@@ -458,6 +463,11 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 	if props.UpstreamModelName != "" && props.UpstreamModelName != props.OriginModelName {
 		other["is_model_mapped"] = true
 		other["upstream_model_name"] = props.UpstreamModelName
+	}
+	if len(task.PrivateData.RequestParams) > 0 {
+		other["admin_info"] = map[string]interface{}{
+			"request_params": task.PrivateData.RequestParams,
+		}
 	}
 	// 只有按次/按个任务才标计件。token 计费任务（PerCallBilling=false，差额结算走
 	// RecalculateTaskQuotaByTokens）保留 token 用量，避免对账把它误当 1 个计件。
