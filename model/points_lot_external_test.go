@@ -75,11 +75,12 @@ func openPointsExternalDB(t *testing.T, dialect, dsn string) *gorm.DB {
 	for _, stmt := range []string{
 		"DROP TABLE IF EXISTS points_lots",
 		"DROP TABLE IF EXISTS fund_entries",
+		"DROP TABLE IF EXISTS redemptions",
 		"DROP TABLE IF EXISTS users",
 	} {
 		require.NoError(t, db.Exec(stmt).Error, stmt)
 	}
-	require.NoError(t, db.AutoMigrate(&User{}, &PointsLot{}, &FundEntry{}))
+	require.NoError(t, db.AutoMigrate(&User{}, &PointsLot{}, &FundEntry{}, &Redemption{}))
 	return db
 }
 

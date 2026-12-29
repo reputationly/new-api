@@ -171,6 +171,104 @@ func GetRedemptionById(id int) (*Redemption, error) {
 	return &redemption, err
 }
 
+// redeemTx 在一个事务内完成兑换码校验、抢占与入账。
+//
+// 并发安全：不依赖 FOR UPDATE（GORM v2 不消费 gorm:query_option，SQLite 也不支持
+// 行锁）。先用「status 仍为未使用」的条件更新原子抢占兑换码，抢到的请求才继续入账。
+// 条件更新由数据库串行化，三库通用；后续任一步失败都会回滚抢占。
+func redeemTx(tx *gorm.DB, key string, userId int) (*Redemption, error) {
+	redemption := &Redemption{}
+	keyCol := "`key`"
+	if common.UsingPostgreSQL {
+		keyCol = `"key"`
+	}
+	err := tx.Where(keyCol+" = ?", key).First(redemption).Error
+	if err != nil {
+		return nil, errors.New("无效的兑换码")
+	}
+	if redemption.Status != common.RedemptionCodeStatusEnabled {
+		return nil, errors.New("该兑换码已被使用")
+	}
+	now := common.GetTimestamp()
+	if redemption.ExpiredTime != 0 && redemption.ExpiredTime < now {
+		return nil, errors.New("该兑换码已过期")
+	}
+	// 总开关关闭禁兑积分码（§8.5，与创建侧禁建对称）；事务回滚后码保持未使用，
+	// 恢复开关后仍可兑（存量积分保留原则的对称面）
+	if redemption.RewardType == RedemptionRewardPoints && !operation_setting.GetPointsSetting().Enabled {
+		return nil, errors.New("积分系统已关闭，无法兑换积分码")
+	}
+	// 注意：此处刻意不做 RequireKyc/IsUserPointsEligible 检查——码是用户主动持有的，
+	// 拒兑等于没收。RequireKyc 只是发放侧（签到、邀请人赠分）的门，兑入与使用都不设门。
+	// 入账流水。兑换码是赠送物（CashFen=0，不计营收）——即使是卖出去的码，收入也已在
+	// 售卖那一刻由支付流水记过，这里再记一次就是重复确认收入。
+	// 幂等键取兑换码 id：一张码只能兑一次（Status 已置 used），天然唯一。
+	redemptionRefId := strconv.Itoa(redemption.Id)
+	// 过期时间已在上方按同一时刻校验；历史数据可能是 NULL，不能在抢占条件里再比较
+	// expired_time，否则 NULL 码会在这一刻匹配失败、被误报为已使用。
+	claim := tx.Model(&Redemption{}).
+		Where("id = ? AND status = ?", redemption.Id, common.RedemptionCodeStatusEnabled).
+		Updates(map[string]interface{}{
+			"status":        common.RedemptionCodeStatusUsed,
+			"redeemed_time": now,
+			"used_user_id":  userId,
+		})
+	if claim.Error != nil {
+		return nil, claim.Error
+	}
+	if claim.RowsAffected != 1 {
+		return nil, errors.New("该兑换码已被使用")
+	}
+	redemption.RedeemedTime = now
+	redemption.Status = common.RedemptionCodeStatusUsed
+	redemption.UsedUserId = userId
+
+	if redemption.RewardType == RedemptionRewardPoints {
+		// 积分码：余额、批次、流水一起走 GrantPointsTx。裸写 points_balance 会让这笔
+		// 余额没有批次，下次 sync 直接表现为 surplus。
+		if _, err := GrantPointsTx(tx, PointsGrant{
+			UserId:    userId,
+			Quota:     int64(redemption.Quota),
+			Source:    FundSourceRedemption,
+			RefId:     redemptionRefId,
+			ExpiresAt: ExpireAtDays(now, redemption.PointsExpireDays),
+			Now:       now,
+			Fund: FundEntry{
+				Kind: FundKindGift, Source: FundSourceRedemption,
+				RefType: FundRefRedemption, RefId: redemptionRefId,
+				Remark: redemption.Name,
+			},
+		}); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := tx.Model(&User{}).Where("id = ?", userId).
+			Update("quota", gorm.Expr("quota + ?", redemption.Quota)).Error; err != nil {
+			return nil, err
+		}
+		inserted, err := insertFundEntryTx(tx, &FundEntry{
+			UserId:     userId,
+			Account:    FundAccountCash,
+			Kind:       FundKindGift,
+			QuotaDelta: int64(redemption.Quota),
+			CashFen:    0,
+			Source:     FundSourceRedemption,
+			RefType:    FundRefRedemption,
+			RefId:      redemptionRefId,
+			Remark:     redemption.Name,
+		})
+		if err != nil {
+			return nil, err
+		}
+		if !inserted {
+			// 幂等键（ref_type, ref_id）已存在：说明该码已有入账流水，
+			// 必须连同余额增加与状态抢占一起回滚，避免只入账不记账。
+			return nil, errors.New("该兑换码已有入账流水")
+		}
+	}
+	return redemption, nil
+}
+
 // Redeem 兑换成功后返回面值(quota unit)与奖励类型(rewardType)，
 // 供接口层区分「充额度 / 充积分」——前端弹窗文案与本地余额更新按类型分支。
 func Redeem(key string, userId int) (quota int, rewardType string, err error) {
@@ -180,86 +278,20 @@ func Redeem(key string, userId int) (quota int, rewardType string, err error) {
 	if userId == 0 {
 		return 0, "", errors.New("无效的 user id")
 	}
-	redemption := &Redemption{}
-
-	keyCol := "`key`"
-	if common.UsingPostgreSQL {
-		keyCol = `"key"`
-	}
 	common.RandomSleep()
+	var redemption *Redemption
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		err := tx.Set("gorm:query_option", "FOR UPDATE").Where(keyCol+" = ?", key).First(redemption).Error
-		if err != nil {
-			return errors.New("无效的兑换码")
-		}
-		if redemption.Status != common.RedemptionCodeStatusEnabled {
-			return errors.New("该兑换码已被使用")
-		}
-		if redemption.ExpiredTime != 0 && redemption.ExpiredTime < common.GetTimestamp() {
-			return errors.New("该兑换码已过期")
-		}
-		// 总开关关闭禁兑积分码（§8.5，与创建侧禁建对称）；事务回滚后码保持未使用，
-		// 恢复开关后仍可兑（存量积分保留原则的对称面）
-		if redemption.RewardType == RedemptionRewardPoints && !operation_setting.GetPointsSetting().Enabled {
-			return errors.New("积分系统已关闭，无法兑换积分码")
-		}
-		// 注意：此处刻意不做 RequireKyc/IsUserPointsEligible 检查——码是用户主动持有的，
-		// 拒兑等于没收。RequireKyc 只是发放侧（签到、邀请人赠分）的门，兑入与使用都不设门。
-		// 入账流水。兑换码是赠送物（CashFen=0，不计营收）——即使是卖出去的码，收入也已在
-		// 售卖那一刻由支付流水记过，这里再记一次就是重复确认收入。
-		// 幂等键取兑换码 id：一张码只能兑一次（Status 已置 used），天然唯一。
-		redemptionRefId := strconv.Itoa(redemption.Id)
-		if redemption.RewardType == RedemptionRewardPoints {
-			// 积分码：余额、批次、流水一起走 GrantPointsTx。裸写 points_balance 会让这笔
-			// 余额没有批次，下次 sync 直接表现为 surplus。
-			now := common.GetTimestamp()
-			if _, err := GrantPointsTx(tx, PointsGrant{
-				UserId:    userId,
-				Quota:     int64(redemption.Quota),
-				Source:    FundSourceRedemption,
-				RefId:     redemptionRefId,
-				ExpiresAt: ExpireAtDays(now, redemption.PointsExpireDays),
-				Now:       now,
-				Fund: FundEntry{
-					Kind: FundKindGift, Source: FundSourceRedemption,
-					RefType: FundRefRedemption, RefId: redemptionRefId,
-					Remark: redemption.Name,
-				},
-			}); err != nil {
-				return err
-			}
-		} else {
-			if err := tx.Model(&User{}).Where("id = ?", userId).
-				Update("quota", gorm.Expr("quota + ?", redemption.Quota)).Error; err != nil {
-				return err
-			}
-			if _, err := insertFundEntryTx(tx, &FundEntry{
-				UserId:     userId,
-				Account:    FundAccountCash,
-				Kind:       FundKindGift,
-				QuotaDelta: int64(redemption.Quota),
-				CashFen:    0,
-				Source:     FundSourceRedemption,
-				RefType:    FundRefRedemption,
-				RefId:      redemptionRefId,
-				Remark:     redemption.Name,
-			}); err != nil {
-				return err
-			}
-		}
-		redemption.RedeemedTime = common.GetTimestamp()
-		redemption.Status = common.RedemptionCodeStatusUsed
-		redemption.UsedUserId = userId
-		err = tx.Save(redemption).Error
-		return err
+		var txErr error
+		redemption, txErr = redeemTx(tx, key, userId)
+		return txErr
 	})
 	if err != nil {
 		common.SysError("redemption failed: " + err.Error())
 		return 0, "", ErrRedeemFailed
 	}
+	// 额度与积分都走 Redis-first 热路径，兑换后失效缓存下次回源，避免读到旧值
+	_ = InvalidateUserCache(userId)
 	if redemption.RewardType == RedemptionRewardPoints {
-		// 积分走 Redis-first 热路径，兑换后失效缓存下次回源，避免读到旧值
-		_ = InvalidateUserCache(userId)
 		RecordLog(userId, LogTypeTopup, fmt.Sprintf("通过兑换码获得 %d 积分，兑换码ID %d",
 			common.QuotaToPoints(redemption.Quota), redemption.Id)+
 			PointsExpiryLogSuffix(ExpireAtDays(redemption.RedeemedTime, redemption.PointsExpireDays)))
@@ -280,11 +312,34 @@ func (redemption *Redemption) SelectUpdate() error {
 	return DB.Model(redemption).Select("redeemed_time", "status").Updates(redemption).Error
 }
 
-// Update Make sure your token's fields is completed, because this will update non-zero values
+// Update 只更新管理员可编辑的字段，不碰 status / redeemed_time，避免编辑期间用户
+// 恰好兑换后被旧值覆盖回未使用。
 func (redemption *Redemption) Update() error {
 	var err error
-	err = DB.Model(redemption).Select("name", "status", "quota", "redeemed_time", "expired_time", "points_expire_days").Updates(redemption).Error
+	err = DB.Model(redemption).Select("name", "quota", "expired_time", "points_expire_days").Updates(redemption).Error
 	return err
+}
+
+// UpdateStatus 仅修改状态。已使用的兑换码不允许被改回未使用/禁用，避免并发兑换后
+// 管理端的启停操作覆盖领取结果。
+func (redemption *Redemption) UpdateStatus() error {
+	res := DB.Model(&Redemption{}).
+		Where("id = ? AND status <> ?", redemption.Id, common.RedemptionCodeStatusUsed).
+		Update("status", redemption.Status)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected > 0 {
+		return nil
+	}
+	var current Redemption
+	if err := DB.First(&current, redemption.Id).Error; err != nil {
+		return err
+	}
+	if current.Status == redemption.Status {
+		return nil
+	}
+	return errors.New("该兑换码已使用，无法修改状态")
 }
 
 func (redemption *Redemption) Delete() error {

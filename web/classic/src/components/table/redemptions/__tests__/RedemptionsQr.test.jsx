@@ -281,7 +281,9 @@ describe('二维码弹窗轮询', () => {
     expect(screen.getByText('兑换码二维码')).toBeInTheDocument();
     await flush(0);
 
-    expect(API.get).toHaveBeenCalledWith('/api/redemption/11');
+    expect(API.get).toHaveBeenCalledWith('/api/redemption/11', {
+      skipErrorHandler: true,
+    });
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(showInfo).toHaveBeenCalledTimes(1);
     expect(showInfo).toHaveBeenCalledWith('该兑换码已被用户兑换，记录已更新');
@@ -346,6 +348,43 @@ describe('二维码弹窗轮询', () => {
     expect(refresh).toHaveBeenCalledTimes(1);
     expect(showInfo).toHaveBeenCalledTimes(1);
     expect(showInfo).toHaveBeenCalledWith('兑换码状态已变化，二维码已关闭');
+  });
+
+  it('兑换码被删除时关闭弹窗、刷新列表并提示已删除', async () => {
+    API.get.mockResolvedValue({
+      data: { success: false, message: 'record not found' },
+    });
+    const refresh = vi.fn();
+    render(
+      <RedemptionsTable {...createTableProps([makeRecord()], { refresh })} />,
+    );
+
+    openQrModal();
+    await flush(0);
+
+    expect(API.get).toHaveBeenCalledWith('/api/redemption/11', {
+      skipErrorHandler: true,
+    });
+    expect(refresh).toHaveBeenCalledTimes(1);
+    expect(showInfo).toHaveBeenCalledWith('兑换码已被删除，二维码已关闭');
+  });
+
+  it('长时间打开后自动降频，避免一个弹窗耗尽接口限流额度', async () => {
+    API.get.mockResolvedValue({
+      data: { success: true, data: { status: 1, expired_time: 0 } },
+    });
+    render(<RedemptionsTable {...createTableProps([makeRecord()])} />);
+
+    openQrModal();
+    await flush(0);
+    expect(API.get).toHaveBeenCalledTimes(1);
+
+    // 前 30 秒保持 2 秒一次（0..28s 共 15 次）；30 秒后降到 10 秒一次。
+    await flush(30000);
+    expect(API.get).toHaveBeenCalledTimes(15);
+
+    await flush(30000);
+    expect(API.get).toHaveBeenCalledTimes(18);
   });
 
   it('页面隐藏时暂停，恢复可见后立即复查', async () => {

@@ -197,8 +197,10 @@ func UpdateRedemption(c *gin.Context) {
 	}
 	if statusOnly != "" {
 		cleanRedemption.Status = redemption.Status
+		err = cleanRedemption.UpdateStatus()
+	} else {
+		err = cleanRedemption.Update()
 	}
-	err = cleanRedemption.Update()
 	if err != nil {
 		common.ApiError(c, err)
 		return

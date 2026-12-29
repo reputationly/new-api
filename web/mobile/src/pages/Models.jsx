@@ -518,8 +518,8 @@ const Models = () => {
                   {supportsPoints(m) && (
                     <span
                       className='m-model-points-badge'
-                      title='支持积分兑换'
-                      aria-label='支持积分兑换'
+                      title='可用积分抵扣，实际消耗以账单为准'
+                      aria-label='可用积分抵扣'
                     >
                       积分
                     </span>
@@ -699,8 +699,8 @@ const Models = () => {
               {supportsPoints(detail) && (
                 <span
                   className='m-model-points-badge'
-                  title='支持积分兑换'
-                  aria-label='支持积分兑换'
+                  title='可用积分抵扣，实际消耗以账单为准'
+                  aria-label='可用积分抵扣'
                 >
                   积分
                 </span>

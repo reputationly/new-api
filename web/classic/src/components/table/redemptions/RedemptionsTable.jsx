@@ -76,15 +76,17 @@ const RedemptionsTable = (redemptionsData) => {
     setShowQrModal(false);
   };
 
-  const handleQrStatusChange = ({ status }) => {
+  const handleQrStatusChange = ({ status, removed }) => {
     if (qrHandledRef.current) return;
     qrHandledRef.current = true;
     // 状态已变化，先禁用当前行，防止刷新完成前再次打开二维码
-    if (qrRecord && status !== REDEMPTION_STATUS.UNUSED) {
+    if (qrRecord && status != null && status !== REDEMPTION_STATUS.UNUSED) {
       qrRecord.status = status;
     }
     setShowQrModal(false);
-    if (status === REDEMPTION_STATUS.USED) {
+    if (removed) {
+      showInfo(t('兑换码已被删除，二维码已关闭'));
+    } else if (status === REDEMPTION_STATUS.USED) {
       showInfo(t('该兑换码已被用户兑换，记录已更新'));
     } else {
       showInfo(t('兑换码状态已变化，二维码已关闭'));

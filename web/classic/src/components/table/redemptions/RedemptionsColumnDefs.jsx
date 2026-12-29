@@ -183,7 +183,8 @@ export const getRedemptionsColumns = ({
     {
       title: '',
       dataIndex: 'operate',
-      width: 236,
+      fixed: 'right',
+      width: 230,
       render: (text, record) => {
         // Create dropdown menu items for more operations
         const moreMenuItems = [
