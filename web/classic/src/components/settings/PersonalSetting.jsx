@@ -243,15 +243,24 @@ const PersonalSetting = () => {
   };
 
   const generateAccessToken = async () => {
-    const res = await API.get('/api/user/token');
-    const { success, message, data } = res.data;
-    if (success) {
-      setSystemToken(data);
-      await copy(data);
-      showSuccess(t('令牌已重置并已复制到剪贴板'));
-    } else {
-      showError(message);
-    }
+    const requestToken = async () => {
+      const res = await API.get('/api/user/token', { skipErrorHandler: true });
+      const { success, message, data } = res.data;
+      if (success) {
+        setSystemToken(data);
+        await copy(data);
+        showSuccess(t('令牌已重置并已复制到剪贴板'));
+      } else {
+        showError(message);
+      }
+      return res.data;
+    };
+
+    // 访问令牌是长期凭证，服务端要求先完成二次验证才允许重置。
+    await startPasskeyManagementVerification(requestToken, {
+      title: t('重置访问令牌'),
+      description: t('为了保护账户安全，请验证您的身份。'),
+    });
   };
 
   const loadPasskeyStatus = async () => {

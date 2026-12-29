@@ -195,7 +195,11 @@ func ResetSubAccountPassword(subUserId int, newPassword string) error {
 	if err != nil {
 		return err
 	}
-	if err := DB.Model(&User{}).Where("id = ?", subUserId).Update("password", hashed).Error; err != nil {
+	// 与普通用户改密码一致：重置子账户密码必须吊销它已有的会话。
+	if err := DB.Model(&User{}).Where("id = ?", subUserId).Updates(map[string]interface{}{
+		"password":        hashed,
+		"session_version": gorm.Expr("session_version + 1"),
+	}).Error; err != nil {
 		return err
 	}
 	return invalidateUserCache(subUserId)
@@ -203,7 +207,12 @@ func ResetSubAccountPassword(subUserId int, newPassword string) error {
 
 // SetSubAccountStatus 启用/禁用子账户（status 复用 users.status；禁用后无法登录）。
 func SetSubAccountStatus(subUserId int, status int) error {
-	if err := DB.Model(&User{}).Where("id = ?", subUserId).Update("status", status).Error; err != nil {
+	updates := map[string]interface{}{"status": status}
+	if status == common.UserStatusDisabled {
+		// 禁用时递增版本，避免重新启用后旧 cookie 复活。
+		updates["session_version"] = gorm.Expr("session_version + 1")
+	}
+	if err := DB.Model(&User{}).Where("id = ?", subUserId).Updates(updates).Error; err != nil {
 		return err
 	}
 	return invalidateUserCache(subUserId)

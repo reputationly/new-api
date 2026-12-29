@@ -127,7 +127,7 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.PUT("/self", middleware.SubAccountForbidden(), controller.UpdateSelf)
 				// 子账户由企业主账户管理生命周期，禁止自删（否则绕过「有绑定不可删」的绑定保护）
 				selfRoute.DELETE("/self", middleware.SubAccountForbidden(), controller.DeleteSelf)
-				selfRoute.GET("/token", controller.GenerateAccessToken)
+				selfRoute.GET("/token", middleware.SecureVerificationRequired(), controller.GenerateAccessToken)
 				selfRoute.GET("/passkey", controller.PasskeyStatus)
 				// 子账户不得自设 passkey（M3-4）：注册新登录因子会让企业「改密码吊销」失效。
 				selfRoute.POST("/passkey/register/begin", middleware.SubAccountForbidden(), controller.PasskeyRegisterBegin)

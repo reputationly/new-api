@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/dto"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -99,6 +100,7 @@ func setupLogin(user *model.User, c *gin.Context) {
 	session.Set("role", user.Role)
 	session.Set("status", user.Status)
 	session.Set("group", user.Group)
+	session.Set("sv", user.SessionVersion)
 	err := session.Save()
 	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgUserSessionSaveFailed)
@@ -129,6 +131,49 @@ func setupLogin(user *model.User, c *gin.Context) {
 			"parent_user_id":    user.ParentUserId,
 		},
 	})
+}
+
+// refreshCurrentSessionVersion 在 session_version 递增后同步当前浏览器的 sv，
+// 让执行改密码/绑定 Passkey 等自助操作的用户本人保持在线，而其他旧会话被吊销。
+func refreshCurrentSessionVersion(c *gin.Context, userId int) {
+	user, err := model.GetUserById(userId, false)
+	if err != nil {
+		common.SysLog(fmt.Sprintf("failed to reload user %d after session_version bump: %s", userId, err.Error()))
+		return
+	}
+	session := sessions.Default(c)
+	session.Set("sv", user.SessionVersion)
+	if err := session.Save(); err != nil {
+		common.SysError(fmt.Sprintf("failed to refresh session_version for user %d: %s", userId, err.Error()))
+	}
+}
+
+// bumpUserSessionVersion 递增用户 session_version；refreshCurrent 仅用于用户本人操作自己的账号，
+// 管理员对他人操作时不能刷新管理员自己的会话。
+func bumpUserSessionVersion(c *gin.Context, userId int, refreshCurrent bool) error {
+	if err := model.IncrementUserSessionVersion(userId); err != nil {
+		return err
+	}
+	if refreshCurrent {
+		refreshCurrentSessionVersion(c, userId)
+	}
+	return nil
+}
+
+// requireSessionUser 校验浏览器会话对应的用户仍启用且 session_version 匹配。
+// 不能直接套 UserAuth：它要求 New-Api-User 请求头，而绑定接口（尤其 Telegram 回跳）
+// 是浏览器导航，带不上自定义头。
+func requireSessionUser(c *gin.Context) (*model.User, bool) {
+	user, ok := middleware.SessionUser(c)
+	if !ok {
+		c.JSON(http.StatusUnauthorized, gin.H{
+			"success": false,
+			"message": common.TranslateMessage(c, i18n.MsgAuthNotLoggedIn),
+		})
+		c.Abort()
+		return nil, false
+	}
+	return user, true
 }
 
 func Logout(c *gin.Context) {
@@ -671,6 +716,9 @@ func UpdateUser(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if updatePassword && updatedUser.Id == c.GetInt("id") {
+		refreshCurrentSessionVersion(c, updatedUser.Id)
+	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
 		"message": "",
@@ -809,6 +857,9 @@ func UpdateSelf(c *gin.Context) {
 	if err := cleanUser.Update(updatePassword); err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	if updatePassword {
+		refreshCurrentSessionVersion(c, cleanUser.Id)
 	}
 
 	c.JSON(http.StatusOK, gin.H{
@@ -1229,6 +1280,12 @@ func ManageUser(c *gin.Context) {
 			common.SysLog(fmt.Sprintf("failed to invalidate tokens cache for user %d: %s", user.Id, err.Error()))
 		}
 	}
+	// 封禁期间 status 已会阻止访问；同时递增 session_version 防止解封后旧 cookie 复活。
+	if req.Action == "disable" {
+		if err := model.IncrementUserSessionVersion(user.Id); err != nil {
+			common.SysLog(fmt.Sprintf("failed to increment session_version for disabled user %d: %s", user.Id, err.Error()))
+		}
+	}
 	clearUser := model.User{
 		Role:   user.Role,
 		Status: user.Status,
@@ -1247,6 +1304,10 @@ type emailBindRequest struct {
 }
 
 func EmailBind(c *gin.Context) {
+	user, ok := requireSessionUser(c)
+	if !ok {
+		return
+	}
 	var req emailBindRequest
 	if err := common.DecodeJson(c.Request.Body, &req); err != nil {
 		common.ApiError(c, errors.New("invalid request body"))
@@ -1258,20 +1319,9 @@ func EmailBind(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
 		return
 	}
-	session := sessions.Default(c)
-	id := session.Get("id")
-	user := model.User{
-		Id: id.(int),
-	}
-	err := user.FillUserById()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
 	user.Email = email
 	// no need to check if this email already taken, because we have used verification code to check it
-	err = user.Update(false)
-	if err != nil {
+	if err := user.Update(false); err != nil {
 		common.ApiError(c, err)
 		return
 	}

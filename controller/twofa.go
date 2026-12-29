@@ -262,6 +262,10 @@ func Disable2FA(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if err := bumpUserSessionVersion(c, userId, true); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 
 	// 记录操作日志
 	model.RecordLog(userId, model.LogTypeSystem, "禁用两步验证")
@@ -537,6 +541,10 @@ func AdminDisable2FA(c *gin.Context) {
 			})
 			return
 		}
+		common.ApiError(c, err)
+		return
+	}
+	if err := bumpUserSessionVersion(c, userId, false); err != nil {
 		common.ApiError(c, err)
 		return
 	}

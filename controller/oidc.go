@@ -184,6 +184,10 @@ func OidcAuth(c *gin.Context) {
 }
 
 func OidcBind(c *gin.Context) {
+	user, ok := requireSessionUser(c)
+	if !ok {
+		return
+	}
 	if !system_setting.GetOIDCSettings().Enabled {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -197,28 +201,15 @@ func OidcBind(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	user := model.User{
-		OidcId: oidcUser.OpenID,
-	}
-	if model.IsOidcIdAlreadyTaken(user.OidcId) {
+	if model.IsOidcIdAlreadyTaken(oidcUser.OpenID) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "该 OIDC 账户已被绑定",
 		})
 		return
 	}
-	session := sessions.Default(c)
-	id := session.Get("id")
-	// id := c.GetInt("id")  // critical bug!
-	user.Id = id.(int)
-	err = user.FillUserById()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
 	user.OidcId = oidcUser.OpenID
-	err = user.Update(false)
-	if err != nil {
+	if err := user.Update(false); err != nil {
 		common.ApiError(c, err)
 		return
 	}

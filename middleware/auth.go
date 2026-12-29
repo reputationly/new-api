@@ -34,6 +34,40 @@ func validUserInfo(username string, role int) bool {
 	return true
 }
 
+// sessionVersionMatches 比对会话里签发时的 sv 与数据库当前 session_version。
+// 旧会话没有 sv 时按 0 处理，与用户字段默认值一致，因此部署本次改动不会把所有人踢下线；
+// 用户发生过吊销后 session_version >= 1，旧 cookie 会被拒绝。
+func sessionVersionMatches(session sessions.Session, user *model.User) bool {
+	if user == nil {
+		return false
+	}
+	raw := session.Get("sv")
+	if raw == nil {
+		return user.SessionVersion == 0
+	}
+	sv, ok := raw.(int)
+	return ok && sv == user.SessionVersion
+}
+
+// SessionUser 从会话里取当前用户并做完整校验：用户存在、状态启用、session_version 匹配。
+// 与 authHelper 不同，它不要求 New-Api-User 请求头、也不写响应，供 UserAuth 覆盖不到
+// 但依赖浏览器会话的入口使用（邮件/微信/Telegram/OAuth 绑定等，浏览器跳转带不上自定义头）。
+func SessionUser(c *gin.Context) (*model.User, bool) {
+	session := sessions.Default(c)
+	id, ok := session.Get("id").(int)
+	if !ok || id <= 0 {
+		return nil, false
+	}
+	user, err := model.GetUserById(id, false)
+	if err != nil || user.Status != common.UserStatusEnabled {
+		return nil, false
+	}
+	if !sessionVersionMatches(session, user) {
+		return nil, false
+	}
+	return user, true
+}
+
 func authHelper(c *gin.Context, minRole int) {
 	session := sessions.Default(c)
 	username := session.Get("username")
@@ -137,6 +171,16 @@ func authHelper(c *gin.Context, minRole int) {
 			c.Abort()
 			return
 		}
+		if !useAccessToken && !sessionVersionMatches(session, user) {
+			// 不要在这里清 cookie：同一浏览器可能还有一个用旧 cookie 发出的请求晚一步返回，
+			// 它会把刚刷新过的 sv cookie 一起清掉，把本人误踢下线。只返回 401 即可。
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"success": false,
+				"message": common.TranslateMessage(c, i18n.MsgAuthNotLoggedIn),
+			})
+			c.Abort()
+			return
+		}
 		username = user.Username
 		role = user.Role
 		status = user.Status
@@ -216,13 +260,15 @@ func WssAuth(c *gin.Context) {
 func TokenOrUserAuth() func(c *gin.Context) {
 	return func(c *gin.Context) {
 		// Try session auth first (dashboard users)
-		session := sessions.Default(c)
-		if id := session.Get("id"); id != nil {
-			if status, ok := session.Get("status").(int); ok && status == common.UserStatusEnabled {
-				c.Set("id", id)
-				c.Next()
-				return
-			}
+		if user, ok := SessionUser(c); ok {
+			c.Set("id", user.Id)
+			c.Set("username", user.Username)
+			c.Set("role", user.Role)
+			c.Set("group", user.Group)
+			c.Set("user_group", user.Group)
+			c.Set("use_access_token", false)
+			c.Next()
+			return
 		}
 		// Fall back to token auth (API clients)
 		TokenAuth()(c)

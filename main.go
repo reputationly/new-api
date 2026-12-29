@@ -337,14 +337,7 @@ func main() {
 	server.Use(middleware.I18n())
 	middleware.SetUpLogger(server)
 	// Initialize session store
-	store := cookie.NewStore([]byte(common.SessionSecret))
-	store.Options(sessions.Options{
-		Path:     "/",
-		MaxAge:   common.SessionMaxAgeSeconds,
-		HttpOnly: true,
-		Secure:   common.SessionCookieSecure,
-		SameSite: http.SameSiteStrictMode,
-	})
+	store := newSessionStore()
 	server.Use(sessions.Sessions("session", store))
 
 	InjectUmamiAnalytics()
@@ -451,6 +444,27 @@ const (
 	// 配 SHUTDOWN_TIMEOUT 320），不受这里影响。可用 SHUTDOWN_TIMEOUT 覆盖。
 	shutdownDefaultTimeoutSeconds = 8
 )
+
+// newSessionStore 构造会话 cookie store，并同时配置浏览器侧 cookie 与服务端验签窗口。
+//
+// store.Options(...) 只影响 http.SetCookie 写入的属性；gorilla securecookie 自己还有
+// 一个默认 30 天的解码 maxAge。不调用 store.MaxAge() 同步的话，被复制走的 cookie
+// 在服务端最长仍能用 30 天，而不是 SessionMaxAgeSeconds。gin-contrib 的 cookie store
+// 内嵌了 gorilla 的 *CookieStore，但返回的接口类型没有暴露 MaxAge，只能类型断言。
+func newSessionStore() cookie.Store {
+	store := cookie.NewStore([]byte(common.SessionSecret))
+	store.Options(sessions.Options{
+		Path:     "/",
+		MaxAge:   common.SessionMaxAgeSeconds,
+		HttpOnly: true,
+		Secure:   common.SessionCookieSecure,
+		SameSite: http.SameSiteStrictMode,
+	})
+	if s, ok := store.(interface{ MaxAge(int) }); ok {
+		s.MaxAge(common.SessionMaxAgeSeconds)
+	}
+	return store
+}
 
 // configureTrustedProxies 按 TRUSTED_PROXY_CIDR 配置 gin 的代理信任，**两个分支都必须显式设置**。
 //

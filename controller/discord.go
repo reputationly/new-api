@@ -181,6 +181,10 @@ func DiscordOAuth(c *gin.Context) {
 }
 
 func DiscordBind(c *gin.Context) {
+	user, ok := requireSessionUser(c)
+	if !ok {
+		return
+	}
 	if !system_setting.GetDiscordSettings().Enabled {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -194,27 +198,15 @@ func DiscordBind(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	user := model.User{
-		DiscordId: discordUser.UID,
-	}
-	if model.IsDiscordIdAlreadyTaken(user.DiscordId) {
+	if model.IsDiscordIdAlreadyTaken(discordUser.UID) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "该 Discord 账户已被绑定",
 		})
 		return
 	}
-	session := sessions.Default(c)
-	id := session.Get("id")
-	user.Id = id.(int)
-	err = user.FillUserById()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
 	user.DiscordId = discordUser.UID
-	err = user.Update(false)
-	if err != nil {
+	if err := user.Update(false); err != nil {
 		common.ApiError(c, err)
 		return
 	}

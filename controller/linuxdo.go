@@ -29,6 +29,10 @@ type LinuxdoUser struct {
 }
 
 func LinuxDoBind(c *gin.Context) {
+	user, ok := requireSessionUser(c)
+	if !ok {
+		return
+	}
 	if !common.LinuxDOOAuthEnabled {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -44,31 +48,16 @@ func LinuxDoBind(c *gin.Context) {
 		return
 	}
 
-	user := model.User{
-		LinuxDOId: strconv.Itoa(linuxdoUser.Id),
-	}
-
-	if model.IsLinuxDOIdAlreadyTaken(user.LinuxDOId) {
+	linuxDOId := strconv.Itoa(linuxdoUser.Id)
+	if model.IsLinuxDOIdAlreadyTaken(linuxDOId) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "该 Linux DO 账户已被绑定",
 		})
 		return
 	}
-
-	session := sessions.Default(c)
-	id := session.Get("id")
-	user.Id = id.(int)
-
-	err = user.FillUserById()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-
-	user.LinuxDOId = strconv.Itoa(linuxdoUser.Id)
-	err = user.Update(false)
-	if err != nil {
+	user.LinuxDOId = linuxDOId
+	if err := user.Update(false); err != nil {
 		common.ApiError(c, err)
 		return
 	}

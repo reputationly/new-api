@@ -13,7 +13,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
-	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
 )
 
@@ -129,6 +128,10 @@ type wechatBindRequest struct {
 }
 
 func WeChatBind(c *gin.Context) {
+	user, ok := requireSessionUser(c)
+	if !ok {
+		return
+	}
 	if !common.WeChatAuthEnabled {
 		c.JSON(http.StatusOK, gin.H{
 			"message": "管理员未开启通过微信登录以及注册",
@@ -160,19 +163,8 @@ func WeChatBind(c *gin.Context) {
 		})
 		return
 	}
-	session := sessions.Default(c)
-	id := session.Get("id")
-	user := model.User{
-		Id: id.(int),
-	}
-	err = user.FillUserById()
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
 	user.WeChatId = wechatId
-	err = user.Update(false)
-	if err != nil {
+	if err := user.Update(false); err != nil {
 		common.ApiError(c, err)
 		return
 	}

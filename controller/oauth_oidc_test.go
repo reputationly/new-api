@@ -77,13 +77,22 @@ func runOAuthCallback(t *testing.T, provider *oidcHandlerTestProvider, slug stri
 	oauth.Register(slug, provider)
 	t.Cleanup(func() { oauth.Unregister(slug) })
 
+	// bind 分支走的是已登录用户：给会话和数据库准备一个仍有效的用户，
+	// 否则绑定入口会在校验 session_version 时先返回 401，测不到后面的 id_token 校验。
+	var bindUser *model.User
+	if bind {
+		_, bindUser = setupSessionControllerTest(t)
+	}
+
 	engine := newOAuthTestEngine()
 	engine.GET("/seed", func(c *gin.Context) {
 		session := sessions.Default(c)
 		session.Set("oauth_state", "state-123")
 		session.Set("oauth_nonce", "nonce-123")
 		if bind {
+			session.Set("id", bindUser.Id)
 			session.Set("username", "bound-user")
+			session.Set("sv", bindUser.SessionVersion)
 		}
 		if err := session.Save(); err != nil {
 			c.String(http.StatusInternalServerError, err.Error())

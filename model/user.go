@@ -41,6 +41,7 @@ type User struct {
 	TelegramId       string  `json:"telegram_id" gorm:"column:telegram_id;index"`
 	VerificationCode string  `json:"verification_code" gorm:"-:all"`                                    // this field is only for Email verification, don't save it to database!
 	AccessToken      *string `json:"access_token" gorm:"type:char(32);column:access_token;uniqueIndex"` // this token is for system management
+	SessionVersion   int     `json:"-" gorm:"type:int;default:0;column:session_version"`                // 改密码/2FA/Passkey 等安全变更时递增，用于服务端吊销旧会话 cookie
 	Quota            int     `json:"quota" gorm:"type:bigint;default:0"`                                // bigint：32 位列上限仅 ~$4294（¥3.1万），对公转账大额入账必溢出（PG 报错/MySQL 截断）
 	UsedQuota        int     `json:"used_quota" gorm:"type:bigint;default:0;column:used_quota"`         // used quota，同 Quota 升为 bigint
 	PointsBalance    int     `json:"points_balance" gorm:"type:bigint;default:0;column:points_balance"` // 积分余额(quota unit)，与 Quota 同单位；bigint 防溢出（积分内部放大约 68 倍）
@@ -678,7 +679,7 @@ func (user *User) TransferAffQuotaToQuota(quota int) error {
 	// 把上面 First 读到的旧 points_balance 覆盖掉并发扣费/发放的结果。
 	// 注：上面的 gorm:query_option "FOR UPDATE" 在 GORM v2 下不生效（v1 遗留机制），
 	// 所以这里读到的值本来就不是加锁值，更不能回写积分列。
-	if err := tx.Omit("points_balance", "points_used").Save(user).Error; err != nil {
+	if err := tx.Omit("points_balance", "points_used", "session_version").Save(user).Error; err != nil {
 		return err
 	}
 
@@ -838,8 +839,22 @@ func (user *User) Update(updatePassword bool) error {
 	// 流水不符）。points_used 同理，由 AddUserPointsUsed 独占累加。
 	// 全仓除注册路径外没有任何地方给这两个字段赋值，Omit 不会吞掉合法写入。
 	// （quota / aff_points_earned 有同类问题，不在本次范围，见 docs/points-expiry-design.md §2.6）
-	if err = DB.Model(user).Omit("points_balance", "points_used").Updates(newUser).Error; err != nil {
+	//
+	// session_version 只能由下面的递增语句修改，不能被调用方旧快照里的值覆盖。
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(user).Omit("points_balance", "points_used", "session_version").Updates(newUser).Error; err != nil {
+			return err
+		}
+		if updatePassword {
+			return incrementUserSessionVersionTx(tx, user.Id)
+		}
+		return nil
+	})
+	if err != nil {
 		return err
+	}
+	if updatePassword {
+		user.SessionVersion++
 	}
 
 	// Update cache
@@ -867,12 +882,38 @@ func (user *User) Edit(updatePassword bool) error {
 	}
 
 	DB.First(&user, user.Id)
-	if err = DB.Model(user).Updates(updates).Error; err != nil {
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(user).Updates(updates).Error; err != nil {
+			return err
+		}
+		if updatePassword {
+			return incrementUserSessionVersionTx(tx, user.Id)
+		}
+		return nil
+	})
+	if err != nil {
 		return err
+	}
+	if updatePassword {
+		user.SessionVersion++
 	}
 
 	// Update cache
 	return updateUserCache(*user)
+}
+
+// IncrementUserSessionVersion 原子递增 session_version，使该用户此前签发的会话 cookie 全部失效。
+// authHelper 每次请求本来就会查 users 表，只需比对 session 里的 sv，不需要额外存储。
+func IncrementUserSessionVersion(userId int) error {
+	return incrementUserSessionVersionTx(DB, userId)
+}
+
+func incrementUserSessionVersionTx(tx *gorm.DB, userId int) error {
+	if userId <= 0 {
+		return errors.New("id 为空！")
+	}
+	return tx.Model(&User{}).Where("id = ?", userId).
+		UpdateColumn("session_version", gorm.Expr("session_version + 1")).Error
 }
 
 func (user *User) ClearBinding(bindingType string) error {
@@ -1070,7 +1111,10 @@ func ResetUserPasswordByEmail(email string, password string) error {
 	if err != nil {
 		return err
 	}
-	err = DB.Model(&User{}).Where("email = ?", email).Update("password", hashedPassword).Error
+	err = DB.Model(&User{}).Where("email = ?", email).Updates(map[string]interface{}{
+		"password":        hashedPassword,
+		"session_version": gorm.Expr("session_version + 1"),
+	}).Error
 	return err
 }
 
