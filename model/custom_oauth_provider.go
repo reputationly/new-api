@@ -7,6 +7,9 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+
+	"gorm.io/gorm"
 )
 
 type accessPolicyPayload struct {
@@ -130,17 +133,64 @@ func UpdateCustomOAuthProvider(provider *CustomOAuthProvider) error {
 
 // DeleteCustomOAuthProvider deletes a custom OAuth provider by ID
 func DeleteCustomOAuthProvider(id int) error {
-	// 先移除注册方式奖励规则，再删除 provider。写库失败时中止删除，
-	// 避免 provider 已删除但旧规则仍在库里、被未来复用的 id 继承。
-	if err := removeCustomOAuthRegisterReward(id); err != nil {
+	method := operation_setting.CustomRegisterMethod(id)
+	var rulesChanged bool
+	var updatedRulesJSON string
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		// 在事务内读取持久化规则；没有 options 行时回退到本副本内存配置。
+		rules, persisted, err := loadStoredRegisterRewardsFrom(tx)
+		if err != nil {
+			return err
+		}
+		if !persisted {
+			rules = memoryRegisterRewards()
+		}
+		kept := make([]operation_setting.RegisterPointsReward, 0, len(rules))
+		removed := false
+		for _, rule := range rules {
+			if rule.Method == method {
+				removed = true
+				continue
+			}
+			kept = append(kept, rule)
+		}
+		if removed {
+			data, marshalErr := common.Marshal(kept)
+			if marshalErr != nil {
+				return marshalErr
+			}
+			if validateErr := operation_setting.CheckRegisterPointsRewards(string(data)); validateErr != nil {
+				return validateErr
+			}
+			option := Option{Key: registerRewardsOptionKey}
+			if err := tx.FirstOrCreate(&option, Option{Key: registerRewardsOptionKey}).Error; err != nil {
+				return err
+			}
+			option.Value = string(data)
+			if err := tx.Save(&option).Error; err != nil {
+				return err
+			}
+			rulesChanged = true
+			updatedRulesJSON = string(data)
+		}
+		// First, delete all user bindings for this provider
+		if err := tx.Where("provider_id = ?", id).Delete(&UserOAuthBinding{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Delete(&CustomOAuthProvider{}, id).Error; err != nil {
+			return err
+		}
+		return nil
+	})
+	if err != nil {
 		return err
 	}
-	// First, delete all user bindings for this provider
-	if err := DB.Where("provider_id = ?", id).Delete(&UserOAuthBinding{}).Error; err != nil {
-		return err
-	}
-	if err := DB.Delete(&CustomOAuthProvider{}, id).Error; err != nil {
-		return err
+	// 事务提交后才应用内存配置并通知缓存，失败回滚不会改动内存。
+	if rulesChanged {
+		if applyErr := updateOptionMap(registerRewardsOptionKey, updatedRulesJSON); applyErr != nil {
+			common.SysError("failed to apply register reward removal to memory: " + applyErr.Error())
+		}
+		NotifyCacheChanged(CacheDomainOptions)
 	}
 	NotifyCacheChanged(CacheDomainCustomOAuth)
 	return nil

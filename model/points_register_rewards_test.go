@@ -555,6 +555,12 @@ func TestDeleteCustomOAuthProvider_RemovesRegisterRewardRule(t *testing.T) {
 	db := setupRegisterRewardsModelDB(t)
 	seedCustomOAuthProviderForTest(t, db, 12, "jiangcheng", true)
 	seedCustomOAuthProviderForTest(t, db, 13, "other", true)
+	require.NoError(t, db.Create(&UserOAuthBinding{
+		UserId: 501, ProviderId: 12, ProviderUserId: "sub-12",
+	}).Error)
+	require.NoError(t, db.Create(&UserOAuthBinding{
+		UserId: 502, ProviderId: 13, ProviderUserId: "sub-13",
+	}).Error)
 	setPointsSettingForTest(t, map[string]string{
 		"register_rewards": `[
 			{"method":"github","enabled":true,"points":10,"expire_days":0},
@@ -577,10 +583,96 @@ func TestDeleteCustomOAuthProvider_RemovesRegisterRewardRule(t *testing.T) {
 	require.NoError(t, db.Where("`key` = ?", "points_setting.register_rewards").First(&opt).Error)
 	require.NotContains(t, opt.Value, "custom:12")
 	require.Contains(t, opt.Value, "custom:13")
+	require.Equal(t, opt.Value, common.OptionMap["points_setting.register_rewards"],
+		"提交后应把新的 register_rewards 同步到内存配置")
 
 	var provider CustomOAuthProvider
 	require.Error(t, db.First(&provider, 12).Error)
 	require.NoError(t, db.First(&provider, 13).Error)
+
+	var binding UserOAuthBinding
+	require.Error(t, db.Where("provider_id = ?", 12).First(&binding).Error)
+	require.NoError(t, db.Where("provider_id = ?", 13).First(&binding).Error)
+}
+
+func TestDeleteCustomOAuthProvider_ProviderDeleteFailureRollsBackAll(t *testing.T) {
+	db := setupRegisterRewardsModelDB(t)
+	seedCustomOAuthProviderForTest(t, db, 12, "jiangcheng", true)
+	seedCustomOAuthProviderForTest(t, db, 13, "other", true)
+	require.NoError(t, db.Create(&UserOAuthBinding{
+		UserId: 501, ProviderId: 12, ProviderUserId: "sub-12",
+	}).Error)
+	rulesJSON := `[
+		{"method":"github","enabled":true,"points":10,"expire_days":0},
+		{"method":"custom:12","enabled":true,"points":20,"expire_days":5},
+		{"method":"custom:13","enabled":true,"points":30,"expire_days":7}
+	]`
+	require.NoError(t, db.Create(&Option{
+		Key: registerRewardsOptionKey, Value: rulesJSON,
+	}).Error)
+	setPointsSettingForTest(t, map[string]string{"register_rewards": rulesJSON})
+	require.NoError(t, db.Exec(
+		"CREATE TRIGGER fail_provider_delete BEFORE DELETE ON custom_oauth_providers BEGIN SELECT RAISE(ABORT, 'forced provider delete failure'); END;",
+	).Error)
+
+	err := DeleteCustomOAuthProvider(12)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "forced provider delete failure")
+
+	var opt Option
+	require.NoError(t, db.Where("`key` = ?", registerRewardsOptionKey).First(&opt).Error)
+	require.Equal(t, rulesJSON, opt.Value, "provider 删除失败时 options 行必须回滚")
+	rule, ok := operation_setting.GetRegisterPointsReward("custom:12")
+	require.True(t, ok, "失败回滚不得改动内存规则")
+	require.Equal(t, 20, rule.Points)
+	_, ok = operation_setting.GetRegisterPointsReward("custom:13")
+	require.True(t, ok)
+	require.NotContains(t, common.OptionMap, registerRewardsOptionKey,
+		"事务失败时不得在提交前写入内存配置")
+
+	var binding UserOAuthBinding
+	require.NoError(t, db.Where("user_id = ? AND provider_id = ?", 501, 12).First(&binding).Error,
+		"provider 删除失败时绑定删除必须回滚")
+	var provider CustomOAuthProvider
+	require.NoError(t, db.First(&provider, 12).Error)
+	var otherProvider CustomOAuthProvider
+	require.NoError(t, db.First(&otherProvider, 13).Error)
+}
+
+func TestDeleteCustomOAuthProvider_BindingDeleteFailureRollsBackRewards(t *testing.T) {
+	db := setupRegisterRewardsModelDB(t)
+	seedCustomOAuthProviderForTest(t, db, 12, "jiangcheng", true)
+	require.NoError(t, db.Create(&UserOAuthBinding{
+		UserId: 501, ProviderId: 12, ProviderUserId: "sub-12",
+	}).Error)
+	rulesJSON := `[
+		{"method":"custom:12","enabled":true,"points":20,"expire_days":5},
+		{"method":"custom:13","enabled":true,"points":30,"expire_days":7}
+	]`
+	require.NoError(t, db.Create(&Option{
+		Key: registerRewardsOptionKey, Value: rulesJSON,
+	}).Error)
+	setPointsSettingForTest(t, map[string]string{"register_rewards": rulesJSON})
+	require.NoError(t, db.Exec(
+		"CREATE TRIGGER fail_binding_delete BEFORE DELETE ON user_oauth_bindings BEGIN SELECT RAISE(ABORT, 'forced binding delete failure'); END;",
+	).Error)
+
+	err := DeleteCustomOAuthProvider(12)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "forced binding delete failure")
+
+	var opt Option
+	require.NoError(t, db.Where("`key` = ?", registerRewardsOptionKey).First(&opt).Error)
+	require.Equal(t, rulesJSON, opt.Value, "绑定删除失败时奖励规则改动必须回滚")
+	rule, ok := operation_setting.GetRegisterPointsReward("custom:12")
+	require.True(t, ok)
+	require.Equal(t, 20, rule.Points)
+	require.NotContains(t, common.OptionMap, registerRewardsOptionKey)
+
+	var binding UserOAuthBinding
+	require.NoError(t, db.Where("user_id = ? AND provider_id = ?", 501, 12).First(&binding).Error)
+	var provider CustomOAuthProvider
+	require.NoError(t, db.First(&provider, 12).Error)
 }
 
 func TestUpdateOption_ValidatesRegisterRewards(t *testing.T) {

@@ -6,6 +6,8 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+
+	"gorm.io/gorm"
 )
 
 const registerRewardsOptionKey = "points_setting.register_rewards"
@@ -19,29 +21,42 @@ const registerRewardsOptionKey = "points_setting.register_rewards"
 // 仅当 options 表里还没有这一行时回退到内存配置：这覆盖了尚未落库的默认值，
 // 也兼容只直接改内存配置的单元测试。行存在但值非法时返回错误，绝不静默回退。
 func GetStoredRegisterRewards() ([]operation_setting.RegisterPointsReward, error) {
-	memoryRules := func() []operation_setting.RegisterPointsReward {
-		ps := operation_setting.GetPointsSetting()
-		if ps == nil {
-			return nil
-		}
-		return append([]operation_setting.RegisterPointsReward(nil), ps.RegisterRewards...)
-	}
-	values, err := getOptionValues(DB, []string{registerRewardsOptionKey})
+	rules, persisted, err := loadStoredRegisterRewardsFrom(DB)
 	if err != nil {
 		return nil, err
 	}
-	raw, persisted := values[registerRewardsOptionKey]
 	if !persisted {
-		return memoryRules(), nil
-	}
-	if strings.TrimSpace(raw) == "" {
-		return nil, nil
-	}
-	var rules []operation_setting.RegisterPointsReward
-	if err := common.Unmarshal([]byte(raw), &rules); err != nil {
-		return nil, err
+		return memoryRegisterRewards(), nil
 	}
 	return rules, nil
+}
+
+func memoryRegisterRewards() []operation_setting.RegisterPointsReward {
+	ps := operation_setting.GetPointsSetting()
+	if ps == nil {
+		return nil
+	}
+	return append([]operation_setting.RegisterPointsReward(nil), ps.RegisterRewards...)
+}
+
+// loadStoredRegisterRewardsFrom 在指定连接/事务上读取持久化的奖励规则。
+// persisted=false 表示 options 表里还没有这一行，调用方需自行回退内存配置。
+func loadStoredRegisterRewardsFrom(q *gorm.DB) (rules []operation_setting.RegisterPointsReward, persisted bool, err error) {
+	values, err := getOptionValues(q, []string{registerRewardsOptionKey})
+	if err != nil {
+		return nil, false, err
+	}
+	raw, persisted := values[registerRewardsOptionKey]
+	if !persisted {
+		return nil, false, nil
+	}
+	if strings.TrimSpace(raw) == "" {
+		return nil, true, nil
+	}
+	if err := common.Unmarshal([]byte(raw), &rules); err != nil {
+		return nil, true, err
+	}
+	return rules, true, nil
 }
 
 // MigrateLegacyRegisterRewards 将旧版全局 new_user_points / new_user_expire_days
@@ -110,41 +125,4 @@ func MigrateLegacyRegisterRewards() error {
 		"已将旧版新用户注册赠送 %d 积分迁移为 %d 条按注册方式奖励规则（其中 %d 个开放方式启用，有效期 %d 天）",
 		ps.NewUserPoints, len(rules), enabledCount, expireDays))
 	return nil
-}
-
-// removeRegisterRewardForMethod 删除某个注册方式的奖励规则并通过配置管线持久化。
-// 没有对应规则时是 no-op，不触碰 options 表。
-func removeRegisterRewardForMethod(method string) error {
-	ps := operation_setting.GetPointsSetting()
-	if ps == nil {
-		return nil
-	}
-	rules, err := GetStoredRegisterRewards()
-	if err != nil {
-		return err
-	}
-	if len(rules) == 0 {
-		return nil
-	}
-	kept := make([]operation_setting.RegisterPointsReward, 0, len(rules))
-	removed := false
-	for _, rule := range rules {
-		if rule.Method == method {
-			removed = true
-			continue
-		}
-		kept = append(kept, rule)
-	}
-	if !removed {
-		return nil
-	}
-	data, err := common.Marshal(kept)
-	if err != nil {
-		return err
-	}
-	return UpdateOption("points_setting.register_rewards", string(data))
-}
-
-func removeCustomOAuthRegisterReward(providerId int) error {
-	return removeRegisterRewardForMethod(operation_setting.CustomRegisterMethod(providerId))
 }
