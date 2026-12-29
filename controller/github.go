@@ -176,7 +176,7 @@ func GitHubOAuth(c *gin.Context) {
 }
 
 func GitHubBind(c *gin.Context) {
-	if _, ok := requireSessionUser(c); !ok {
+	if _, ok := requireBindingUser(c); !ok {
 		return
 	}
 	if !common.GitHubOAuthEnabled {

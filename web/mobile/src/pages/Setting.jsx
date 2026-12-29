@@ -24,10 +24,14 @@ const Setting = () => {
     }
     setSubmitting(true);
     try {
-      const res = await API.put('/api/user/self', {
-        original_password: originalPassword,
-        password,
-      });
+      const res = await API.put(
+        '/api/user/self',
+        {
+          original_password: originalPassword,
+          password,
+        },
+        { skipErrorHandler: true },
+      );
       const { success, message } = res.data;
       if (success) {
         showSuccess('密码修改成功');
@@ -38,7 +42,11 @@ const Setting = () => {
         showError(message);
       }
     } catch (e) {
-      showError(e);
+      if (e.response?.status === 403) {
+        showError(e.response.data?.message || e);
+      } else {
+        showError(e);
+      }
     } finally {
       setSubmitting(false);
     }

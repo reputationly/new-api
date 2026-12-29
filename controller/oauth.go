@@ -179,7 +179,7 @@ func HandleOAuth(c *gin.Context) {
 
 // handleOAuthBind handles binding OAuth account to existing user
 func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
-	if _, ok := requireSessionUser(c); !ok {
+	if _, ok := requireBindingUser(c); !ok {
 		return
 	}
 	if !provider.IsEnabled() {

@@ -1,6 +1,6 @@
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 
 vi.mock('../../../../../helpers', async () => {
   const actual = await vi.importActual('../../../../../helpers');
@@ -9,10 +9,15 @@ vi.mock('../../../../../helpers', async () => {
     API: { get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() },
     showError: vi.fn(),
     showSuccess: vi.fn(),
+    onGitHubOAuthClicked: vi.fn(),
+    onOIDCClicked: vi.fn(),
+    onLinuxDOOAuthClicked: vi.fn(),
+    onDiscordOAuthClicked: vi.fn(),
+    onCustomOAuthClicked: vi.fn(),
   };
 });
 
-import { API } from '../../../../../helpers';
+import { API, onGitHubOAuthClicked } from '../../../../../helpers';
 import AccountManagement from '../AccountManagement';
 
 const status = {
@@ -55,6 +60,15 @@ const baseProps = {
   passkeyDeleteLoading: false,
   onPasskeyRegister: vi.fn(),
   onPasskeyDelete: vi.fn(),
+};
+
+const buttonNearText = (label, name = '绑定') => {
+  let container = screen.getByText(label);
+  while (container && !container.querySelector('button')) {
+    container = container.parentElement;
+  }
+  if (!container) throw new Error(`找不到 ${label} 所在的卡片`);
+  return within(container).getByRole('button', { name });
 };
 
 beforeEach(() => {
@@ -110,5 +124,77 @@ describe('账号管理密码提示', () => {
       screen.getByText('定期更改密码可以提高账户安全性'),
     ).toBeInTheDocument();
     expect(screen.getByText('修改密码')).toBeInTheDocument();
+  });
+});
+
+describe('账户绑定身份验证', () => {
+  it('OAuth 绑定点击先经过 verifyIdentity，执行 action 后才跳转 OAuth', async () => {
+    const verifyIdentity = vi.fn();
+    render(
+      <AccountManagement
+        {...baseProps}
+        status={{
+          ...status,
+          github_oauth: true,
+          github_client_id: 'github-client-id',
+        }}
+        verifyIdentity={verifyIdentity}
+      />,
+    );
+
+    fireEvent.click(buttonNearText('GitHub'));
+
+    expect(verifyIdentity).toHaveBeenCalledTimes(1);
+    expect(verifyIdentity.mock.calls[0][0]).toEqual(expect.any(Function));
+    expect(onGitHubOAuthClicked).not.toHaveBeenCalled();
+
+    await verifyIdentity.mock.calls[0][0]();
+    expect(onGitHubOAuthClicked).toHaveBeenCalledWith('github-client-id');
+  });
+
+  it('子账户禁用所有绑定按钮和访问令牌生成按钮', async () => {
+    render(
+      <AccountManagement
+        {...baseProps}
+        userState={{
+          user: {
+            ...baseProps.userState.user,
+            parent_user_id: 9,
+          },
+        }}
+        status={{
+          ...status,
+          wechat_login: true,
+          github_oauth: true,
+          discord_oauth: true,
+          oidc_enabled: true,
+          telegram_oauth: true,
+          linuxdo_oauth: true,
+          custom_oauth_providers: [
+            { id: 1, slug: 'custom', name: 'Custom', icon: '' },
+          ],
+        }}
+        verifyIdentity={vi.fn()}
+      />,
+    );
+
+    await screen.findByText('Custom');
+
+    for (const label of [
+      '邮箱',
+      '微信',
+      'GitHub',
+      'Discord',
+      'OIDC',
+      'Telegram',
+      'LinuxDO',
+      'Custom',
+    ]) {
+      expect(buttonNearText(label)).toBeDisabled();
+    }
+
+    fireEvent.click(screen.getByText('安全设置'));
+    const tokenText = await screen.findByText('生成令牌');
+    expect(tokenText.closest('button')).toBeDisabled();
   });
 });

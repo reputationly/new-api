@@ -52,6 +52,7 @@ const SecureVerificationModal = ({
   onCancel,
   onCodeChange,
   onMethodSwitch,
+  onRelogin,
   title,
   description,
 }) => {
@@ -59,7 +60,8 @@ const SecureVerificationModal = ({
   const [isAnimating, setIsAnimating] = useState(false);
   const [verifySuccess, setVerifySuccess] = useState(false);
 
-  const { has2FA, hasPasskey, passkeySupported } = verificationMethods;
+  const { has2FA, hasPasskey, passkeySupported, hasPassword, needsRelogin } =
+    verificationMethods;
   const { method, loading, code } = verificationState;
 
   useEffect(() => {
@@ -72,7 +74,9 @@ const SecureVerificationModal = ({
   }, [visible]);
 
   const handleKeyDown = (e) => {
-    if (e.key === 'Enter' && code.trim() && !loading && method === '2fa') {
+    const canSubmit =
+      (method === '2fa' && code.trim()) || (method === 'password' && code);
+    if (e.key === 'Enter' && canSubmit && !loading) {
       onVerify(method, code);
     }
     if (e.key === 'Escape' && !loading) {
@@ -81,7 +85,7 @@ const SecureVerificationModal = ({
   };
 
   // 如果用户没有启用任何验证方式
-  if (visible && !has2FA && !hasPasskey) {
+  if (visible && !has2FA && !hasPasskey && !hasPassword && !needsRelogin) {
     return (
       <Modal
         title={title || t('安全验证')}
@@ -308,6 +312,150 @@ const SecureVerificationModal = ({
                     onClick={() => onVerify(method)}
                   >
                     {t('验证 Passkey')}
+                  </Button>
+                </div>
+              </div>
+            </TabPane>
+          )}
+
+          {hasPassword && (
+            <TabPane tab={t('密码')} itemKey='password'>
+              <div style={{ paddingTop: '20px' }}>
+                <div style={{ marginBottom: '12px' }}>
+                  <Input
+                    placeholder={t('请输入登录密码')}
+                    value={code}
+                    onChange={onCodeChange}
+                    size='large'
+                    mode='password'
+                    autoComplete='current-password'
+                    onKeyDown={handleKeyDown}
+                    autoFocus={method === 'password'}
+                    disabled={loading}
+                    prefix={
+                      <svg
+                        style={{
+                          width: 16,
+                          height: 16,
+                          marginRight: 8,
+                          flexShrink: 0,
+                        }}
+                        fill='currentColor'
+                        viewBox='0 0 20 20'
+                      >
+                        <path
+                          fillRule='evenodd'
+                          d='M5 8V6a5 5 0 1110 0v2a2 2 0 012 2v6a2 2 0 01-2 2H5a2 2 0 01-2-2v-6a2 2 0 012-2zm8-2v2H7V6a3 3 0 016 0z'
+                          clipRule='evenodd'
+                        />
+                      </svg>
+                    }
+                    style={{ width: '100%' }}
+                  />
+                </div>
+
+                <Typography.Text
+                  type='tertiary'
+                  size='small'
+                  style={{
+                    display: 'block',
+                    marginBottom: '20px',
+                    fontSize: '13px',
+                    lineHeight: '1.5',
+                  }}
+                >
+                  {t('请输入当前账号的登录密码以验证身份')}
+                </Typography.Text>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'flex-end',
+                    gap: '8px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <Button onClick={onCancel} disabled={loading}>
+                    {t('取消')}
+                  </Button>
+                  <Button
+                    theme='solid'
+                    type='primary'
+                    loading={loading}
+                    disabled={!code || loading}
+                    onClick={() => onVerify(method, code)}
+                  >
+                    {t('验证')}
+                  </Button>
+                </div>
+              </div>
+            </TabPane>
+          )}
+
+          {needsRelogin && (
+            <TabPane tab={t('重新登录')} itemKey='relogin'>
+              <div style={{ paddingTop: '20px' }}>
+                <Typography.Paragraph
+                  type='tertiary'
+                  style={{
+                    marginBottom: '20px',
+                    fontSize: '14px',
+                    lineHeight: '1.6',
+                  }}
+                >
+                  {t(
+                    '当前账号没有登录密码、两步验证或 Passkey，请重新登录后 5 分钟内再操作',
+                  )}
+                </Typography.Paragraph>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'flex-end',
+                    gap: '8px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <Button onClick={onCancel} disabled={loading}>
+                    {t('取消')}
+                  </Button>
+                  <Button
+                    theme='solid'
+                    type='primary'
+                    onClick={onRelogin}
+                    disabled={loading}
+                  >
+                    {t('重新登录')}
+                  </Button>
+                </div>
+              </div>
+            </TabPane>
+          )}
+
+          {hasPasskey && !passkeySupported && (
+            <TabPane tab={t('Passkey')} itemKey='passkey'>
+              <div style={{ paddingTop: '20px' }}>
+                <Typography.Paragraph
+                  type='warning'
+                  style={{
+                    marginBottom: '20px',
+                    fontSize: '14px',
+                    lineHeight: '1.6',
+                  }}
+                >
+                  {t(
+                    '当前设备或浏览器不支持 Passkey，请使用支持 Passkey 的设备完成验证',
+                  )}
+                </Typography.Paragraph>
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'flex-end',
+                    gap: '8px',
+                    flexWrap: 'wrap',
+                  }}
+                >
+                  <Button onClick={onCancel} disabled={loading}>
+                    {t('取消')}
                   </Button>
                 </div>
               </div>

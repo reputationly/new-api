@@ -20,9 +20,6 @@ import (
 )
 
 func PasskeyRegisterBegin(c *gin.Context) {
-	// TODO(auth): 首次绑定 Passkey（账号当前没有 2FA/Passkey）不要求重新输入登录密码或重走第三方登录。
-	// 拿到有效 cookie 的人可以先注册自己的 Passkey，再通过 step-up 换出访问令牌，并递增
-	// session_version 踢掉真实用户。需给首次 Passkey 注册补 re-auth（OAuth-only 用户重走第三方登录）。
 	if !system_setting.GetPasskeySettings().Enabled {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,

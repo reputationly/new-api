@@ -14,7 +14,7 @@ import (
 )
 
 func TelegramBind(c *gin.Context) {
-	if _, ok := requireSessionUser(c); !ok {
+	if _, ok := requireBindingUser(c); !ok {
 		return
 	}
 	if !common.TelegramOAuthEnabled {

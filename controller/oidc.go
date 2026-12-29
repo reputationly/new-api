@@ -184,7 +184,7 @@ func OidcAuth(c *gin.Context) {
 }
 
 func OidcBind(c *gin.Context) {
-	if _, ok := requireSessionUser(c); !ok {
+	if _, ok := requireBindingUser(c); !ok {
 		return
 	}
 	if !system_setting.GetOIDCSettings().Enabled {

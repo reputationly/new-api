@@ -29,7 +29,7 @@ func setupSessionControllerTest(t *testing.T) (*gin.Engine, *model.User) {
 	dsn := "file:controller-session-" + strings.NewReplacer("/", "_", " ", "_").Replace(t.Name()) + "?mode=memory&cache=shared"
 	db, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{})
 	require.NoError(t, err)
-	require.NoError(t, db.AutoMigrate(&model.User{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.TwoFA{}))
 
 	prevDB := model.DB
 	prevRedis := common.RedisEnabled

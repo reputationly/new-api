@@ -17,11 +17,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useCallback } from 'react';
 import { useTranslation } from 'react-i18next';
 import { SecureVerificationService } from '../../services/secureVerification';
-import { showError, showSuccess } from '../../helpers';
+import { showError, showSuccess, isPasskeySupported } from '../../helpers';
 import { isVerificationRequiredError } from '../../helpers/secureApiCall';
+
+const getErrorMessage = (error, fallback) =>
+  error?.response?.data?.message || error?.message || fallback;
 
 /**
  * 通用安全验证 Hook
@@ -44,6 +47,8 @@ export const useSecureVerification = ({
     has2FA: false,
     hasPasskey: false,
     passkeySupported: false,
+    hasPassword: false,
+    needsRelogin: false,
   });
 
   // 模态框状态
@@ -51,7 +56,7 @@ export const useSecureVerification = ({
 
   // 当前验证状态
   const [verificationState, setVerificationState] = useState({
-    method: null, // '2fa' | 'passkey'
+    method: null, // '2fa' | 'passkey' | 'password' | 'relogin'
     loading: false,
     code: '',
     apiCall: null,
@@ -61,14 +66,14 @@ export const useSecureVerification = ({
   const checkVerificationMethods = useCallback(async () => {
     const methods =
       await SecureVerificationService.checkAvailableVerificationMethods();
-    setVerificationMethods(methods);
-    return methods;
+    const strongMethods = {
+      ...methods,
+      hasPassword: false,
+      needsRelogin: false,
+    };
+    setVerificationMethods(strongMethods);
+    return strongMethods;
   }, []);
-
-  // 初始化时检查验证方式
-  useEffect(() => {
-    checkVerificationMethods();
-  }, [checkVerificationMethods]);
 
   // 重置状态
   const resetState = useCallback(() => {
@@ -120,6 +125,71 @@ export const useSecureVerification = ({
     [checkVerificationMethods, onError, t],
   );
 
+  // 开始身份验证流程。已验证时直接执行操作，否则按账号可用方式弹出验证框。
+  const startIdentityVerification = useCallback(
+    async (apiCall, options = {}) => {
+      const { title, description } = options;
+
+      let identityVerification;
+      try {
+        identityVerification =
+          await SecureVerificationService.getIdentityVerification();
+      } catch (error) {
+        showError(getErrorMessage(error, t('获取验证状态失败')));
+        onError?.(error);
+        return false;
+      }
+
+      if (identityVerification?.verified) {
+        try {
+          const result = await apiCall();
+          onSuccess?.(result);
+          return result === undefined ? true : result;
+        } catch (error) {
+          showError(getErrorMessage(error, t('操作失败，请重试')));
+          onError?.(error);
+          return false;
+        }
+      }
+
+      const methods = identityVerification?.methods || [];
+      const passkeySupported = await isPasskeySupported().catch(() => false);
+      const nextMethods = {
+        has2FA: methods.includes('2fa'),
+        hasPasskey: methods.includes('passkey'),
+        passkeySupported,
+        hasPassword: methods.includes('password'),
+        needsRelogin: methods.includes('relogin'),
+      };
+
+      let defaultMethod = null;
+      if (nextMethods.hasPasskey && nextMethods.passkeySupported) {
+        defaultMethod = 'passkey';
+      } else if (nextMethods.has2FA) {
+        defaultMethod = '2fa';
+      } else if (nextMethods.hasPassword) {
+        defaultMethod = 'password';
+      } else if (nextMethods.needsRelogin) {
+        defaultMethod = 'relogin';
+      } else if (nextMethods.hasPasskey) {
+        defaultMethod = 'passkey';
+      }
+
+      setVerificationMethods(nextMethods);
+      setVerificationState((prev) => ({
+        ...prev,
+        method: defaultMethod,
+        code: '',
+        apiCall,
+        title,
+        description,
+      }));
+      setIsModalVisible(true);
+      return true;
+    },
+    [onError, onSuccess, t],
+  );
+
   // 执行验证
   const executeVerification = useCallback(
     async (method, code = '') => {
@@ -152,11 +222,11 @@ export const useSecureVerification = ({
 
         return result;
       } catch (error) {
-        showError(error.message || t('验证失败，请重试'));
+        showError(getErrorMessage(error, t('验证失败，请重试')));
         onError?.(error);
         throw error;
       } finally {
-        setVerificationState((prev) => ({ ...prev, loading: false }));
+        setVerificationState((prev) => ({ ...prev, loading: false, code: '' }));
       }
     },
     [
@@ -196,6 +266,10 @@ export const useSecureVerification = ({
             verificationMethods.hasPasskey &&
             verificationMethods.passkeySupported
           );
+        case 'password':
+          return verificationMethods.hasPassword;
+        case 'relogin':
+          return verificationMethods.needsRelogin;
         default:
           return false;
       }
@@ -213,6 +287,12 @@ export const useSecureVerification = ({
     }
     if (verificationMethods.has2FA) {
       return '2fa';
+    }
+    if (verificationMethods.hasPassword) {
+      return 'password';
+    }
+    if (verificationMethods.needsRelogin) {
+      return 'relogin';
     }
     return null;
   }, [verificationMethods]);
@@ -252,6 +332,7 @@ export const useSecureVerification = ({
 
     // 方法
     startVerification,
+    startIdentityVerification,
     executeVerification,
     cancelVerification,
     resetState,
@@ -266,7 +347,10 @@ export const useSecureVerification = ({
 
     // 便捷属性
     hasAnyVerificationMethod:
-      verificationMethods.has2FA || verificationMethods.hasPasskey,
+      verificationMethods.has2FA ||
+      verificationMethods.hasPasskey ||
+      verificationMethods.hasPassword ||
+      verificationMethods.needsRelogin,
     isLoading: verificationState.loading,
     currentMethod: verificationState.method,
     code: verificationState.code,

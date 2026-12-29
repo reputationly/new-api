@@ -66,6 +66,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.POST("/wxpay/notify", controller.WxpayNotify)
 
 		// Universal secure verification routes
+		apiRouter.GET("/verify", middleware.UserAuth(), middleware.DisableCache(), controller.IdentityVerificationStatus)
 		apiRouter.POST("/verify", middleware.UserAuth(), middleware.CriticalRateLimit(), controller.UniversalVerify)
 
 		// 素材库网页接口（规格 §12）。子账号的只读/冻结等门禁在 arkassetlib PrepareEnv 与凭据接口内判定。
@@ -126,12 +127,13 @@ func SetApiRouter(router *gin.Engine) {
 				// 子账户凭据由企业主账户管理（M3-4）：禁止自改用户名/密码/显示名。
 				selfRoute.PUT("/self", middleware.SubAccountForbidden(), controller.UpdateSelf)
 				// 子账户由企业主账户管理生命周期，禁止自删（否则绕过「有绑定不可删」的绑定保护）
-				selfRoute.DELETE("/self", middleware.SubAccountForbidden(), controller.DeleteSelf)
-				selfRoute.GET("/token", middleware.SecureVerificationRequired(), controller.GenerateAccessToken)
+				selfRoute.DELETE("/self", middleware.SubAccountForbidden(), middleware.IdentityVerificationRequired(), controller.DeleteSelf)
+				// 访问令牌不随改密码作废，子账户持有它会让企业「重置密码收回权限」失效。
+				selfRoute.GET("/token", middleware.SubAccountForbidden(), middleware.IdentityVerificationRequired(), controller.GenerateAccessToken)
 				selfRoute.GET("/passkey", controller.PasskeyStatus)
 				// 子账户不得自设 passkey（M3-4）：注册新登录因子会让企业「改密码吊销」失效。
-				selfRoute.POST("/passkey/register/begin", middleware.SubAccountForbidden(), controller.PasskeyRegisterBegin)
-				selfRoute.POST("/passkey/register/finish", middleware.SubAccountForbidden(), controller.PasskeyRegisterFinish)
+				selfRoute.POST("/passkey/register/begin", middleware.SubAccountForbidden(), middleware.IdentityVerificationRequired(), controller.PasskeyRegisterBegin)
+				selfRoute.POST("/passkey/register/finish", middleware.SubAccountForbidden(), middleware.IdentityVerificationRequired(), controller.PasskeyRegisterFinish)
 				selfRoute.POST("/passkey/verify/begin", controller.PasskeyVerifyBegin)
 				selfRoute.POST("/passkey/verify/finish", controller.PasskeyVerifyFinish)
 				selfRoute.DELETE("/passkey", controller.PasskeyDelete)
@@ -161,7 +163,8 @@ func SetApiRouter(router *gin.Engine) {
 
 				// 2FA routes — 子账户不得自设 2FA（M3-4），同 passkey 理由；禁用/查询保留。
 				selfRoute.GET("/2fa/status", controller.Get2FAStatus)
-				selfRoute.POST("/2fa/setup", middleware.SubAccountForbidden(), controller.Setup2FA)
+				// 启用 2FA 必须先拿到 setup 下发的密钥，所以身份确认放在 setup。
+				selfRoute.POST("/2fa/setup", middleware.SubAccountForbidden(), middleware.IdentityVerificationRequired(), controller.Setup2FA)
 				selfRoute.POST("/2fa/enable", middleware.SubAccountForbidden(), controller.Enable2FA)
 				selfRoute.POST("/2fa/disable", controller.Disable2FA)
 				selfRoute.POST("/2fa/backup_codes", middleware.SubAccountForbidden(), controller.RegenerateBackupCodes)

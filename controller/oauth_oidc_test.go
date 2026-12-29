@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/gin-contrib/sessions"
@@ -66,6 +67,12 @@ func newOAuthTestEngine() *gin.Engine {
 	return engine
 }
 
+// seedPasswordVerification 模拟用户刚用登录密码确认过身份，绑定入口才会放行。
+func seedPasswordVerification(session sessions.Session) {
+	session.Set(SecureVerificationSessionKey, common.GetTimestamp())
+	session.Set(secureVerificationMethodSessionKey, middleware.VerificationMethodPassword)
+}
+
 type oauthHandlerTestResult struct {
 	Success bool           `json:"success"`
 	Message string         `json:"message"`
@@ -94,6 +101,7 @@ func runOAuthCallback(t *testing.T, provider *oidcHandlerTestProvider, slug stri
 			session.Set("username", "bound-user")
 			session.Set("sv", bindUser.SessionVersion)
 			session.Set("login_at", common.GetTimestamp())
+			seedPasswordVerification(session)
 		}
 		if err := session.Save(); err != nil {
 			c.String(http.StatusInternalServerError, err.Error())

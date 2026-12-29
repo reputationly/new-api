@@ -43,7 +43,7 @@ import { QRCodeSVG } from 'qrcode.react';
 
 const { Text, Paragraph } = Typography;
 
-const TwoFASetting = ({ t }) => {
+const TwoFASetting = ({ t, verifyIdentity }) => {
   const [loading, setLoading] = useState(false);
   const [status, setStatus] = useState({
     enabled: false,
@@ -84,7 +84,11 @@ const TwoFASetting = ({ t }) => {
   const handleSetup2FA = async () => {
     setLoading(true);
     try {
-      const res = await API.post('/api/user/2fa/setup');
+      const res = await API.post(
+        '/api/user/2fa/setup',
+        {},
+        { skipErrorHandler: true },
+      );
       if (res.data.success) {
         setSetupData(res.data.data);
         setSetupModalVisible(true);
@@ -93,7 +97,7 @@ const TwoFASetting = ({ t }) => {
         showError(res.data.message);
       }
     } catch (error) {
-      showError(t('设置2FA失败'));
+      showError(error.response?.data?.message || t('设置2FA失败'));
     } finally {
       setLoading(false);
     }
@@ -417,7 +421,14 @@ const TwoFASetting = ({ t }) => {
                 type='primary'
                 theme='solid'
                 size='default'
-                onClick={handleSetup2FA}
+                onClick={() =>
+                  verifyIdentity
+                    ? verifyIdentity(handleSetup2FA, {
+                        title: t('启用两步验证'),
+                        description: t('为了保护账户安全，请先验证您的身份。'),
+                      })
+                    : handleSetup2FA()
+                }
                 loading={loading}
                 className='!rounded-lg !bg-slate-600 hover:!bg-slate-700'
                 icon={<IconShield />}

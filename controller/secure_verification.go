@@ -3,9 +3,11 @@ package controller
 import (
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-contrib/sessions"
 	"github.com/gin-gonic/gin"
@@ -15,8 +17,8 @@ const (
 	// SecureVerificationSessionKey means the user has fully passed secure verification.
 	SecureVerificationSessionKey       = "secure_verified_at"
 	secureVerificationMethodSessionKey = "secure_verified_method"
-	secureVerificationMethod2FA        = "2fa"
-	secureVerificationMethodPasskey    = "passkey"
+	secureVerificationMethod2FA        = middleware.VerificationMethod2FA
+	secureVerificationMethodPasskey    = middleware.VerificationMethodPasskey
 	// PasskeyReadySessionKey means WebAuthn finished and /api/verify can finalize step-up verification.
 	PasskeyReadySessionKey = "secure_passkey_ready_at"
 	// SecureVerificationTimeout 验证有效期（秒）
@@ -26,8 +28,9 @@ const (
 )
 
 type UniversalVerifyRequest struct {
-	Method string `json:"method"` // "2fa" 或 "passkey"
-	Code   string `json:"code,omitempty"`
+	Method   string `json:"method"` // "2fa"、"passkey" 或 "password"
+	Code     string `json:"code,omitempty"`
+	Password string `json:"password,omitempty"`
 }
 
 type VerificationStatusResponse struct {
@@ -35,8 +38,19 @@ type VerificationStatusResponse struct {
 	ExpiresAt int64 `json:"expires_at,omitempty"`
 }
 
+// IdentityVerificationStatus 返回当前会话是否已确认身份，以及账号可用的确认方式。
+func IdentityVerificationStatus(c *gin.Context) {
+	verified, methods, err := middleware.IdentityVerified(c, c.GetInt("id"))
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"verified": verified, "methods": methods})
+}
+
 // UniversalVerify 通用验证接口
-// 支持 2FA 和 Passkey 验证，验证成功后在 session 中记录时间戳
+// 支持 2FA、Passkey 和登录密码验证，验证成功后在 session 中记录时间戳。
+// 登录密码只对没有 2FA / Passkey 的账号开放，且不满足 SecureVerificationRequired。
 func UniversalVerify(c *gin.Context) {
 	userId := c.GetInt("id")
 	if userId == 0 {
@@ -72,7 +86,7 @@ func UniversalVerify(c *gin.Context) {
 	passkey, passkeyErr := model.GetPasskeyByUserID(userId)
 	hasPasskey := passkeyErr == nil && passkey != nil
 
-	if !has2FA && !hasPasskey {
+	if !has2FA && !hasPasskey && req.Method != middleware.VerificationMethodPassword {
 		common.ApiError(c, fmt.Errorf("用户未启用2FA或Passkey"))
 		return
 	}
@@ -111,6 +125,23 @@ func UniversalVerify(c *gin.Context) {
 			return
 		}
 		verifyMethod = "Passkey"
+
+	case middleware.VerificationMethodPassword:
+		methods, methodsErr := middleware.IdentityVerificationMethods(userId)
+		if methodsErr != nil {
+			common.ApiError(c, methodsErr)
+			return
+		}
+		if !slices.Contains(methods, middleware.VerificationMethodPassword) {
+			common.ApiErrorMsg(c, "当前账号不能使用密码验证")
+			return
+		}
+		if !common.ValidatePasswordAndHash(req.Password, user.Password) {
+			common.ApiErrorMsg(c, "密码错误")
+			return
+		}
+		verified = true
+		verifyMethod = "密码"
 
 	default:
 		common.ApiError(c, fmt.Errorf("不支持的验证方式: %s", req.Method))

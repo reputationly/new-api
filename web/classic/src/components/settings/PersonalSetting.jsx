@@ -17,7 +17,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 
-import React, { useContext, useEffect, useRef, useState } from 'react';
+import React, {
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   API,
@@ -30,6 +36,7 @@ import {
   buildRegistrationResult,
   isPasskeySupported,
   setUserData,
+  updateAPI,
 } from '../../helpers';
 import { UserContext } from '../../context/User';
 import { Modal } from '@douyinfe/semi-ui';
@@ -49,6 +56,7 @@ import AccountDeleteModal from './personal/modals/AccountDeleteModal';
 import ChangePasswordModal from './personal/modals/ChangePasswordModal';
 import SecureVerificationModal from '../common/modals/SecureVerificationModal';
 import { useSecureVerification } from '../../hooks/common/useSecureVerification';
+import { withLoginRedirect } from '../../helpers/authRedirect';
 
 const PersonalSetting = () => {
   const [userState, userDispatch] = useContext(UserContext);
@@ -112,6 +120,7 @@ const PersonalSetting = () => {
     verificationMethods: passkeyVerificationMethods,
     verificationState: passkeyVerificationState,
     startVerification: startPasskeyVerification,
+    startIdentityVerification,
     executeVerification: executePasskeyVerification,
     cancelVerification: cancelPasskeyVerification,
     setVerificationCode: setPasskeyVerificationCode,
@@ -135,6 +144,23 @@ const PersonalSetting = () => {
       }
     : passkeyVerificationMethods;
 
+  const verifyIdentity = useCallback(
+    (action, options = {}) => startIdentityVerification(action, options),
+    [startIdentityVerification],
+  );
+
+  const handleRelogin = useCallback(async () => {
+    try {
+      await API.get('/api/user/logout', { skipErrorHandler: true });
+    } catch (error) {
+      // 继续本地登出，确保用户可以重新登录
+    }
+    userDispatch({ type: 'logout' });
+    localStorage.removeItem('user');
+    updateAPI();
+    navigate(withLoginRedirect('/login', '/console/personal'));
+  }, [navigate, userDispatch]);
+
   // Handle ?tab=kyc deep link: scroll to KYC card and pulse-highlight it.
   // Triggered by Modal "立即认证" / "重新提交" navigation from the topup page.
   useEffect(() => {
@@ -154,11 +180,25 @@ const PersonalSetting = () => {
 
   // Handle ?tab=password deep link from the password reminder.
   useEffect(() => {
-    if (searchParams.get('tab') !== 'password') return;
-    setShowChangePasswordModal(true);
+    if (searchParams.get('tab') !== 'password' || !userState?.user) return;
+    if (passwordUnset) {
+      verifyIdentity(() => setShowChangePasswordModal(true), {
+        title: t('设置本地密码'),
+        description: t('为了保护账户安全，请先验证您的身份。'),
+      });
+    } else {
+      setShowChangePasswordModal(true);
+    }
     searchParams.delete('tab');
     setSearchParams(searchParams, { replace: true });
-  }, [searchParams, setSearchParams]);
+  }, [
+    searchParams,
+    setSearchParams,
+    passwordUnset,
+    verifyIdentity,
+    t,
+    userState?.user,
+  ]);
 
   useEffect(() => {
     let saved = localStorage.getItem('status');
@@ -256,8 +296,8 @@ const PersonalSetting = () => {
       return res.data;
     };
 
-    // 访问令牌是长期凭证，服务端要求先完成二次验证才允许重置。
-    await startPasskeyManagementVerification(requestToken, {
+    // 访问令牌是长期凭证，服务端要求先完成身份验证才允许重置。
+    await verifyIdentity(requestToken, {
       title: t('重置访问令牌'),
       description: t('为了保护账户安全，请验证您的身份。'),
     });
@@ -311,11 +351,10 @@ const PersonalSetting = () => {
   const startPasskeyRegistration = async () => {
     const methods = await checkPasskeyVerificationMethods();
     if (!methods.has2FA) {
-      try {
-        await registerPasskey();
-      } catch (error) {
-        showError(error.message || t('Passkey 注册失败，请重试'));
-      }
+      await verifyIdentity(registerPasskey, {
+        title: t('注册 Passkey'),
+        description: t('为了保护账户安全，请先验证您的身份。'),
+      });
       return;
     }
 
@@ -329,7 +368,11 @@ const PersonalSetting = () => {
   const registerPasskey = async () => {
     setPasskeyRegisterLoading(true);
     try {
-      const beginRes = await API.post('/api/user/passkey/register/begin');
+      const beginRes = await API.post(
+        '/api/user/passkey/register/begin',
+        {},
+        { skipErrorHandler: true },
+      );
       const { success, message, data } = beginRes.data;
       if (!success) {
         throw new Error(message || t('无法发起 Passkey 注册'));
@@ -347,6 +390,7 @@ const PersonalSetting = () => {
       const finishRes = await API.post(
         '/api/user/passkey/register/finish',
         payload,
+        { skipErrorHandler: true },
       );
       if (!finishRes.data.success) {
         throw new Error(
@@ -362,7 +406,11 @@ const PersonalSetting = () => {
         showInfo(t('已取消 Passkey 注册'));
         return { cancelled: true };
       }
-      throw new Error(error?.message || t('Passkey 注册失败，请重试'));
+      throw new Error(
+        error?.response?.data?.message ||
+          error?.message ||
+          t('Passkey 注册失败，请重试'),
+      );
     } finally {
       setPasskeyRegisterLoading(false);
     }
@@ -428,32 +476,54 @@ const PersonalSetting = () => {
       return;
     }
 
-    const res = await API.delete('/api/user/self');
-    const { success, message } = res.data;
+    await verifyIdentity(
+      async () => {
+        const res = await API.delete('/api/user/self', {
+          skipErrorHandler: true,
+        });
+        const { success, message } = res.data;
 
-    if (success) {
-      showSuccess(t('账户已删除！'));
-      await API.get('/api/user/logout');
-      userDispatch({ type: 'logout' });
-      localStorage.removeItem('user');
-      navigate('/login');
-    } else {
-      showError(message);
-    }
+        if (success) {
+          showSuccess(t('账户已删除！'));
+          await API.get('/api/user/logout');
+          userDispatch({ type: 'logout' });
+          localStorage.removeItem('user');
+          navigate('/login');
+        } else {
+          showError(message);
+        }
+      },
+      {
+        title: t('删除账户'),
+        description: t('此操作不可恢复，请先验证您的身份。'),
+      },
+    );
   };
 
   const bindWeChat = async () => {
     if (inputs.wechat_verification_code === '') return;
-    const res = await API.post('/api/oauth/wechat/bind', {
-      code: inputs.wechat_verification_code,
-    });
-    const { success, message } = res.data;
-    if (success) {
-      showSuccess(t('微信账户绑定成功！'));
-      setShowWeChatBindModal(false);
-    } else {
-      showError(message);
-    }
+    await verifyIdentity(
+      async () => {
+        const res = await API.post(
+          '/api/oauth/wechat/bind',
+          {
+            code: inputs.wechat_verification_code,
+          },
+          { skipErrorHandler: true },
+        );
+        const { success, message } = res.data;
+        if (success) {
+          showSuccess(t('微信账户绑定成功！'));
+          setShowWeChatBindModal(false);
+        } else {
+          showError(message);
+        }
+      },
+      {
+        title: t('绑定微信'),
+        description: t('为了保护账户安全，请先验证您的身份。'),
+      },
+    );
   };
 
   const changePassword = async () => {
@@ -481,29 +551,44 @@ const PersonalSetting = () => {
       showError(t('两次输入的密码不一致！'));
       return;
     }
-    const res = await API.put(`/api/user/self`, {
-      original_password: originalPassword,
-      password: inputs.set_new_password,
-    });
-    const { success, message } = res.data;
-    if (success) {
-      showSuccess(t(passwordUnset ? '密码设置成功！' : '密码修改成功！'));
-      setShowWeChatBindModal(false);
-      if (userState?.user) {
-        const nextUser = { ...userState.user, has_password: true };
-        userDispatch({ type: 'login', payload: nextUser });
-        setUserData(nextUser);
+    const updatePassword = async () => {
+      const res = await API.put(
+        `/api/user/self`,
+        {
+          original_password: originalPassword,
+          password: inputs.set_new_password,
+        },
+        { skipErrorHandler: passwordUnset },
+      );
+      const { success, message } = res.data;
+      if (success) {
+        showSuccess(t(passwordUnset ? '密码设置成功！' : '密码修改成功！'));
+        setShowWeChatBindModal(false);
+        if (userState?.user) {
+          const nextUser = { ...userState.user, has_password: true };
+          userDispatch({ type: 'login', payload: nextUser });
+          setUserData(nextUser);
+        }
+        setInputs((prev) => ({
+          ...prev,
+          original_password: '',
+          set_new_password: '',
+          set_new_password_confirmation: '',
+        }));
+      } else {
+        showError(message);
       }
-      setInputs((prev) => ({
-        ...prev,
-        original_password: '',
-        set_new_password: '',
-        set_new_password_confirmation: '',
-      }));
+      setShowChangePasswordModal(false);
+    };
+
+    if (passwordUnset) {
+      await verifyIdentity(updatePassword, {
+        title: t('设置本地密码'),
+        description: t('为了保护账户安全，请先验证您的身份。'),
+      });
     } else {
-      showError(message);
+      await updatePassword();
     }
-    setShowChangePasswordModal(false);
   };
 
   const sendVerificationCode = async () => {
@@ -534,20 +619,35 @@ const PersonalSetting = () => {
       showError(t('请输入邮箱验证码！'));
       return;
     }
-    setLoading(true);
-    const res = await API.post('/api/oauth/email/bind', {
-      email: inputs.email,
-      code: inputs.email_verification_code,
-    });
-    const { success, message } = res.data;
-    if (success) {
-      showSuccess(t('邮箱账户绑定成功！'));
-      setShowEmailBindModal(false);
-      userState.user.email = inputs.email;
-    } else {
-      showError(message);
-    }
-    setLoading(false);
+    await verifyIdentity(
+      async () => {
+        setLoading(true);
+        try {
+          const res = await API.post(
+            '/api/oauth/email/bind',
+            {
+              email: inputs.email,
+              code: inputs.email_verification_code,
+            },
+            { skipErrorHandler: true },
+          );
+          const { success, message } = res.data;
+          if (success) {
+            showSuccess(t('邮箱账户绑定成功！'));
+            setShowEmailBindModal(false);
+            userState.user.email = inputs.email;
+          } else {
+            showError(message);
+          }
+        } finally {
+          setLoading(false);
+        }
+      },
+      {
+        title: t('绑定邮箱'),
+        description: t('为了保护账户安全，请先验证您的身份。'),
+      },
+    );
   };
 
   const copyText = async (text) => {
@@ -649,6 +749,7 @@ const PersonalSetting = () => {
                 passkeyDeleteLoading={passkeyDeleteLoading}
                 onPasskeyRegister={handleRegisterPasskey}
                 onPasskeyDelete={handleRemovePasskey}
+                verifyIdentity={verifyIdentity}
               />
 
               {/* 实名认证 —— 子账户不是独立法律主体，隐藏认证卡片（设计 §4.6） */}
@@ -747,6 +848,7 @@ const PersonalSetting = () => {
         onCancel={handlePasskeyVerificationCancel}
         onCodeChange={setPasskeyVerificationCode}
         onMethodSwitch={switchPasskeyVerificationMethod}
+        onRelogin={handleRelogin}
         title={passkeyVerificationState.title}
         description={passkeyVerificationState.description}
       />

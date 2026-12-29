@@ -135,8 +135,6 @@ func Setup2FA(c *gin.Context) {
 
 // Enable2FA 启用2FA
 func Enable2FA(c *gin.Context) {
-	// TODO(auth): 首次开启 2FA 也需补 re-auth；否则被盗的有效 cookie 可以直接为账号添加登录因子。
-	// 与 controller/passkey.go 首次绑定 Passkey 的 TODO 一起处理。
 	var req Setup2FARequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusOK, gin.H{

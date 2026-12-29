@@ -102,6 +102,11 @@ func setupLogin(user *model.User, c *gin.Context) {
 	session.Set("group", user.Group)
 	session.Set("sv", user.SessionVersion)
 	session.Set("login_at", common.GetTimestamp())
+	session.Set(middleware.RecentLoginSessionKey, common.GetTimestamp())
+	// 同一浏览器换账号登录时，不能沿用上一个账号的验证结果。
+	session.Delete(SecureVerificationSessionKey)
+	session.Delete(secureVerificationMethodSessionKey)
+	session.Delete(PasskeyReadySessionKey)
 	err := session.Save()
 	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgUserSessionSaveFailed)
@@ -175,6 +180,24 @@ func requireSessionUser(c *gin.Context) (*model.User, bool) {
 		return nil, false
 	}
 	return user, true
+}
+
+// requireBindingUser 在 requireSessionUser 之上要求刚确认过身份，并禁止子账户自行绑定登录方式
+// （子账户凭据由企业主账户管理）。所有绑定入口在请求第三方之前调用。
+func requireBindingUser(c *gin.Context) (*model.User, bool) {
+	user, ok := requireSessionUser(c)
+	if !ok {
+		return nil, false
+	}
+	if user.ParentUserId > 0 && user.Role < common.RoleAdminUser {
+		c.JSON(http.StatusForbidden, gin.H{
+			"success": false,
+			"message": common.TranslateMessage(c, i18n.MsgSubAccountForbidden),
+		})
+		c.Abort()
+		return nil, false
+	}
+	return user, middleware.RequireIdentityVerification(c, user.Id)
 }
 
 // bindSessionUserColumn 在写库前重新校验会话（等待第三方返回期间会话可能已被吊销），
@@ -869,6 +892,17 @@ func UpdateSelf(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if updatePassword {
+		// 首次设置密码等于新增登录方式，没有原密码可校验，需要先确认身份。
+		hasPassword, err := model.UserHasPassword(cleanUser.Id)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		if !hasPassword && !middleware.RequireIdentityVerification(c, cleanUser.Id) {
+			return
+		}
+	}
 	if err := cleanUser.Update(updatePassword); err != nil {
 		common.ApiError(c, err)
 		return
@@ -1319,7 +1353,7 @@ type emailBindRequest struct {
 }
 
 func EmailBind(c *gin.Context) {
-	if _, ok := requireSessionUser(c); !ok {
+	if _, ok := requireBindingUser(c); !ok {
 		return
 	}
 	var req emailBindRequest

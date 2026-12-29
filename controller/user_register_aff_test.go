@@ -51,7 +51,7 @@ func setupRegisterTestDB(t *testing.T) *gorm.DB {
 		}
 	})
 
-	if err := db.AutoMigrate(&model.User{}, &model.Log{}); err != nil {
+	if err := db.AutoMigrate(&model.User{}, &model.Log{}, &model.TwoFA{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
 	return db

@@ -71,6 +71,7 @@ const AccountManagement = ({
   passkeyDeleteLoading,
   onPasskeyRegister,
   onPasskeyDelete,
+  verifyIdentity,
 }) => {
   const renderAccountInfo = (accountId, label) => {
     if (!accountId || accountId === '') {
@@ -97,6 +98,14 @@ const AccountManagement = ({
     );
   };
   const isBound = (accountId) => Boolean(accountId);
+  const isSubAccount = (userState?.user?.parent_user_id || 0) > 0;
+  const runWithIdentityVerification = (action, title) => {
+    if (!verifyIdentity) return action();
+    return verifyIdentity(action, {
+      title,
+      description: t('为了保护账户安全，请先验证您的身份。'),
+    });
+  };
   const [showTelegramBindModal, setShowTelegramBindModal] =
     React.useState(false);
   const [customOAuthBindings, setCustomOAuthBindings] = React.useState([]);
@@ -112,7 +121,9 @@ const AccountManagement = ({
         showError(res.data.message || t('获取绑定信息失败'));
       }
     } catch (error) {
-      showError(error.response?.data?.message || error.message || t('获取绑定信息失败'));
+      showError(
+        error.response?.data?.message || error.message || t('获取绑定信息失败'),
+      );
     }
   };
 
@@ -126,7 +137,9 @@ const AccountManagement = ({
       onOk: async () => {
         setCustomOAuthLoading((prev) => ({ ...prev, [providerId]: true }));
         try {
-          const res = await API.delete(`/api/user/oauth/bindings/${providerId}`);
+          const res = await API.delete(
+            `/api/user/oauth/bindings/${providerId}`,
+          );
           if (res.data.success) {
             showSuccess(t('解绑成功'));
             await loadCustomOAuthBindings();
@@ -134,7 +147,9 @@ const AccountManagement = ({
             showError(res.data.message);
           }
         } catch (error) {
-          showError(error.response?.data?.message || error.message || t('操作失败'));
+          showError(
+            error.response?.data?.message || error.message || t('操作失败'),
+          );
         } finally {
           setCustomOAuthLoading((prev) => ({ ...prev, [providerId]: false }));
         }
@@ -144,19 +159,26 @@ const AccountManagement = ({
 
   // Handle bind custom OAuth
   const handleBindCustomOAuth = (provider) => {
-    onCustomOAuthClicked(provider);
+    runWithIdentityVerification(
+      () => onCustomOAuthClicked(provider),
+      t('绑定 {{name}}', { name: provider.name }),
+    );
   };
 
   // Check if custom OAuth provider is bound
   const isCustomOAuthBound = (providerId) => {
     const normalizedId = Number(providerId);
-    return customOAuthBindings.some((b) => Number(b.provider_id) === normalizedId);
+    return customOAuthBindings.some(
+      (b) => Number(b.provider_id) === normalizedId,
+    );
   };
 
   // Get binding info for a provider
   const getCustomOAuthBinding = (providerId) => {
     const normalizedId = Number(providerId);
-    return customOAuthBindings.find((b) => Number(b.provider_id) === normalizedId);
+    return customOAuthBindings.find(
+      (b) => Number(b.provider_id) === normalizedId,
+    );
   };
 
   React.useEffect(() => {
@@ -230,7 +252,13 @@ const AccountManagement = ({
                       type='primary'
                       theme='outline'
                       size='small'
-                      onClick={() => setShowEmailBindModal(true)}
+                      disabled={isSubAccount}
+                      onClick={() =>
+                        runWithIdentityVerification(
+                          () => setShowEmailBindModal(true),
+                          t('绑定邮箱'),
+                        )
+                      }
                     >
                       {isBound(userState.user?.email)
                         ? t('修改绑定')
@@ -268,8 +296,13 @@ const AccountManagement = ({
                       type='primary'
                       theme='outline'
                       size='small'
-                      disabled={!status.wechat_login}
-                      onClick={() => setShowWeChatBindModal(true)}
+                      disabled={!status.wechat_login || isSubAccount}
+                      onClick={() =>
+                        runWithIdentityVerification(
+                          () => setShowWeChatBindModal(true),
+                          t('绑定微信'),
+                        )
+                      }
                     >
                       {isBound(userState.user?.wechat_id)
                         ? t('修改绑定')
@@ -309,9 +342,13 @@ const AccountManagement = ({
                       theme='outline'
                       size='small'
                       onClick={() =>
-                        onGitHubOAuthClicked(status.github_client_id)
+                        runWithIdentityVerification(
+                          () => onGitHubOAuthClicked(status.github_client_id),
+                          t('绑定 GitHub'),
+                        )
                       }
                       disabled={
+                        isSubAccount ||
                         isBound(userState.user?.github_id) ||
                         !status.github_oauth
                       }
@@ -350,9 +387,13 @@ const AccountManagement = ({
                       theme='outline'
                       size='small'
                       onClick={() =>
-                        onDiscordOAuthClicked(status.discord_client_id)
+                        runWithIdentityVerification(
+                          () => onDiscordOAuthClicked(status.discord_client_id),
+                          t('绑定 Discord'),
+                        )
                       }
                       disabled={
+                        isSubAccount ||
                         isBound(userState.user?.discord_id) ||
                         !status.discord_oauth
                       }
@@ -391,13 +432,19 @@ const AccountManagement = ({
                       theme='outline'
                       size='small'
                       onClick={() =>
-                        onOIDCClicked(
-                          status.oidc_authorization_endpoint,
-                          status.oidc_client_id,
+                        runWithIdentityVerification(
+                          () =>
+                            onOIDCClicked(
+                              status.oidc_authorization_endpoint,
+                              status.oidc_client_id,
+                            ),
+                          t('绑定 OIDC'),
                         )
                       }
                       disabled={
-                        isBound(userState.user?.oidc_id) || !status.oidc_enabled
+                        isSubAccount ||
+                        isBound(userState.user?.oidc_id) ||
+                        !status.oidc_enabled
                       }
                     >
                       {status.oidc_enabled ? t('绑定') : t('未启用')}
@@ -444,7 +491,13 @@ const AccountManagement = ({
                           type='primary'
                           theme='outline'
                           size='small'
-                          onClick={() => setShowTelegramBindModal(true)}
+                          disabled={isSubAccount}
+                          onClick={() =>
+                            runWithIdentityVerification(
+                              () => setShowTelegramBindModal(true),
+                              t('绑定 Telegram'),
+                            )
+                          }
                         >
                           {t('绑定')}
                         </Button>
@@ -509,9 +562,13 @@ const AccountManagement = ({
                       theme='outline'
                       size='small'
                       onClick={() =>
-                        onLinuxDOOAuthClicked(status.linuxdo_client_id)
+                        runWithIdentityVerification(
+                          () => onLinuxDOOAuthClicked(status.linuxdo_client_id),
+                          t('绑定 LinuxDO'),
+                        )
                       }
                       disabled={
+                        isSubAccount ||
                         isBound(userState.user?.linux_do_id) ||
                         !status.linuxdo_oauth
                       }
@@ -559,7 +616,10 @@ const AccountManagement = ({
                               size='small'
                               loading={customOAuthLoading[provider.id]}
                               onClick={() =>
-                                handleUnbindCustomOAuth(provider.id, provider.name)
+                                handleUnbindCustomOAuth(
+                                  provider.id,
+                                  provider.name,
+                                )
                               }
                             >
                               {t('解绑')}
@@ -569,6 +629,7 @@ const AccountManagement = ({
                               type='primary'
                               theme='outline'
                               size='small'
+                              disabled={isSubAccount}
                               onClick={() => handleBindCustomOAuth(provider)}
                             >
                               {t('绑定')}
@@ -627,6 +688,7 @@ const AccountManagement = ({
                       type='primary'
                       theme='solid'
                       onClick={generateAccessToken}
+                      disabled={isSubAccount}
                       className='!bg-slate-600 hover:!bg-slate-700 w-full sm:w-auto'
                       icon={<IconKey />}
                     >
@@ -661,7 +723,16 @@ const AccountManagement = ({
                     <Button
                       type='primary'
                       theme='solid'
-                      onClick={() => setShowChangePasswordModal(true)}
+                      onClick={() => {
+                        if (passwordUnset) {
+                          runWithIdentityVerification(
+                            () => setShowChangePasswordModal(true),
+                            t('设置本地密码'),
+                          );
+                        } else {
+                          setShowChangePasswordModal(true);
+                        }
+                      }}
                       className='!bg-slate-600 hover:!bg-slate-700 w-full sm:w-auto'
                       icon={<IconLock />}
                     >
@@ -742,7 +813,7 @@ const AccountManagement = ({
                 </Card>
 
                 {/* 两步验证设置 */}
-                <TwoFASetting t={t} />
+                <TwoFASetting t={t} verifyIdentity={verifyIdentity} />
 
                 {/* 危险区域 */}
                 <Card className='!rounded-xl w-full'>
@@ -766,7 +837,12 @@ const AccountManagement = ({
                     <Button
                       type='danger'
                       theme='solid'
-                      onClick={() => setShowAccountDeleteModal(true)}
+                      onClick={() =>
+                        runWithIdentityVerification(
+                          () => setShowAccountDeleteModal(true),
+                          t('删除账户'),
+                        )
+                      }
                       className='w-full sm:w-auto !bg-slate-500 hover:!bg-slate-600'
                       icon={<IconDelete />}
                     >
