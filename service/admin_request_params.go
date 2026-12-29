@@ -40,7 +40,9 @@ const (
 	// 请求体可达上百 MB，不能为一份 16KB 的快照完整扫描。
 	adminParamWorkLimit = 1 << 20
 	adminParamNodeCost  = 16
-	adminSafeIntLimit   = int64(1<<53 - 1)
+	// 单个数组 / 对象的元素数上限。超过时整体不采集：不排序、不遍历、不分配。
+	adminParamMaxItems = 4096
+	adminSafeIntLimit  = int64(1<<53 - 1)
 )
 
 var (
@@ -215,6 +217,11 @@ var adminMetadataAllowedStringKeys = map[string]bool{
 	"template":                  true,
 	"format":                    true,
 	"language":                  true,
+	"lang":                      true,
+	"vocallanguage":             true,
+	"speaker":                   true,
+	"keyscale":                  true,
+	"repaintmode":               true,
 	"samplecount":               true,
 	"numimages":                 true,
 	"maximages":                 true,
@@ -257,6 +264,14 @@ type adminParamWork struct {
 
 func newAdminParamWork() *adminParamWork {
 	return &adminParamWork{remaining: adminParamWorkLimit}
+}
+
+func (w *adminParamWork) allowItems(count int) bool {
+	if count > adminParamMaxItems {
+		w.truncated = true
+		return false
+	}
+	return true
 }
 
 func (w *adminParamWork) spend(cost int) bool {
@@ -428,7 +443,7 @@ func sanitizeAdminValue(value reflect.Value, key string, policy adminParamPolicy
 	case reflect.Float32, reflect.Float64:
 		return normalizeAdminFloat(value.Float())
 	case reflect.Map:
-		if value.IsNil() || value.Type().Key().Kind() != reflect.String {
+		if value.IsNil() || value.Type().Key().Kind() != reflect.String || !policy.work.allowItems(value.Len()) {
 			return nil, false
 		}
 		// DTO 的已知字段都是结构体；走到 map 说明进入了调用方可任意填写的 JSON 对象。
@@ -445,7 +460,7 @@ func sanitizeAdminValue(value reflect.Value, key string, policy adminParamPolicy
 		}
 		return out, true
 	case reflect.Slice, reflect.Array:
-		if value.Type().Elem().Kind() == reflect.Uint8 {
+		if value.Type().Elem().Kind() == reflect.Uint8 || !policy.work.allowItems(value.Len()) {
 			return nil, false
 		}
 		out := make([]interface{}, 0, value.Len())
@@ -608,7 +623,8 @@ func adminChildCompositeFits(key string, value interface{}) bool {
 }
 
 func sanitizeAdminMetadataMap(value reflect.Value, policy adminParamPolicy, depth int) (interface{}, bool) {
-	if !value.IsValid() || value.Kind() != reflect.Map || value.Type().Key().Kind() != reflect.String {
+	if !value.IsValid() || value.Kind() != reflect.Map || value.Type().Key().Kind() != reflect.String ||
+		!policy.work.allowItems(value.Len()) {
 		return nil, false
 	}
 	out := make(map[string]interface{})
@@ -742,6 +758,9 @@ func finalizeAdminRequestParams(params map[string]interface{}, truncated bool) m
 }
 
 func mergeAdminExtraParams(params map[string]interface{}, extra map[string]json.RawMessage, work *adminParamWork) {
+	if !work.allowItems(len(extra)) {
+		return
+	}
 	policy := adminParamPolicy{knownStringsOnly: true, work: work}
 	for _, mapKey := range sortedAdminMapKeys(reflect.ValueOf(extra)) {
 		key := mapKey.String()
@@ -755,7 +774,7 @@ func mergeAdminExtraParams(params map[string]interface{}, extra map[string]json.
 }
 
 func mergeAdminFormParams(params map[string]interface{}, ctx *gin.Context, work *adminParamWork) {
-	if ctx == nil || ctx.Request == nil {
+	if ctx == nil || ctx.Request == nil || !work.allowItems(len(ctx.Request.PostForm)) {
 		return
 	}
 	policy := adminParamPolicy{knownStringsOnly: true, work: work}

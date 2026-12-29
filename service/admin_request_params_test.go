@@ -715,15 +715,47 @@ func TestAdminRequestParamsWorkLimit(t *testing.T) {
 		"temperature": 0.7, "enable_thinking": true, "_truncated": true,
 	}, params, "超大字段只丢自己，并标记截断")
 
-	extra := make(map[string]json.RawMessage, 100000)
-	for i := 0; i < 100000; i++ {
-		extra[fmt.Sprintf("field_%06d", i)] = json.RawMessage(`1`)
+	// 已解析进 any 字段的数组、自定义字段、表单、任务 metadata 元素过多时整体跳过，已声明字段保留。
+	const tooMany = adminParamMaxItems + 1
+	items := make([]interface{}, tooMany)
+	extra := make(map[string]json.RawMessage, tooMany)
+	form := make(url.Values, tooMany)
+	metadata := make(map[string]interface{}, tooMany)
+	for i := 0; i < tooMany; i++ {
+		key := fmt.Sprintf("field_%06d", i)
+		items[i] = float64(1)
+		extra[key] = json.RawMessage(`1`)
+		form.Set(key, "1")
+		metadata[key] = float64(1)
 	}
-	request := &relaycommon.RelayInfo{Request: &dto.ImageRequest{Size: "1024x1024", Extra: extra}}
-	params = AdminRequestParams(nil, request)
-	require.Equal(t, true, params["_truncated"])
-	require.Contains(t, params, "field_000000")
-	require.Equal(t, params, AdminRequestParams(nil, request), "截断结果应稳定")
+	require.Equal(t, map[string]interface{}{"temperature": 0.7, "_truncated": true},
+		AdminRequestParams(nil, &relaycommon.RelayInfo{Request: &dto.GeneralOpenAIRequest{Temperature: &temperature, Stop: items}}))
+
+	sizeOnly := map[string]interface{}{"size": "1024x1024", "_truncated": true}
+	require.Equal(t, sizeOnly, AdminRequestParams(nil, &relaycommon.RelayInfo{Request: &dto.ImageRequest{Size: "1024x1024", Extra: extra}}))
+
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+	ctx.Request.PostForm = form
+	require.Equal(t, sizeOnly, AdminRequestParams(ctx, &relaycommon.RelayInfo{Request: &dto.ImageRequest{Size: "1024x1024"}}))
+
+	ctx.Set("task_request", relaycommon.TaskSubmitReq{Size: "1024x1024", Metadata: metadata})
+	require.Equal(t, sizeOnly, TaskAdminRequestParams(ctx))
+}
+
+func TestTaskAdminRequestParamsKeepsAudioPlaygroundConfig(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	want := map[string]interface{}{
+		"lang": "zh", "language": "zh", "speaker": "alloy", "task_type": "tts",
+		"vocal_language": "zh", "key_scale": "C major", "repaint_mode": "balanced",
+	}
+	metadata := map[string]interface{}{"emo_text": "SENTINEL", "instructions": "SENTINEL", "voice": "SENTINEL"}
+	for key, value := range want {
+		metadata[key] = value
+	}
+	ctx.Set("task_request", relaycommon.TaskSubmitReq{Metadata: metadata})
+	require.Equal(t, map[string]interface{}{"metadata": want}, TaskAdminRequestParams(ctx))
 }
 
 func TestNormalizeAdminFormScalar(t *testing.T) {
