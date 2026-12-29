@@ -5,12 +5,14 @@ import Turnstile from 'react-turnstile';
 
 import { StatusContext } from '@classic/context/Status';
 import { UserContext } from '@classic/context/User';
-import { API, updateAPI } from '@classic/helpers/api';
+import { API, updateAPI, onCustomOAuthClicked } from '@classic/helpers/api';
 import {
   LOGIN_REDIRECT_PARAM,
+  buildMobileOAuthRedirectTarget,
   safeRedirectTarget,
   toRouterPath,
 } from '@classic/helpers/authRedirect';
+import { takeOAuthError } from '@classic/helpers/oauthRedirect';
 import { MOBILE_BASENAME } from '../utils/basename';
 import { setUserData } from '@classic/helpers/data';
 
@@ -21,6 +23,7 @@ import {
   getLogo,
 } from '../shims/classic-utils';
 import { useAgreementGate } from '../components/AgreementGate';
+import CustomOAuthButtons from '../components/CustomOAuthButtons';
 import { isWeChatBrowser } from '../utils/share';
 
 // 微信内置浏览器接不上系统密码管理器（iOS 的 WKWebView 与安卓的 X5/XWeb 都是），
@@ -49,33 +52,38 @@ const Login = () => {
   const [require2FA, setRequire2FA] = useState(false);
   const [twoFACode, setTwoFACode] = useState('');
   const { agreementNode, ensureAgreed } = useAgreementGate();
+  const [customOAuthLoading, setCustomOAuthLoading] = useState('');
 
   const status = statusState?.status || {};
+  const customOAuthProviders = Array.isArray(status.custom_oauth_providers)
+    ? status.custom_oauth_providers
+    : [];
   const turnstileEnabled = !!status.turnstile_check;
   const turnstileSiteKey = status.turnstile_site_key || '';
 
   // 回跳目标的两个来源：
-  //   - location.state.from：AuthRoute 在 SPA 内跳登录页时带的，信息最全，优先。
-  //     它的 pathname 已被 react-router 剥过 basename（/console），可直接用；
-  //   - ?redirect=：会话过期被 handleUnauthorized 整页跳回来的，state 在整页跳转下
-  //     活不下来，只能走 query。里面存的是完整浏览器路径（/m/console），**必须过
-  //     toRouterPath 剥掉 basename**，否则 navigate() 会再补一次 /m，跳成 /m/m/console。
-  //     safeRedirectTarget 则是挡开放重定向。
-  const from =
-    location.state?.from?.pathname ||
-    toRouterPath(
-      safeRedirectTarget(
-        new URLSearchParams(location.search).get(LOGIN_REDIRECT_PARAM),
-      ),
-      MOBILE_BASENAME,
-    ) ||
-    '/';
+  //   - location.state.from：AuthRoute 在 SPA 内跳登录页时带的，信息最全，优先；
+  //   - ?redirect=：会话过期整页跳回来，或从外部入口（如 /login?redirect=/pricing）进来，
+  //     state 活不下来，只能走 query。里面是完整浏览器路径，也可能是手机端没有的桌面路由。
+  // 两者统一换算成可整页加载的 /m/... 地址：OAuth 直接用它；密码登录走 navigate()，
+  // **必须过 toRouterPath 剥掉 basename**，否则会再补一次 /m，跳成 /m/m/console。
+  // safeRedirectTarget 则是挡开放重定向。
+  const oauthRedirectTarget = buildMobileOAuthRedirectTarget({
+    redirectTarget: safeRedirectTarget(
+      new URLSearchParams(location.search).get(LOGIN_REDIRECT_PARAM),
+    ),
+    from: location.state?.from,
+    basename: MOBILE_BASENAME,
+  });
+  const from = toRouterPath(oauthRedirectTarget, MOBILE_BASENAME);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     if (params.get('expired')) {
       Toast.show({ content: '登录已过期，请重新登录' });
     }
+    const oauthError = takeOAuthError();
+    if (oauthError) showError(oauthError);
   }, []);
 
   const finishLogin = (data) => {
@@ -153,6 +161,27 @@ const Login = () => {
     }
   };
 
+  const handleCustomOAuthClick = async (provider) => {
+    if (require2FA || customOAuthLoading || submitting) return;
+    if (!ensureAgreed()) return;
+    setCustomOAuthLoading(provider.slug);
+    try {
+      await onCustomOAuthClicked(provider, {
+        shouldLogout: true,
+        redirectTarget: oauthRedirectTarget,
+      });
+    } catch (error) {
+      showError(error);
+    } finally {
+      // 正常路径即将整页跳往授权端点；超时复位只用于初始化失败时防止按钮一直转圈。
+      setTimeout(() => {
+        setCustomOAuthLoading((current) =>
+          current === provider.slug ? '' : current,
+        );
+      }, 3000);
+    }
+  };
+
   // 站点名/logo 来自 /api/status 写入的 localStorage，跟随运营配置
   const systemName = status.system_name || getSystemName();
   const logo = status.logo || getLogo();
@@ -175,6 +204,15 @@ const Login = () => {
         </div>
       </div>
       <div className='m-login-card'>
+        {!require2FA && (
+          <CustomOAuthButtons
+            providers={customOAuthProviders}
+            loadingSlug={customOAuthLoading}
+            disabled={submitting}
+            dividerText='或使用账号密码登录'
+            onSelect={handleCustomOAuthClick}
+          />
+        )}
         {!require2FA ? (
           <Form
             layout='vertical'
@@ -257,7 +295,8 @@ const Login = () => {
         </Link>{' '}
         · 找回密码请前往电脑端
         <br />
-        {/* 移动端没有 OAuth；desktop=1 让后端中间件放行，否则会被弹回 /m/login
+        {/* 移动端已支持自定义 OAuth；GitHub 等内置 OAuth 与找回密码仍走电脑端。
+            desktop=1 让后端中间件放行，否则会被弹回 /m/login
             （见 router/mobile-router.go）。 */}
         使用 GitHub 等其他方式登录请
         <a href='/login?desktop=1'>前往电脑端</a>

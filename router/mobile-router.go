@@ -47,9 +47,10 @@ const (
 
 // rememberDesktopPreference 按 ?desktop= 记录或撤销「要桌面版」的选择。
 //
-// desktop=1 种 cookie：/m 的登录/注册页没有 OAuth（GitHub / LinuxDO 等），页面上给了
-// 「前往电脑端」的出口。但那个出口指向 /login、/register——正是本文件会拦截跳转的路径，
-// 不放行就会被立刻弹回 /m，逃生门等于没有。所以必须有一个显式绕过。
+// desktop=1 种 cookie：/m 的登录/注册页已支持自定义 OAuth，但 GitHub / LinuxDO 等
+// 内置 OAuth（以及找回密码）仍只有桌面端提供，页面上给了「前往电脑端」的出口。
+// 但那个出口指向 /login、/register——正是本文件会拦截跳转的路径，不放行就会被立刻
+// 弹回 /m，逃生门等于没有。所以必须有一个显式绕过。
 //
 // desktop=0 删 cookie：反向的逃生门，同样不可缺。cookie 一存 30 天，而微信这类内置
 // 浏览器的 cookie 用户自己清不掉——只要误点过一次「前往电脑端」，或者有人把带

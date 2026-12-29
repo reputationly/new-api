@@ -84,3 +84,67 @@ export const buildLoginUrl = (loginPath) => {
   }
   return `${loginPath}?${params.toString()}`;
 };
+
+// OAuth 回跳目前统一落在桌面端的 /oauth/:provider（ provider 侧登记的 redirect_uri
+// 不能随意变化），由回调页在成功后整页跳到手机端目标。桌面端与手机端路由有少量同名
+// 页面，另有几个常用入口需要映射。
+const MOBILE_OAUTH_FALLBACK_ROUTES = {
+  '/pricing': '/models',
+  '/console': '/',
+};
+
+const splitRouteSuffix = (target) => {
+  const index = target.search(/[?#]/);
+  if (index === -1) return [target, ''];
+  return [target.slice(0, index), target.slice(index)];
+};
+
+// 判断一个已在浏览器中使用的回跳目标是否属于手机端 /m 路由。
+// 仍经过 safeRedirectTarget 校验，避免被篡改的 sessionStorage 值触发站外跳转。
+export const isMobileAppPath = (value, basename = '/m') => {
+  const target = safeRedirectTarget(value);
+  if (!target) return false;
+  const base = basename.replace(/\/$/, '');
+  return target === base || target.startsWith(`${base}/`);
+};
+
+const toMobileOAuthPath = (pathname, suffix, basename) => {
+  const base = basename.replace(/\/$/, '');
+  if (pathname === base) return `${base}/${suffix}`;
+  if (pathname.startsWith(`${base}/`)) return `${pathname}${suffix}`;
+  const mapped = MOBILE_OAUTH_FALLBACK_ROUTES[pathname] || '/';
+  return mapped === '/' ? `${base}/${suffix}` : `${base}${mapped}${suffix}`;
+};
+
+// 把 OAuth 成功后的目标转换成手机端浏览器可直接加载的地址。
+//
+// 手机端登录后要整页跳回 /m，不能继续使用桌面端的 react-router：
+// - from 是手机端 AuthRoute 带过来的路由位置，直接补上 basename；
+// - redirectTarget 是 ?redirect= 里的原始浏览器路径：已经是 /m/... 的原样保留，
+//   桌面端的 /pricing 等入口映射到手机端对应页，其余未知路径回首页，避免落进
+//   手机端不存在的 /m/xxx 路由。
+export const buildMobileOAuthRedirectTarget = ({
+  redirectTarget = '',
+  from = null,
+  basename = '/m',
+} = {}) => {
+  const base = basename.replace(/\/$/, '');
+  if (from && typeof from.pathname === 'string') {
+    // AuthRoute 带来的就是手机端路由（已剥掉 basename），直接补回 /m。
+    const pathname = from.pathname.startsWith('/')
+      ? from.pathname
+      : `/${from.pathname}`;
+    const suffix = `${from.search || ''}${from.hash || ''}`;
+    if (pathname === base) {
+      return `${base}/${suffix}`;
+    }
+    if (pathname.startsWith(`${base}/`)) {
+      return `${pathname}${suffix}`;
+    }
+    return `${base}${pathname === '/' ? '/' : pathname}${suffix}`;
+  }
+  const safeTarget = safeRedirectTarget(redirectTarget);
+  if (!safeTarget) return `${base}/`;
+  const [pathname, suffix] = splitRouteSuffix(safeTarget);
+  return toMobileOAuthPath(pathname, suffix, base);
+};

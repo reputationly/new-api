@@ -21,7 +21,7 @@ func targetFor(method, url, ua string) string {
 	return mobileRedirectTarget(c)
 }
 
-// /m 的登录/注册页没有 OAuth,页面上的「前往电脑端」出口必须真的能出去——
+// /m 仍有内置 OAuth 与找回密码只走桌面端，页面上的「前往电脑端」出口必须真的能出去——
 // 不放行就会被立刻弹回 /m,逃生门等于没有。
 func TestDesktopPreferenceBypassesRedirect(t *testing.T) {
 	if got := targetFor("GET", "/register?desktop=1&aff=mwg1", iphoneUA); got != "" {

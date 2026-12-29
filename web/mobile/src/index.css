@@ -278,6 +278,32 @@ body {
   border-radius: 22px;
 }
 
+.m-oauth-options {
+  padding: 8px 10px 0;
+}
+
+.m-oauth-options .m-oauth-button {
+  margin-bottom: 10px;
+  font-weight: 500;
+}
+
+.m-oauth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 2px 2px 12px;
+  color: #9ca3af;
+  font-size: 12px;
+}
+
+.m-oauth-divider::before,
+.m-oauth-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: #e5e7eb;
+}
+
 /* 消息气泡 */
 .m-feed-user-bubble {
   max-width: 80%;

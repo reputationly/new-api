@@ -1,6 +1,6 @@
 import React from 'react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { render, screen } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { render, screen, waitFor } from '@testing-library/react';
 import {
   MemoryRouter,
   Route,
@@ -22,7 +22,10 @@ vi.mock('../../../helpers', async () => {
 });
 
 import { API, showError } from '../../../helpers';
-import { rememberOAuthRedirect } from '../../../helpers/oauthRedirect';
+import {
+  rememberOAuthRedirect,
+  takeOAuthError,
+} from '../../../helpers/oauthRedirect';
 import { UserContext } from '../../../context/User';
 import OAuth2Callback from '../OAuth2Callback';
 
@@ -182,5 +185,47 @@ describe('OAuth2Callback', () => {
     expect(probe).toHaveAttribute('data-navigation-type', 'REPLACE');
     expect(showError.mock.calls[0][0]).toContain('取消');
     expect(API.get).not.toHaveBeenCalled();
+  });
+});
+
+describe('OAuth2Callback 手机端', () => {
+  const replace = vi.fn();
+
+  beforeEach(() => {
+    replace.mockReset();
+    vi.stubGlobal('location', { origin: 'http://localhost:3000', replace });
+  });
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it('登录成功后整页跳到手机端目标', async () => {
+    API.get.mockResolvedValue({
+      data: { success: true, data: { id: 9, username: 'mobile' } },
+    });
+    rememberOAuthRedirect('state-m', '/m/models');
+
+    renderCallback('/oauth/whaihub?code=c&state=state-m');
+
+    await waitFor(() => expect(replace).toHaveBeenCalledWith('/m/models'));
+    expect(takeOAuthError()).toBe('');
+  });
+
+  it.each([
+    ['取消授权', '?error=access_denied&state=state-m', '已取消授权'],
+    ['业务失败', '?code=c&state=state-m', '管理员关闭了新用户注册'],
+  ])('%s时回手机端登录页，并把原因留给登录页显示', async (_, query, reason) => {
+    API.get.mockResolvedValue({ data: { success: false, message: reason } });
+    rememberOAuthRedirect('state-m', '/m/models');
+
+    renderCallback(`/oauth/whaihub${query}`);
+
+    await waitFor(() =>
+      expect(replace).toHaveBeenCalledWith('/m/login?redirect=%2Fm%2Fmodels'),
+    );
+    expect(takeOAuthError()).toBe(reason);
+    expect(takeOAuthError()).toBe('');
+    expect(showError).not.toHaveBeenCalled();
   });
 });

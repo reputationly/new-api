@@ -24,11 +24,15 @@ import {
   API,
   showError,
   showSuccess,
+  rememberOAuthError,
   takeOAuthRedirect,
   updateAPI,
   setUserData,
 } from '../../helpers';
-import { LOGIN_REDIRECT_PARAM } from '../../helpers/authRedirect';
+import {
+  LOGIN_REDIRECT_PARAM,
+  isMobileAppPath,
+} from '../../helpers/authRedirect';
 import { UserContext } from '../../context/User';
 import Loading from '../common/ui/Loading';
 
@@ -44,7 +48,19 @@ const OAuth2Callback = (props) => {
   // 最大重试次数
   const MAX_RETRIES = 3;
 
-  const navigateAfterOAuthFailure = (redirectTarget) => {
+  const failOAuth = (message, state) => {
+    const redirectTarget = takeOAuthRedirect(state);
+    if (isMobileAppPath(redirectTarget)) {
+      // 手机端从 /m/login 发起，回调却由桌面端 /oauth/:provider 处理；失败时
+      // 必须整页回到手机端登录页，不能留在桌面端 SPA 里。整页跳转会带走当前页的
+      // 提示，原因交给手机端登录页显示。
+      rememberOAuthError(message);
+      window.location.replace(
+        `/m/login?${LOGIN_REDIRECT_PARAM}=${encodeURIComponent(redirectTarget)}`,
+      );
+      return;
+    }
+    showError(message);
     if (localStorage.getItem('user')) {
       navigate('/console/personal', { replace: true });
     } else if (redirectTarget) {
@@ -68,14 +84,17 @@ const OAuth2Callback = (props) => {
 
       if (!success) {
         // 业务错误不重试，直接显示错误
-        showError(message || t('授权失败'));
-        navigateAfterOAuthFailure(takeOAuthRedirect(state));
+        failOAuth(message || t('授权失败'), state);
         return;
       }
 
       if (data?.action === 'bind') {
-        takeOAuthRedirect(state);
+        const redirectTarget = takeOAuthRedirect(state);
         showSuccess(t('绑定成功！'));
+        if (isMobileAppPath(redirectTarget)) {
+          window.location.replace(redirectTarget);
+          return;
+        }
         navigate('/console/personal', { replace: true });
       } else {
         const redirectTarget = takeOAuthRedirect(state);
@@ -84,6 +103,11 @@ const OAuth2Callback = (props) => {
         setUserData(data);
         updateAPI();
         showSuccess(t('登录成功！'));
+        if (isMobileAppPath(redirectTarget)) {
+          // 桌面端回调页与手机端是两个 SPA，不能用 react-router 的 navigate。
+          window.location.replace(redirectTarget);
+          return;
+        }
         navigate(redirectTarget || '/console/token', { replace: true });
       }
     } catch (error) {
@@ -99,10 +123,10 @@ const OAuth2Callback = (props) => {
       }
 
       // 重试次数耗尽，提示错误并返回设置页面
-      showError(
+      failOAuth(
         error?.response?.data?.message || error?.message || t('授权失败'),
+        state,
       );
-      navigateAfterOAuthFailure(takeOAuthRedirect(state));
     }
   };
 
@@ -118,19 +142,18 @@ const OAuth2Callback = (props) => {
     const error = searchParams.get('error');
 
     if (error) {
-      showError(
+      failOAuth(
         error === 'access_denied'
           ? t('已取消授权')
           : searchParams.get('error_description') || t('授权失败'),
+        state,
       );
-      navigateAfterOAuthFailure(takeOAuthRedirect(state));
       return;
     }
 
     // 参数缺失直接返回
     if (!code) {
-      showError(t('未获取到授权码'));
-      navigateAfterOAuthFailure(takeOAuthRedirect(state));
+      failOAuth(t('未获取到授权码'), state);
       return;
     }
 

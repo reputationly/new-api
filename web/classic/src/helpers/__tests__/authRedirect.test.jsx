@@ -4,7 +4,12 @@ import { render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
 import { AuthRedirect } from '../auth';
-import { safeRedirectTarget, withLoginRedirect } from '../authRedirect';
+import {
+  buildMobileOAuthRedirectTarget,
+  isMobileAppPath,
+  safeRedirectTarget,
+  withLoginRedirect,
+} from '../authRedirect';
 
 function LocationProbe() {
   const location = useLocation();
@@ -132,4 +137,77 @@ describe('withLoginRedirect', () => {
       expect(withLoginRedirect('/login', target)).toBe('/login');
     },
   );
+});
+
+describe('手机端 OAuth 回跳目标', () => {
+  it('AuthRoute 带入的手机端路由补上 basename 并保留查询串', () => {
+    expect(
+      buildMobileOAuthRedirectTarget({
+        from: { pathname: '/models', search: '?tab=chat', hash: '#top' },
+        basename: '/m',
+      }),
+    ).toBe('/m/models?tab=chat#top');
+  });
+
+  it('已经是 /m 的目标原样保留', () => {
+    expect(
+      buildMobileOAuthRedirectTarget({
+        redirectTarget: '/m/models?x=1',
+        basename: '/m',
+      }),
+    ).toBe('/m/models?x=1');
+    expect(
+      buildMobileOAuthRedirectTarget({
+        redirectTarget: '/m',
+        basename: '/m',
+      }),
+    ).toBe('/m/');
+  });
+
+  it('桌面端入口映射到手机端对应页', () => {
+    expect(
+      buildMobileOAuthRedirectTarget({
+        redirectTarget: '/pricing?group=default#top',
+        basename: '/m',
+      }),
+    ).toBe('/m/models?group=default#top');
+    expect(
+      buildMobileOAuthRedirectTarget({
+        redirectTarget: '/console',
+        basename: '/m',
+      }),
+    ).toBe('/m/');
+  });
+
+  it.each(['', '/unknown', 'https://evil.example', '//evil.example'])(
+    '没有可用目标时回到手机端首页: %s',
+    (redirectTarget) => {
+      expect(
+        buildMobileOAuthRedirectTarget({
+          redirectTarget,
+          basename: '/m',
+        }),
+      ).toBe('/m/');
+    },
+  );
+});
+
+describe('isMobileAppPath', () => {
+  it.each(['/m', '/m/', '/m/models', '/m/models?x=1'])(
+    '识别手机端路径: %s',
+    (target) => {
+      expect(isMobileAppPath(target)).toBe(true);
+    },
+  );
+
+  it.each([
+    '/models',
+    '/mystuff',
+    '/pricing',
+    'https://evil.example/m/',
+    '',
+    null,
+  ])('不把非手机端路径误判为手机端: %s', (target) => {
+    expect(isMobileAppPath(target)).toBe(false);
+  });
 });

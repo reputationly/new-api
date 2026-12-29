@@ -5,8 +5,14 @@ import Turnstile from 'react-turnstile';
 
 import { StatusContext } from '@classic/context/Status';
 import { UserContext } from '@classic/context/User';
-import { API, updateAPI } from '@classic/helpers/api';
+import { API, updateAPI, onCustomOAuthClicked } from '@classic/helpers/api';
+import {
+  LOGIN_REDIRECT_PARAM,
+  buildMobileOAuthRedirectTarget,
+  safeRedirectTarget,
+} from '@classic/helpers/authRedirect';
 import { setUserData } from '@classic/helpers/data';
+import { MOBILE_BASENAME } from '../utils/basename';
 
 import {
   getLogo,
@@ -15,6 +21,7 @@ import {
   showSuccess,
 } from '../shims/classic-utils';
 import { useAgreementGate } from '../components/AgreementGate';
+import CustomOAuthButtons from '../components/CustomOAuthButtons';
 
 const Register = () => {
   const navigate = useNavigate();
@@ -31,17 +38,24 @@ const Register = () => {
   const [codeCooldown, setCodeCooldown] = useState(0);
   const [turnstileToken, setTurnstileToken] = useState('');
   const { agreementNode, ensureAgreed } = useAgreementGate();
+  const [customOAuthLoading, setCustomOAuthLoading] = useState('');
 
   const status = statusState?.status || {};
+  const customOAuthProviders = Array.isArray(status.custom_oauth_providers)
+    ? status.custom_oauth_providers
+    : [];
   const emailVerification = !!status.email_verification;
   const turnstileEnabled = !!status.turnstile_check;
   const turnstileSiteKey = status.turnstile_site_key || '';
   // 邀请码优先从当前 ?aff= 取；取不到再回落 localStorage——用户可能是从
   // /m/?aff=xxx 进来先逛了一圈才点注册，那时 query 已经没了（Root.jsx 启动时落的盘）。
+  const searchParams = new URLSearchParams(window.location.search);
   const affCode =
-    new URLSearchParams(window.location.search).get('aff')?.trim() ||
-    localStorage.getItem('aff') ||
-    '';
+    searchParams.get('aff')?.trim() || localStorage.getItem('aff') || '';
+  const oauthRedirectTarget = buildMobileOAuthRedirectTarget({
+    redirectTarget: safeRedirectTarget(searchParams.get(LOGIN_REDIRECT_PARAM)),
+    basename: MOBILE_BASENAME,
+  });
   // 回桌面版注册页的地址。desktop=1 是后端中间件认的放行开关
   // （router/mobile-router.go 的 desktopPreferenceParam），不带就会被弹回 /m。
   // aff 一并带过去，绕过去了也不能丢邀请码。
@@ -147,6 +161,27 @@ const Register = () => {
     }
   };
 
+  const handleCustomOAuthClick = async (provider) => {
+    if (customOAuthLoading || submitting) return;
+    if (!ensureAgreed()) return;
+    setCustomOAuthLoading(provider.slug);
+    try {
+      await onCustomOAuthClicked(provider, {
+        shouldLogout: true,
+        redirectTarget: oauthRedirectTarget,
+      });
+    } catch (error) {
+      showError(error);
+    } finally {
+      // 正常路径即将整页跳往授权端点；超时复位只用于初始化失败时防止按钮一直转圈。
+      setTimeout(() => {
+        setCustomOAuthLoading((current) =>
+          current === provider.slug ? '' : current,
+        );
+      }, 3000);
+    }
+  };
+
   return (
     <div className='m-login-bg'>
       <div
@@ -165,6 +200,13 @@ const Register = () => {
         <div style={{ fontSize: 13, color: '#9ca3af' }}>创建新账户</div>
       </div>
       <div className='m-login-card'>
+        <CustomOAuthButtons
+          providers={customOAuthProviders}
+          loadingSlug={customOAuthLoading}
+          disabled={submitting}
+          dividerText='或使用邮箱注册'
+          onSelect={handleCustomOAuthClick}
+        />
         <Form
           layout='vertical'
           onFinish={handleSubmit}
@@ -258,9 +300,9 @@ const Register = () => {
       >
         已有账户？<Link to='/login'>去登录</Link>
       </p>
-      {/* 移动端没有 OAuth，给一个回桌面版的出口。必须带 desktop=1，否则会被
-          后端中间件立刻弹回 /m/register（见 router/mobile-router.go）。
-          邀请码要一并带上，不然绕过去就丢了。 */}
+      {/* 移动端已支持自定义 OAuth；GitHub 等内置 OAuth 仍给一个回桌面版的出口。
+          必须带 desktop=1，否则会被后端中间件立刻弹回 /m/register
+          （见 router/mobile-router.go）。邀请码要一并带上，不然绕过去就丢了。 */}
       <p
         style={{
           textAlign: 'center',
