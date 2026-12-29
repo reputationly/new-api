@@ -240,7 +240,7 @@ const EditTokenModal = (props) => {
     return result;
   };
 
-  const submit = async (values) => {
+  const submitValues = async (values) => {
     setLoading(true);
     if (isEdit) {
       let { tokenCount: _tc, ...localInputs } = values;
@@ -324,6 +324,16 @@ const EditTokenModal = (props) => {
     }
     setLoading(false);
     formApiRef.current?.setValues(getInitValues());
+  };
+
+  const submit = async (values) => {
+    if (isEdit || !props.verifyIdentity) {
+      return submitValues(values);
+    }
+    return props.verifyIdentity(() => submitValues(values), {
+      title: t('创建 API 令牌'),
+      description: t('为了保护账户安全，请先验证您的身份。'),
+    });
   };
 
   return (

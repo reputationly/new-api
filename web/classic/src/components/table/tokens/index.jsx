@@ -41,15 +41,19 @@ import EditTokenModal from './modals/EditTokenModal';
 import CCSwitchModal from './modals/CCSwitchModal';
 import { useTokensData } from '../../../hooks/tokens/useTokensData';
 import { useIsMobile } from '../../../hooks/common/useIsMobile';
+import { useIdentityVerificationGate } from '../../../hooks/common/useIdentityVerificationGate';
 import { createCardProPagination } from '../../../helpers/utils';
+import SecureVerificationModal from '../../common/modals/SecureVerificationModal';
 
 function TokensPage() {
   // Define the function first, then pass it into the hook to avoid TDZ errors
   const openFluentNotificationRef = useRef(null);
   const openCCSwitchModalRef = useRef(null);
+  const { verifyIdentity, modalProps } = useIdentityVerificationGate();
   const tokensData = useTokensData(
     (key) => openFluentNotificationRef.current?.(key),
     (key) => openCCSwitchModalRef.current?.(key),
+    verifyIdentity,
   );
   const isMobile = useIsMobile();
   const latestRef = useRef({
@@ -202,68 +206,77 @@ function TokensPage() {
 
   // Prefill to Fluent handler
   const handlePrefillToFluent = async () => {
-    const {
-      tokens,
-      selectedKeys,
-      t,
-      selectedModel: chosenModel,
-      prefillKey: overrideKey,
-      fetchTokenKey,
-    } = latestRef.current;
-    const container = document.getElementById('fluent-new-api-container');
-    if (!container) {
-      Toast.error(t('未检测到 Fluent 容器'));
-      return;
-    }
+    const { t } = latestRef.current;
+    return verifyIdentity(
+      async () => {
+        const {
+          tokens,
+          selectedKeys,
+          selectedModel: chosenModel,
+          prefillKey: overrideKey,
+          fetchTokenKey,
+        } = latestRef.current;
+        const container = document.getElementById('fluent-new-api-container');
+        if (!container) {
+          Toast.error(t('未检测到 Fluent 容器'));
+          return;
+        }
 
-    if (!chosenModel) {
-      Toast.warning(t('请选择模型'));
-      return;
-    }
+        if (!chosenModel) {
+          Toast.warning(t('请选择模型'));
+          return;
+        }
 
-    let status = localStorage.getItem('status');
-    let serverAddress = '';
-    if (status) {
-      try {
-        status = JSON.parse(status);
-        serverAddress = status.server_address || '';
-      } catch (_) {}
-    }
-    if (!serverAddress) serverAddress = window.location.origin;
+        let status = localStorage.getItem('status');
+        let serverAddress = '';
+        if (status) {
+          try {
+            status = JSON.parse(status);
+            serverAddress = status.server_address || '';
+          } catch (_) {}
+        }
+        if (!serverAddress) serverAddress = window.location.origin;
 
-    let apiKeyToUse = '';
-    if (overrideKey) {
-      apiKeyToUse = 'sk-' + overrideKey;
-    } else {
-      const token =
-        selectedKeys && selectedKeys.length === 1
-          ? selectedKeys[0]
-          : tokens && tokens.length > 0
-            ? tokens[0]
-            : null;
-      if (!token) {
-        Toast.warning(t('没有可用令牌用于填充'));
-        return;
-      }
-      try {
-        apiKeyToUse = 'sk-' + (await fetchTokenKey(token));
-      } catch (_) {
-        return;
-      }
-    }
+        let apiKeyToUse = '';
+        if (overrideKey) {
+          apiKeyToUse = 'sk-' + overrideKey;
+        } else {
+          const token =
+            selectedKeys && selectedKeys.length === 1
+              ? selectedKeys[0]
+              : tokens && tokens.length > 0
+                ? tokens[0]
+                : null;
+          if (!token) {
+            Toast.warning(t('没有可用令牌用于填充'));
+            return;
+          }
+          try {
+            apiKeyToUse =
+              'sk-' + (await fetchTokenKey(token, { suppressError: true }));
+          } catch (_) {
+            return;
+          }
+        }
 
-    const payload = {
-      id: 'new-api',
-      baseUrl: serverAddress,
-      apiKey: apiKeyToUse,
-      model: chosenModel,
-    };
+        const payload = {
+          id: 'new-api',
+          baseUrl: serverAddress,
+          apiKey: apiKeyToUse,
+          model: chosenModel,
+        };
 
-    container.dispatchEvent(
-      new CustomEvent('fluent:prefill', { detail: payload }),
+        container.dispatchEvent(
+          new CustomEvent('fluent:prefill', { detail: payload }),
+        );
+        Toast.success(t('已发送到 Fluent'));
+        Notification.close('fluent-detected');
+      },
+      {
+        title: t('查看 API 密钥'),
+        description: t('为了保护账户安全，请先验证您的身份。'),
+      },
     );
-    Toast.success(t('已发送到 Fluent'));
-    Notification.close('fluent-detected');
   };
 
   // Show notification when Fluent container is available
@@ -382,6 +395,7 @@ function TokensPage() {
         editingToken={editingToken}
         visiable={showEdit}
         handleClose={closeEdit}
+        verifyIdentity={verifyIdentity}
       />
 
       <CCSwitchModal
@@ -436,6 +450,7 @@ function TokensPage() {
       >
         <TokensTable {...tokensData} />
       </CardPro>
+      <SecureVerificationModal {...modalProps} />
     </>
   );
 }

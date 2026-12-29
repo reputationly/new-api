@@ -13,14 +13,17 @@ import {
 } from 'antd-mobile';
 
 import { API } from '@classic/helpers/api';
+import { useIdentityVerificationGate } from '@classic/hooks/common/useIdentityVerificationGate';
 
 import { copy, showError, showSuccess } from '../shims/classic-utils';
 import { renderQuota } from '../utils/quota';
+import IdentityVerificationPopup from '../components/IdentityVerificationPopup';
 
 const TOKEN_STATUS_ENABLED = 1;
 
 const Tokens = () => {
   const navigate = useNavigate();
+  const { verifyIdentity, modalProps } = useIdentityVerificationGate();
   const [tokens, setTokens] = useState([]);
   const [addVisible, setAddVisible] = useState(false);
   const [newName, setNewName] = useState('');
@@ -48,25 +51,34 @@ const Tokens = () => {
       showError('请输入令牌名称');
       return;
     }
-    try {
-      const res = await API.post('/api/token/', {
-        name: newName.trim(),
-        remain_quota: 0,
-        expired_time: -1,
-        unlimited_quota: true,
-      });
-      const { success, message } = res.data;
-      if (success) {
-        showSuccess('令牌创建成功');
-        setAddVisible(false);
-        setNewName('');
-        load();
-      } else {
-        showError(message);
-      }
-    } catch (e) {
-      showError(e);
-    }
+    const name = newName.trim();
+    setAddVisible(false);
+    await verifyIdentity(
+      async () => {
+        try {
+          const res = await API.post('/api/token/', {
+            name,
+            remain_quota: 0,
+            expired_time: -1,
+            unlimited_quota: true,
+          });
+          const { success, message } = res.data;
+          if (success) {
+            showSuccess('令牌创建成功');
+            setNewName('');
+            load();
+          } else {
+            showError(message);
+          }
+        } catch (e) {
+          showError(e.response?.data?.message || e.message || e);
+        }
+      },
+      {
+        title: '创建 API 令牌',
+        description: '为了保护账户安全，请先验证您的身份。',
+      },
+    );
   };
 
   const handleToggle = async (token, enabled) => {
@@ -86,22 +98,30 @@ const Tokens = () => {
   };
 
   const handleCopy = async (token) => {
-    try {
-      const res = await API.post(`/api/token/${token.id}/key`);
-      const { success, message, data } = res.data;
-      if (success && data?.key) {
-        const ok = await copy('sk-' + data.key);
-        if (ok) {
-          showSuccess('已复制到剪贴板');
-        } else {
-          Dialog.alert({ content: 'sk-' + data.key });
+    await verifyIdentity(
+      async () => {
+        try {
+          const res = await API.post(`/api/token/${token.id}/key`);
+          const { success, message, data } = res.data;
+          if (success && data?.key) {
+            const ok = await copy('sk-' + data.key);
+            if (ok) {
+              showSuccess('已复制到剪贴板');
+            } else {
+              Dialog.alert({ content: 'sk-' + data.key });
+            }
+          } else {
+            showError(message || '获取密钥失败');
+          }
+        } catch (e) {
+          showError(e.response?.data?.message || e.message || e);
         }
-      } else {
-        showError(message || '获取密钥失败');
-      }
-    } catch (e) {
-      showError(e);
-    }
+      },
+      {
+        title: '复制 API 密钥',
+        description: '为了保护账户安全，请先验证您的身份。',
+      },
+    );
   };
 
   const handleDelete = (token) => {
@@ -209,6 +229,7 @@ const Tokens = () => {
           ],
         ]}
       />
+      <IdentityVerificationPopup {...modalProps} />
     </div>
   );
 };

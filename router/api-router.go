@@ -488,13 +488,13 @@ func SetApiRouter(router *gin.Engine) {
 			tokenRoute.GET("/", controller.GetAllTokens)
 			tokenRoute.GET("/search", middleware.SearchRateLimit(), controller.SearchTokens)
 			tokenRoute.GET("/:id", controller.GetToken)
-			tokenRoute.POST("/:id/key", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.GetTokenKey)
+			tokenRoute.POST("/:id/key", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.IdentityVerificationRequired(), controller.GetTokenKey)
 			// 子账户令牌页只读：禁止创建/修改/删除（含批量）；读取走 GetAllTokens 的子账户分支。
-			tokenRoute.POST("/", middleware.SubAccountForbidden(), controller.AddToken)
+			tokenRoute.POST("/", middleware.SubAccountForbidden(), middleware.IdentityVerificationRequired(), controller.AddToken)
 			tokenRoute.PUT("/", middleware.SubAccountForbidden(), controller.UpdateToken)
 			tokenRoute.DELETE("/:id", middleware.SubAccountForbidden(), controller.DeleteToken)
 			tokenRoute.POST("/batch", middleware.SubAccountForbidden(), controller.DeleteTokenBatch)
-			tokenRoute.POST("/batch/keys", middleware.CriticalRateLimit(), middleware.DisableCache(), controller.GetTokenKeysBatch)
+			tokenRoute.POST("/batch/keys", middleware.CriticalRateLimit(), middleware.DisableCache(), middleware.IdentityVerificationRequired(), controller.GetTokenKeysBatch)
 		}
 
 		usageRoute := apiRouter.Group("/usage")

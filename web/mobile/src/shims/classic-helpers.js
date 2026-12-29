@@ -11,3 +11,4 @@ export {
   processGroupsData,
 } from '@classic/helpers/api';
 export { getUserModelsCached, cachedGet } from '@classic/helpers/apiCache';
+export { isPasskeySupported } from '@classic/helpers/passkey';

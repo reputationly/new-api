@@ -69,7 +69,7 @@ func newIdentityEnv(t *testing.T) *identityEnv {
 	db, err := gorm.Open(sqlite.Open("file:"+strings.ReplaceAll(t.Name(), "/", "_")+"?mode=memory&cache=shared"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Log{}, &model.TwoFA{}, &model.TwoFABackupCode{},
-		&model.PasskeyCredential{}, &model.Channel{}))
+		&model.PasskeyCredential{}, &model.Channel{}, &model.Token{}))
 	sqlDB, err := db.DB()
 	require.NoError(t, err)
 
@@ -304,6 +304,50 @@ func TestIdentityVerificationPasskeyUserNeedsPasskey(t *testing.T) {
 	require.Contains(t, cl.do(http.MethodPost, "/api/verify", `{"method":"password","password":"password123"}`).Body.String(), `"success":false`)
 	// 更换 Passkey 也是新增登录方式。
 	cl.requireDenied(cl.do(http.MethodPost, "/api/user/passkey/register/begin", ""), "passkey")
+}
+
+func TestIdentityVerificationProtectsAPITokenOperations(t *testing.T) {
+	env := newIdentityEnv(t)
+	user := env.createUser(model.User{Username: "token-user"}, true)
+	cl := env.passwordLogin(user)
+
+	readKeyPath := ""
+	// 密钥路径依赖创建出来的令牌 ID，先验证创建和批量接口。
+	for _, op := range []struct{ name, method, path, body string }{
+		{"创建 API 令牌", http.MethodPost, "/api/token/", `{"name":"issued","unlimited_quota":true}`},
+		{"批量读取 API 令牌密钥", http.MethodPost, "/api/token/batch/keys", `{"ids":[1]}`},
+	} {
+		t.Run("未验证-"+op.name, func(t *testing.T) {
+			cl.requireDenied(cl.do(op.method, op.path, op.body), "password")
+		})
+	}
+	var count int64
+	require.NoError(t, model.DB.Model(&model.Token{}).Where("user_id = ?", user.Id).Count(&count).Error)
+	require.Zero(t, count, "未验证时不能写入 API 令牌")
+
+	cl.ok(http.MethodPost, "/api/verify", `{"method":"password","password":"password123"}`)
+	cl.ok(http.MethodPost, "/api/token/", `{"name":"issued","unlimited_quota":true}`)
+	var token model.Token
+	require.NoError(t, model.DB.Where("user_id = ? AND name = ?", user.Id, "issued").First(&token).Error)
+	readKeyPath = "/api/token/" + strconv.Itoa(token.Id) + "/key"
+
+	keyData := cl.ok(http.MethodPost, readKeyPath, "")
+	require.Equal(t, token.GetFullKey(), keyData["key"])
+	// 批量接口的查询依赖完整数据库初始化，这里用空 ids 验证已通过身份中间件并到达控制器。
+	batchRec := cl.do(http.MethodPost, "/api/token/batch/keys", `{"ids":[]}`)
+	require.Equal(t, http.StatusOK, batchRec.Code)
+	require.Contains(t, batchRec.Body.String(), `"success":false`)
+	require.NotContains(t, batchRec.Body.String(), `VERIFICATION_REQUIRED`)
+
+	cl.do(http.MethodPost, "/test/session", `{"secure_verified_at":`+strconv.FormatInt(time.Now().Unix()-301, 10)+`}`)
+	for _, op := range []struct{ name, method, path, body string }{
+		{"读取 API 令牌密钥", http.MethodPost, readKeyPath, ""},
+		{"批量读取 API 令牌密钥", http.MethodPost, "/api/token/batch/keys", `{"ids":[` + strconv.Itoa(token.Id) + `]}`},
+	} {
+		t.Run("验证过期-"+op.name, func(t *testing.T) {
+			cl.requireDenied(cl.do(op.method, op.path, op.body), "password")
+		})
+	}
 }
 
 func TestIdentityVerificationSubAccountCannotBind(t *testing.T) {

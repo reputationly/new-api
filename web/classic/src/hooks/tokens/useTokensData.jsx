@@ -36,8 +36,21 @@ import {
   encodeChannelConnectionString,
 } from '../../helpers/token';
 
-export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
+export const useTokensData = (
+  openFluentNotification,
+  openCCSwitchModal,
+  verifyIdentity,
+) => {
   const { t } = useTranslation();
+  const runWithIdentity = (action, title) => {
+    if (!verifyIdentity) {
+      return action();
+    }
+    return verifyIdentity(action, {
+      title,
+      description: t('为了保护账户安全，请先验证您的身份。'),
+    });
+  };
 
   // Basic state
   const [tokens, setTokens] = useState([]);
@@ -133,6 +146,7 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
     }
   };
 
+  // 调用前必须已经完成身份确认；页面层通过 runWithIdentity 包住完整动作。
   const fetchTokenKey = async (tokenOrId, options = {}) => {
     const { suppressError = false } = options;
     const tokenId =
@@ -193,81 +207,89 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
       return;
     }
 
-    const fullKey = await fetchTokenKey(record);
-    if (fullKey) {
-      setShowKeys((prev) => ({ ...prev, [tokenId]: true }));
-    }
+    return runWithIdentity(async () => {
+      const fullKey = await fetchTokenKey(record, { suppressError: true });
+      if (fullKey) {
+        setShowKeys((prev) => ({ ...prev, [tokenId]: true }));
+      }
+    }, t('查看 API 密钥'));
   };
 
   const copyTokenKey = async (record) => {
-    const fullKey = await fetchTokenKey(record);
-    await copyText(`sk-${fullKey}`);
+    return runWithIdentity(async () => {
+      const fullKey = await fetchTokenKey(record, { suppressError: true });
+      await copyText(`sk-${fullKey}`);
+    }, t('复制 API 密钥'));
   };
 
   const copyTokenConnectionString = async (record) => {
-    const fullKey = await fetchTokenKey(record);
-    const serverUrl = getServerAddress();
-    const connStr = encodeChannelConnectionString(`sk-${fullKey}`, serverUrl);
-    await copyText(connStr);
+    return runWithIdentity(async () => {
+      const fullKey = await fetchTokenKey(record, { suppressError: true });
+      const serverUrl = getServerAddress();
+      const connStr = encodeChannelConnectionString(`sk-${fullKey}`, serverUrl);
+      await copyText(connStr);
+    }, t('复制令牌连接信息'));
   };
 
   // Open link function for chat integrations
   const onOpenLink = async (type, url, record) => {
-    const fullKey = await fetchTokenKey(record);
-    if (url && url.startsWith('ccswitch')) {
-      openCCSwitchModal(fullKey);
-      return;
-    }
-    if (url && url.startsWith('fluent')) {
-      openFluentNotification(fullKey);
-      return;
-    }
-    let status = localStorage.getItem('status');
-    let serverAddress = '';
-    if (status) {
-      status = JSON.parse(status);
-      serverAddress = status.server_address;
-    }
-    if (serverAddress === '') {
-      serverAddress = window.location.origin;
-    }
-    if (url.includes('{cherryConfig}') === true) {
-      let cherryConfig = {
-        id: 'new-api',
-        baseUrl: serverAddress,
-        apiKey: `sk-${fullKey}`,
-      };
-      let encodedConfig = encodeURIComponent(
-        encodeToBase64(JSON.stringify(cherryConfig)),
-      );
-      url = url.replaceAll('{cherryConfig}', encodedConfig);
-    } else if (url.includes('{aionuiConfig}') === true) {
-      let aionuiConfig = {
-        platform: 'new-api',
-        baseUrl: serverAddress,
-        apiKey: `sk-${fullKey}`,
-      };
-      let encodedConfig = encodeURIComponent(
-        encodeToBase64(JSON.stringify(aionuiConfig)),
-      );
-      url = url.replaceAll('{aionuiConfig}', encodedConfig);
-    } else if (url.includes('{deepchatConfig}') === true) {
-      let deepchatConfig = {
-        id: 'new-api',
-        baseUrl: serverAddress,
-        apiKey: `sk-${fullKey}`,
-      };
-      let encodedConfig = encodeURIComponent(
-        encodeToBase64(JSON.stringify(deepchatConfig)),
-      );
-      url = url.replaceAll('{deepchatConfig}', encodedConfig);
-    } else {
-      let encodedServerAddress = encodeURIComponent(serverAddress);
-      url = url.replaceAll('{address}', encodedServerAddress);
-      url = url.replaceAll('{key}', `sk-${fullKey}`);
-    }
+    return runWithIdentity(async () => {
+      const fullKey = await fetchTokenKey(record, { suppressError: true });
+      if (url && url.startsWith('ccswitch')) {
+        openCCSwitchModal(fullKey);
+        return;
+      }
+      if (url && url.startsWith('fluent')) {
+        openFluentNotification(fullKey);
+        return;
+      }
+      let status = localStorage.getItem('status');
+      let serverAddress = '';
+      if (status) {
+        status = JSON.parse(status);
+        serverAddress = status.server_address;
+      }
+      if (serverAddress === '') {
+        serverAddress = window.location.origin;
+      }
+      if (url.includes('{cherryConfig}') === true) {
+        let cherryConfig = {
+          id: 'new-api',
+          baseUrl: serverAddress,
+          apiKey: `sk-${fullKey}`,
+        };
+        let encodedConfig = encodeURIComponent(
+          encodeToBase64(JSON.stringify(cherryConfig)),
+        );
+        url = url.replaceAll('{cherryConfig}', encodedConfig);
+      } else if (url.includes('{aionuiConfig}') === true) {
+        let aionuiConfig = {
+          platform: 'new-api',
+          baseUrl: serverAddress,
+          apiKey: `sk-${fullKey}`,
+        };
+        let encodedConfig = encodeURIComponent(
+          encodeToBase64(JSON.stringify(aionuiConfig)),
+        );
+        url = url.replaceAll('{aionuiConfig}', encodedConfig);
+      } else if (url.includes('{deepchatConfig}') === true) {
+        let deepchatConfig = {
+          id: 'new-api',
+          baseUrl: serverAddress,
+          apiKey: `sk-${fullKey}`,
+        };
+        let encodedConfig = encodeURIComponent(
+          encodeToBase64(JSON.stringify(deepchatConfig)),
+        );
+        url = url.replaceAll('{deepchatConfig}', encodedConfig);
+      } else {
+        let encodedServerAddress = encodeURIComponent(serverAddress);
+        url = url.replaceAll('{address}', encodedServerAddress);
+        url = url.replaceAll('{key}', `sk-${fullKey}`);
+      }
 
-    window.open(url, '_blank');
+      window.open(url, '_blank');
+    }, t('打开聊天集成'));
   };
 
   // Manage token function (delete, enable, disable)
@@ -418,26 +440,28 @@ export const useTokensData = (openFluentNotification, openCCSwitchModal) => {
       showError(t('请至少选择一个令牌！'));
       return;
     }
-    try {
-      const ids = selectedKeys.map((token) => token.id);
-      const keysMap = await fetchTokenKeysBatch(ids);
+    return runWithIdentity(async () => {
+      try {
+        const ids = selectedKeys.map((token) => token.id);
+        const keysMap = await fetchTokenKeysBatch(ids);
 
-      setResolvedTokenKeys((prev) => ({ ...prev, ...keysMap }));
+        setResolvedTokenKeys((prev) => ({ ...prev, ...keysMap }));
 
-      let content = '';
-      for (const token of selectedKeys) {
-        const fullKey = keysMap[token.id];
-        if (!fullKey) continue;
-        if (copyType === 'name+key') {
-          content += `${token.name}    sk-${fullKey}\n`;
-        } else {
-          content += `sk-${fullKey}\n`;
+        let content = '';
+        for (const token of selectedKeys) {
+          const fullKey = keysMap[token.id];
+          if (!fullKey) continue;
+          if (copyType === 'name+key') {
+            content += `${token.name}    sk-${fullKey}\n`;
+          } else {
+            content += `sk-${fullKey}\n`;
+          }
         }
+        await copyText(content);
+      } catch (error) {
+        showError(error?.message || t('复制令牌失败'));
       }
-      await copyText(content);
-    } catch (error) {
-      showError(error?.message || t('复制令牌失败'));
-    }
+    }, t('复制 API 令牌'));
   };
 
   // Initialize data

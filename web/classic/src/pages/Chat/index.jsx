@@ -20,13 +20,18 @@ For commercial licensing, please contact support@quantumnous.com
 import React from 'react';
 import { useTokenKeys } from '../../hooks/chat/useTokenKeys';
 import { Spin } from '@douyinfe/semi-ui';
-import { useParams } from 'react-router-dom';
+import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
+import { useIdentityVerificationGate } from '../../hooks/common/useIdentityVerificationGate';
+import SecureVerificationModal from '../../components/common/modals/SecureVerificationModal';
 
 const ChatPage = () => {
   const { t } = useTranslation();
   const { id } = useParams();
-  const { keys, serverAddress, isLoading } = useTokenKeys(id);
+  const navigate = useNavigate();
+  const { verifyIdentity, cancelVerification, modalProps } =
+    useIdentityVerificationGate();
+  const { keys, serverAddress, isLoading } = useTokenKeys(id, verifyIdentity);
 
   const comLink = (key) => {
     // console.log('chatLink:', chatLink);
@@ -53,30 +58,41 @@ const ChatPage = () => {
 
   const iframeSrc = keys.length > 0 ? comLink(keys[0]) : '';
 
-  return !isLoading && iframeSrc ? (
-    <iframe
-      src={iframeSrc}
-      style={{
-        width: '100%',
-        height: 'calc(100vh - 64px)',
-        border: 'none',
-        marginTop: '64px',
-      }}
-      title='Token Frame'
-      allow='camera;microphone'
-    />
-  ) : (
-    <div className='fixed inset-0 w-screen h-screen flex items-center justify-center bg-white/80 z-[1000] mt-[60px]'>
-      <div className='flex flex-col items-center'>
-        <Spin size='large' spinning={true} tip={null} />
-        <span
-          className='whitespace-nowrap mt-2 text-center'
-          style={{ color: 'var(--semi-color-primary)' }}
-        >
-          {t('正在跳转...')}
-        </span>
-      </div>
-    </div>
+  return (
+    <>
+      {!isLoading && iframeSrc ? (
+        <iframe
+          src={iframeSrc}
+          style={{
+            width: '100%',
+            height: 'calc(100vh - 64px)',
+            border: 'none',
+            marginTop: '64px',
+          }}
+          title='Token Frame'
+          allow='camera;microphone'
+        />
+      ) : (
+        <div className='fixed inset-0 w-screen h-screen flex items-center justify-center bg-white/80 z-[999] mt-[60px]'>
+          <div className='flex flex-col items-center'>
+            <Spin size='large' spinning={true} tip={null} />
+            <span
+              className='whitespace-nowrap mt-2 text-center'
+              style={{ color: 'var(--semi-color-primary)' }}
+            >
+              {t('正在跳转...')}
+            </span>
+          </div>
+        </div>
+      )}
+      <SecureVerificationModal
+        {...modalProps}
+        onCancel={() => {
+          cancelVerification();
+          navigate('/console/token');
+        }}
+      />
+    </>
   );
 };
 

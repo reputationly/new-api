@@ -18,10 +18,19 @@ For commercial licensing, please contact support@quantumnous.com
 */
 
 import React from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useTokenKeys } from '../../hooks/chat/useTokenKeys';
+import { useIdentityVerificationGate } from '../../hooks/common/useIdentityVerificationGate';
+import SecureVerificationModal from '../../components/common/modals/SecureVerificationModal';
 
 const chat2page = () => {
-  const { keys, chatLink, serverAddress, isLoading } = useTokenKeys();
+  const navigate = useNavigate();
+  const { verifyIdentity, cancelVerification, modalProps } =
+    useIdentityVerificationGate();
+  const { keys, chatLink, serverAddress, isLoading } = useTokenKeys(
+    undefined,
+    verifyIdentity,
+  );
 
   const comLink = (key) => {
     if (!chatLink || !serverAddress || !key) return '';
@@ -36,9 +45,18 @@ const chat2page = () => {
   }
 
   return (
-    <div className='mt-[60px] px-2'>
-      <h3>正在加载，请稍候...</h3>
-    </div>
+    <>
+      <div className='mt-[60px] px-2'>
+        <h3>正在加载，请稍候...</h3>
+      </div>
+      <SecureVerificationModal
+        {...modalProps}
+        onCancel={() => {
+          cancelVerification();
+          navigate('/console/token');
+        }}
+      />
+    </>
   );
 };
 
