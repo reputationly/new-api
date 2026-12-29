@@ -225,6 +225,10 @@ func (a *Adaptor) SetupRequestHeader(c *gin.Context, header *http.Header, info *
 			header.Set("X-OpenRouter-Title", "New API")
 		}
 	}
+	// GPUWorks 渠道自动转发请求 ID；Header Override 在之后应用，仍可覆盖。
+	if info.ChannelType == constant.ChannelTypeGPUWorks && info.RequestId != "" {
+		header.Set(common.RequestIdKey, info.RequestId)
+	}
 	return nil
 }
 

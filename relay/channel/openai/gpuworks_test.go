@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/dto"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -100,4 +101,54 @@ func TestGPUWorksAdaptorModelListAndChannelName(t *testing.T) {
 		"deepseek-v4-1-flash",
 	}, a.GetModelList())
 	require.Equal(t, "gpuworks", a.GetChannelName())
+}
+
+func TestGPUWorksSetupRequestHeaderForwardsRequestId(t *testing.T) {
+	info := &relaycommon.RelayInfo{
+		RelayMode: relayconstant.RelayModeChatCompletions,
+		RequestId: "gpuworks-request-id-123",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType: constant.ChannelTypeGPUWorks,
+			ApiKey:      "test-key",
+		},
+	}
+	a := &Adaptor{}
+	a.Init(info)
+
+	header := http.Header{}
+	require.NoError(t, a.SetupRequestHeader(gpuWorksTestContext(), &header, info))
+	require.Equal(t, "gpuworks-request-id-123", header.Get(common.RequestIdKey))
+}
+
+func TestGPUWorksSetupRequestHeaderOmitsEmptyRequestId(t *testing.T) {
+	info := &relaycommon.RelayInfo{
+		RelayMode: relayconstant.RelayModeChatCompletions,
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType: constant.ChannelTypeGPUWorks,
+			ApiKey:      "test-key",
+		},
+	}
+	a := &Adaptor{}
+	a.Init(info)
+
+	header := http.Header{}
+	require.NoError(t, a.SetupRequestHeader(gpuWorksTestContext(), &header, info))
+	require.Empty(t, header.Values(common.RequestIdKey))
+}
+
+func TestNonGPUWorksSetupRequestHeaderOmitsRequestId(t *testing.T) {
+	info := &relaycommon.RelayInfo{
+		RelayMode: relayconstant.RelayModeChatCompletions,
+		RequestId: "non-gpuworks-request-id-123",
+		ChannelMeta: &relaycommon.ChannelMeta{
+			ChannelType: constant.ChannelTypeOpenAI,
+			ApiKey:      "test-key",
+		},
+	}
+	a := &Adaptor{}
+	a.Init(info)
+
+	header := http.Header{}
+	require.NoError(t, a.SetupRequestHeader(gpuWorksTestContext(), &header, info))
+	require.Empty(t, header.Values(common.RequestIdKey))
 }
