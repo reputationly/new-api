@@ -535,6 +535,35 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		}
 	}
 
+	// GPUWorks 没有内置默认地址，留空必然无法发起请求。更新接口允许部分字段提交：
+	// 未提交 type / base_url 时（启停、改优先级等）不拦截；提交 type=GPUWorks 但省略
+	// base_url 时沿用库中已有地址；显式提交空地址则拒绝。
+	if isAdd || channel.Type != 0 || channel.BaseURL != nil {
+		effectiveType := channel.Type
+		effectiveBaseURL := channel.BaseURL
+		var stored *model.Channel
+		if !isAdd && len(storedChannels) > 0 {
+			stored = storedChannels[0]
+		}
+		if stored != nil {
+			if effectiveType == 0 {
+				effectiveType = stored.Type
+			}
+			if effectiveBaseURL == nil && stored.Type == effectiveType {
+				effectiveBaseURL = stored.BaseURL
+			}
+		}
+		if effectiveType == constant.ChannelTypeGPUWorks {
+			baseURL := ""
+			if effectiveBaseURL != nil {
+				baseURL = strings.TrimSpace(*effectiveBaseURL)
+			}
+			if baseURL == "" {
+				return errors.New("GPUWorks 渠道必须填写 API 地址")
+			}
+		}
+	}
+
 	// Codex OAuth key validation (optional, only when JSON object is provided)
 	if channel.Type == constant.ChannelTypeCodex {
 		trimmedKey := strings.TrimSpace(channel.Key)

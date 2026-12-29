@@ -1856,7 +1856,7 @@ const EditChannelModal = (props) => {
       return;
     }
     if (
-      localInputs.type === 45 &&
+      (localInputs.type === 45 || localInputs.type === 61) &&
       (!localInputs.base_url || localInputs.base_url.trim() === '')
     ) {
       showInfo(t('请输入API地址！'));
@@ -4318,9 +4318,15 @@ const EditChannelModal = (props) => {
                                 <Form.Input
                                   field='base_url'
                                   label={t('API地址')}
-                                  placeholder={t(
-                                    '此项可选，用于通过自定义API地址来进行 API 调用，末尾不要带/v1和/',
-                                  )}
+                                  placeholder={
+                                    inputs.type === 61
+                                      ? t(
+                                          '请输入 GPUWorks 的 API 地址（到端口为止，末尾不要带 /v1）',
+                                        )
+                                      : t(
+                                          '此项可选，用于通过自定义API地址来进行 API 调用，末尾不要带/v1和/',
+                                        )
+                                  }
                                   onChange={(value) =>
                                     handleInputChange('base_url', value)
                                   }
