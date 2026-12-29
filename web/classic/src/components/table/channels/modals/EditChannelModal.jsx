@@ -4331,9 +4331,13 @@ const EditChannelModal = (props) => {
                                       ? t(
                                           '填写到 /doubao 为止，例如 https://api.edgecloudapp.com/v2/llm/doubao；网关会自动拼接 /contents/generations/tasks',
                                         )
-                                      : t(
-                                          '对于官方渠道，new-api已经内置地址，除非是第三方代理站点或者Azure的特殊接入地址，否则不需要填写',
-                                        )
+                                      : inputs.type === 61
+                                        ? t(
+                                            '填写 GPUWorks 的 API 地址（到端口为止，末尾不要带 /v1）；推理请求会自动拼接 /v1/chat/completions，拉取模型列表时会拼接 /v1/models',
+                                          )
+                                        : t(
+                                            '对于官方渠道，new-api已经内置地址，除非是第三方代理站点或者Azure的特殊接入地址，否则不需要填写',
+                                          )
                                   }
                                 />
                               </div>

@@ -78,6 +78,8 @@ func ChannelType2APIType(channelType int) (int, bool) {
 	case constant.ChannelTypeGPUStackPlus:
 		// 同一渠道类型：视频走任务子系统（GetTaskAdaptor），图片与语音合成走同步 relay（此 APIType）。
 		apiType = constant.APITypeGPUStackPlusImage
+	case constant.ChannelTypeGPUWorks:
+		apiType = constant.APITypeOpenAI
 	}
 	if apiType == -1 {
 		return constant.APITypeOpenAI, false
