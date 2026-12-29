@@ -93,6 +93,7 @@ func runOAuthCallback(t *testing.T, provider *oidcHandlerTestProvider, slug stri
 			session.Set("id", bindUser.Id)
 			session.Set("username", "bound-user")
 			session.Set("sv", bindUser.SessionVersion)
+			session.Set("login_at", common.GetTimestamp())
 		}
 		if err := session.Save(); err != nil {
 			c.String(http.StatusInternalServerError, err.Error())

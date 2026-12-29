@@ -128,8 +128,7 @@ type wechatBindRequest struct {
 }
 
 func WeChatBind(c *gin.Context) {
-	user, ok := requireSessionUser(c)
-	if !ok {
+	if _, ok := requireSessionUser(c); !ok {
 		return
 	}
 	if !common.WeChatAuthEnabled {
@@ -163,9 +162,7 @@ func WeChatBind(c *gin.Context) {
 		})
 		return
 	}
-	user.WeChatId = wechatId
-	if err := user.Update(false); err != nil {
-		common.ApiError(c, err)
+	if !bindSessionUserColumn(c, "wechat_id", wechatId) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{

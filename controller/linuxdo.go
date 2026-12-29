@@ -29,8 +29,7 @@ type LinuxdoUser struct {
 }
 
 func LinuxDoBind(c *gin.Context) {
-	user, ok := requireSessionUser(c)
-	if !ok {
+	if _, ok := requireSessionUser(c); !ok {
 		return
 	}
 	if !common.LinuxDOOAuthEnabled {
@@ -56,9 +55,7 @@ func LinuxDoBind(c *gin.Context) {
 		})
 		return
 	}
-	user.LinuxDOId = linuxDOId
-	if err := user.Update(false); err != nil {
-		common.ApiError(c, err)
+	if !bindSessionUserColumn(c, "linux_do_id", linuxDOId) {
 		return
 	}
 

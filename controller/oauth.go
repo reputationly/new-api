@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -23,6 +24,14 @@ func providerParams(name string) map[string]any {
 // GenerateOAuthCode generates a state code for OAuth CSRF protection
 func GenerateOAuthCode(c *gin.Context) {
 	session := sessions.Default(c)
+	if session.Get("id") != nil || session.Get("username") != nil {
+		if _, ok := middleware.SessionUser(c); !ok {
+			// 旧 cookie 里的登录态已失效（版本被吊销 / 超过绝对有效期 / 用户被禁用或删除）。
+			// 不清掉的话 HandleOAuth 会把它当成“绑定账号”，而绑定校验又会拒绝，
+			// 导致第三方登录永远返回 401（每次点登录还会续期旧 cookie）。
+			session.Clear()
+		}
+	}
 	state := common.GetRandomString(12)
 	nonce := common.GetRandomString(32)
 	affCode := c.Query("aff")
@@ -170,8 +179,7 @@ func HandleOAuth(c *gin.Context) {
 
 // handleOAuthBind handles binding OAuth account to existing user
 func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
-	user, ok := requireSessionUser(c)
-	if !ok {
+	if _, ok := requireSessionUser(c); !ok {
 		return
 	}
 	if !provider.IsEnabled() {
@@ -204,16 +212,26 @@ func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
 	// Handle binding based on provider type
 	if genericProvider, ok := provider.(*oauth.GenericOAuthProvider); ok {
 		// Custom provider: use user_oauth_bindings table
-		err = model.UpdateUserOAuthBinding(user.Id, genericProvider.GetProviderId(), oauthUser.ProviderUserID)
-		if err != nil {
+		user, ok := requireSessionUser(c)
+		if !ok {
+			return
+		}
+		if err := model.UpdateUserOAuthBinding(user.Id, genericProvider.GetProviderId(), oauthUser.ProviderUserID); err != nil {
 			common.ApiError(c, err)
 			return
 		}
 	} else {
-		// Built-in provider: update user record directly
-		provider.SetProviderUserID(user, oauthUser.ProviderUserID)
-		err = user.Update(false)
-		if err != nil {
+		// Built-in provider: 写库前重新校验会话，并只更新绑定列，避免旧 User 快照整行写回覆盖余额
+		current, ok := requireSessionUser(c)
+		if !ok {
+			return
+		}
+		column, value, ok := oauthBindingColumnFor(provider, current, oauthUser.ProviderUserID)
+		if !ok {
+			common.ApiErrorMsg(c, "不支持的 OAuth 提供商")
+			return
+		}
+		if err := model.UpdateUserBindingColumn(current.Id, column, value); err != nil {
 			common.ApiError(c, err)
 			return
 		}
@@ -226,6 +244,31 @@ func handleOAuthBind(c *gin.Context, provider oauth.Provider) {
 	common.ApiSuccessI18n(c, i18n.MsgOAuthBindSuccess, gin.H{
 		"action": "bind",
 	})
+}
+
+// oauthBindingColumnFor 通过 provider.SetProviderUserID 改动的字段推断要更新哪一列，
+// 不依赖具体 provider 类型，也不把整个 User 写回。
+func oauthBindingColumnFor(provider oauth.Provider, current *model.User, providerUserID string) (string, string, bool) {
+	probe := *current
+	provider.SetProviderUserID(&probe, providerUserID)
+	switch {
+	case probe.GitHubId != current.GitHubId:
+		return "github_id", probe.GitHubId, true
+	case probe.DiscordId != current.DiscordId:
+		return "discord_id", probe.DiscordId, true
+	case probe.OidcId != current.OidcId:
+		return "oidc_id", probe.OidcId, true
+	case probe.LinuxDOId != current.LinuxDOId:
+		return "linux_do_id", probe.LinuxDOId, true
+	case probe.WeChatId != current.WeChatId:
+		return "wechat_id", probe.WeChatId, true
+	case probe.TelegramId != current.TelegramId:
+		return "telegram_id", probe.TelegramId, true
+	case probe.Email != current.Email:
+		return "email", probe.Email, true
+	default:
+		return "", "", false
+	}
 }
 
 // oauthRegisterMethod 返回该 OAuth provider 对应的稳定注册方式键。

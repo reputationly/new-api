@@ -14,8 +14,7 @@ import (
 )
 
 func TelegramBind(c *gin.Context) {
-	user, ok := requireSessionUser(c)
-	if !ok {
+	if _, ok := requireSessionUser(c); !ok {
 		return
 	}
 	if !common.TelegramOAuthEnabled {
@@ -42,12 +41,7 @@ func TelegramBind(c *gin.Context) {
 		return
 	}
 
-	user.TelegramId = telegramId
-	if err := user.Update(false); err != nil {
-		c.JSON(200, gin.H{
-			"message": err.Error(),
-			"success": false,
-		})
+	if !bindSessionUserColumn(c, "telegram_id", telegramId) {
 		return
 	}
 

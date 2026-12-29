@@ -181,8 +181,7 @@ func DiscordOAuth(c *gin.Context) {
 }
 
 func DiscordBind(c *gin.Context) {
-	user, ok := requireSessionUser(c)
-	if !ok {
+	if _, ok := requireSessionUser(c); !ok {
 		return
 	}
 	if !system_setting.GetDiscordSettings().Enabled {
@@ -205,9 +204,7 @@ func DiscordBind(c *gin.Context) {
 		})
 		return
 	}
-	user.DiscordId = discordUser.UID
-	if err := user.Update(false); err != nil {
-		common.ApiError(c, err)
+	if !bindSessionUserColumn(c, "discord_id", discordUser.UID) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{

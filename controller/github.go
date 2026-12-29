@@ -176,8 +176,7 @@ func GitHubOAuth(c *gin.Context) {
 }
 
 func GitHubBind(c *gin.Context) {
-	user, ok := requireSessionUser(c)
-	if !ok {
+	if _, ok := requireSessionUser(c); !ok {
 		return
 	}
 	if !common.GitHubOAuthEnabled {
@@ -200,9 +199,7 @@ func GitHubBind(c *gin.Context) {
 		})
 		return
 	}
-	user.GitHubId = githubUser.Login
-	if err := user.Update(false); err != nil {
-		common.ApiError(c, err)
+	if !bindSessionUserColumn(c, "github_id", githubUser.Login) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{

@@ -38,6 +38,8 @@ func runOAuthCallbackWithSessionProbe(
 		if seedUser != nil {
 			session.Set("id", seedUser.Id)
 			session.Set("username", seedUser.Username)
+			session.Set("sv", seedUser.SessionVersion)
+			session.Set("login_at", common.GetTimestamp())
 		}
 		if err := session.Save(); err != nil {
 			c.String(http.StatusInternalServerError, err.Error())

@@ -49,6 +49,31 @@ func sessionVersionMatches(session sessions.Session, user *model.User) bool {
 	return ok && sv == user.SessionVersion
 }
 
+// sessionLifetimeValid 以登录时刻 login_at 为绝对起点校验会话有效期，不随 session.Save() 续期。
+// 上线前签发的旧会话没有 login_at，首次校验时补写，从此刻起最多再活一个完整周期。
+func sessionLifetimeValid(session sessions.Session) bool {
+	now := common.GetTimestamp()
+	raw := session.Get("login_at")
+	if raw == nil {
+		session.Set("login_at", now)
+		if err := session.Save(); err != nil {
+			common.SysLog(fmt.Sprintf("failed to persist session login_at: %s", err.Error()))
+			return false
+		}
+		return true
+	}
+	var loginAt int64
+	switch v := raw.(type) {
+	case int64:
+		loginAt = v
+	case int:
+		loginAt = int64(v)
+	default:
+		return false
+	}
+	return loginAt > 0 && now-loginAt <= common.SessionMaxAgeSeconds
+}
+
 // SessionUser 从会话里取当前用户并做完整校验：用户存在、状态启用、session_version 匹配。
 // 与 authHelper 不同，它不要求 New-Api-User 请求头、也不写响应，供 UserAuth 覆盖不到
 // 但依赖浏览器会话的入口使用（邮件/微信/Telegram/OAuth 绑定等，浏览器跳转带不上自定义头）。
@@ -63,6 +88,9 @@ func SessionUser(c *gin.Context) (*model.User, bool) {
 		return nil, false
 	}
 	if !sessionVersionMatches(session, user) {
+		return nil, false
+	}
+	if !sessionLifetimeValid(session) {
 		return nil, false
 	}
 	return user, true
@@ -174,6 +202,14 @@ func authHelper(c *gin.Context, minRole int) {
 		if !useAccessToken && !sessionVersionMatches(session, user) {
 			// 不要在这里清 cookie：同一浏览器可能还有一个用旧 cookie 发出的请求晚一步返回，
 			// 它会把刚刷新过的 sv cookie 一起清掉，把本人误踢下线。只返回 401 即可。
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"success": false,
+				"message": common.TranslateMessage(c, i18n.MsgAuthNotLoggedIn),
+			})
+			c.Abort()
+			return
+		}
+		if !useAccessToken && !sessionLifetimeValid(session) {
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"success": false,
 				"message": common.TranslateMessage(c, i18n.MsgAuthNotLoggedIn),

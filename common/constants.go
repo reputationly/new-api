@@ -89,6 +89,8 @@ var CryptoSecret = uuid.New().String()
 // 不保证在非工作时段。鉴权接口每次请求都会回库校验用户状态/角色/分组(见
 // middleware/auth.go 的 authHelper 与 TokenOrUserAuth),会话变长不会让权限变更延迟生效;
 // 改密码/2FA/Passkey 等安全变更会递增 users.session_version 吊销旧会话。
+// 服务端还会以登录时写入的 session.login_at 校验绝对有效期，任意 session.Save()
+// （例如 /api/oauth/state）只重签 cookie，不会延长它。
 //
 // 定义在 common 而不是各自写死:main.go 的 session store 与 router/mobile-router.go 的
 // 「桌面版偏好」cookie 必须一致(偏好不该比登录态活得久),分开写迟早会漂。

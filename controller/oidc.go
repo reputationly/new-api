@@ -184,8 +184,7 @@ func OidcAuth(c *gin.Context) {
 }
 
 func OidcBind(c *gin.Context) {
-	user, ok := requireSessionUser(c)
-	if !ok {
+	if _, ok := requireSessionUser(c); !ok {
 		return
 	}
 	if !system_setting.GetOIDCSettings().Enabled {
@@ -208,9 +207,7 @@ func OidcBind(c *gin.Context) {
 		})
 		return
 	}
-	user.OidcId = oidcUser.OpenID
-	if err := user.Update(false); err != nil {
-		common.ApiError(c, err)
+	if !bindSessionUserColumn(c, "oidc_id", oidcUser.OpenID) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{

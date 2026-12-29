@@ -63,6 +63,14 @@ func setupSessionVersionTest(t *testing.T) (*gin.Engine, *model.User) {
 
 	engine := gin.New()
 	engine.Use(sessions.Sessions("session", store))
+	loginAt := func(c *gin.Context) int64 {
+		if raw := c.Query("login_at"); raw != "" {
+			if parsed, err := strconv.ParseInt(raw, 10, 64); err == nil && parsed > 0 {
+				return parsed
+			}
+		}
+		return common.GetTimestamp()
+	}
 	engine.GET("/login", func(c *gin.Context) {
 		current, err := model.GetUserById(user.Id, false)
 		if err != nil {
@@ -76,6 +84,7 @@ func setupSessionVersionTest(t *testing.T) (*gin.Engine, *model.User) {
 		session.Set("status", current.Status)
 		session.Set("group", current.Group)
 		session.Set("sv", current.SessionVersion)
+		session.Set("login_at", loginAt(c))
 		if err := session.Save(); err != nil {
 			c.Status(http.StatusInternalServerError)
 			return
@@ -95,6 +104,7 @@ func setupSessionVersionTest(t *testing.T) (*gin.Engine, *model.User) {
 		session.Set("role", current.Role)
 		session.Set("status", current.Status)
 		session.Set("group", current.Group)
+		session.Set("login_at", loginAt(c))
 		if err := session.Save(); err != nil {
 			c.Status(http.StatusInternalServerError)
 			return
@@ -167,6 +177,39 @@ func TestUserAuthAllowsLegacySessionUntilVersionBumped(t *testing.T) {
 	require.NoError(t, model.IncrementUserSessionVersion(user.Id))
 	rec = requestWithCookie(engine, "/protected", legacy, user.Id)
 	require.Equal(t, http.StatusUnauthorized, rec.Code)
+}
+
+// 任何 session.Save()（例如无需登录的 /api/oauth/state）都会重签 cookie 的 Max-Age，
+// 但绝对有效期必须以登录时的 login_at 为准，不能因此无限续期。
+func TestSessionLifetimeCannotBeExtendedBySessionSave(t *testing.T) {
+	engine, user := setupSessionVersionTest(t)
+	engine.GET("/touch", func(c *gin.Context) {
+		session := sessions.Default(c)
+		session.Set("touched", true)
+		if err := session.Save(); err != nil {
+			c.Status(http.StatusInternalServerError)
+			return
+		}
+		c.Status(http.StatusOK)
+	})
+
+	expiredAt := common.GetTimestamp() - int64(common.SessionMaxAgeSeconds) - 60
+	cookie := loginCookie(t, engine, "/login?login_at="+strconv.FormatInt(expiredAt, 10))
+	require.Equal(t, http.StatusUnauthorized,
+		requestWithCookie(engine, "/protected", cookie, user.Id).Code)
+
+	touchResp := requestWithCookie(engine, "/touch", cookie, 0)
+	require.Equal(t, http.StatusOK, touchResp.Code)
+	var renewed *http.Cookie
+	for _, ck := range touchResp.Result().Cookies() {
+		if ck.Name == "session" {
+			renewed = ck
+		}
+	}
+	require.NotNil(t, renewed, "session.Save 应重新签发 cookie")
+	require.Equal(t, http.StatusUnauthorized,
+		requestWithCookie(engine, "/protected", renewed, user.Id).Code,
+		"重新 Save 不能延长以 login_at 为准的绝对有效期")
 }
 
 func TestTokenOrUserAuthUsesDatabaseStatusAndVersion(t *testing.T) {

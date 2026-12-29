@@ -101,6 +101,7 @@ func setupLogin(user *model.User, c *gin.Context) {
 	session.Set("status", user.Status)
 	session.Set("group", user.Group)
 	session.Set("sv", user.SessionVersion)
+	session.Set("login_at", common.GetTimestamp())
 	err := session.Save()
 	if err != nil {
 		common.ApiErrorI18n(c, i18n.MsgUserSessionSaveFailed)
@@ -174,6 +175,20 @@ func requireSessionUser(c *gin.Context) (*model.User, bool) {
 		return nil, false
 	}
 	return user, true
+}
+
+// bindSessionUserColumn 在写库前重新校验会话（等待第三方返回期间会话可能已被吊销），
+// 并且只更新绑定列，避免用外部请求前的旧 User 快照整行写回，覆盖并发产生的扣费/余额变化。
+func bindSessionUserColumn(c *gin.Context, column, value string) bool {
+	user, ok := requireSessionUser(c)
+	if !ok {
+		return false
+	}
+	if err := model.UpdateUserBindingColumn(user.Id, column, value); err != nil {
+		common.ApiError(c, err)
+		return false
+	}
+	return true
 }
 
 func Logout(c *gin.Context) {
@@ -1304,8 +1319,7 @@ type emailBindRequest struct {
 }
 
 func EmailBind(c *gin.Context) {
-	user, ok := requireSessionUser(c)
-	if !ok {
+	if _, ok := requireSessionUser(c); !ok {
 		return
 	}
 	var req emailBindRequest
@@ -1319,10 +1333,8 @@ func EmailBind(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgUserVerificationCodeError)
 		return
 	}
-	user.Email = email
 	// no need to check if this email already taken, because we have used verification code to check it
-	if err := user.Update(false); err != nil {
-		common.ApiError(c, err)
+	if !bindSessionUserColumn(c, "email", email) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{

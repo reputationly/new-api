@@ -916,6 +916,21 @@ func incrementUserSessionVersionTx(tx *gorm.DB, userId int) error {
 		UpdateColumn("session_version", gorm.Expr("session_version + 1")).Error
 }
 
+// UpdateUserBindingColumn 只更新用户的一个绑定列。
+// 绑定流程中间可能要等第三方返回，调用方持有的 User 是等待前的快照；整行回写会把
+// 这段时间内发生的扣费、积分变化等一起覆盖掉，所以绑定只允许改这里的白名单列。
+func UpdateUserBindingColumn(userId int, column string, value string) error {
+	if userId <= 0 {
+		return errors.New("id 为空！")
+	}
+	switch column {
+	case "email", "github_id", "discord_id", "oidc_id", "wechat_id", "telegram_id", "linux_do_id":
+	default:
+		return fmt.Errorf("invalid user binding column: %s", column)
+	}
+	return DB.Model(&User{}).Where("id = ?", userId).UpdateColumn(column, value).Error
+}
+
 func (user *User) ClearBinding(bindingType string) error {
 	if user.Id == 0 {
 		return errors.New("user id is empty")
