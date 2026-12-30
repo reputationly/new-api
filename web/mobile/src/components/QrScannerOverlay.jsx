@@ -3,15 +3,13 @@ import { BrowserQRCodeReader } from '@zxing/browser';
 import { CloseOutline, ScanCodeOutline } from 'antd-mobile-icons';
 
 import { isRedeemCode, normalizeRedeemCode } from '../utils/redeem';
-
-const CAMERA_CONSTRAINTS = {
-  audio: false,
-  video: {
-    facingMode: { ideal: 'environment' },
-    width: { ideal: 1280 },
-    height: { ideal: 720 },
-  },
-};
+import {
+  buildCameraTuningConstraints,
+  buildScannerConstraints,
+  buildTapFocusConstraint,
+  canTapToFocus,
+  shouldRequestContinuousFocus,
+} from '../utils/scannerCamera';
 
 const INVALID_QR_HINT = '未识别到有效兑换码，请重试或手动输入';
 
@@ -32,6 +30,53 @@ function getCameraErrorMessage(err) {
   }
 }
 
+const tuneCameraControls = async (controls) => {
+  // ZXing 的 trackFilter 参数在两个方法里分别走 find / filter，使用同一谓词即可。
+  const matchVideoTrack = () => true;
+  let capabilities = {};
+  let settings = {};
+  try {
+    capabilities = controls.streamVideoCapabilitiesGet?.(matchVideoTrack) || {};
+  } catch {
+    // 浏览器不实现 getCapabilities 时继续尝试，applyConstraints 失败会被吞掉。
+  }
+  try {
+    settings = controls.streamVideoSettingsGet?.(matchVideoTrack) || {};
+  } catch {
+    // 拿不到当前设置时只尝试对焦，不动 zoom。
+  }
+
+  if (!controls?.streamVideoConstraintsApply) {
+    return { capabilities, settings };
+  }
+
+  for (const constraint of buildCameraTuningConstraints(
+    capabilities,
+    settings,
+  )) {
+    try {
+      await controls.streamVideoConstraintsApply(
+        { advanced: [constraint] },
+        matchVideoTrack,
+      );
+    } catch {
+      // 个别机型不支持某条约束时忽略，不能影响扫码主流程。
+    }
+  }
+  return { capabilities, settings };
+};
+
+const getFocusSupportOptions = () => {
+  try {
+    const supported = navigator.mediaDevices?.getSupportedConstraints?.() || {};
+    return {
+      pointsOfInterestSupported: Boolean(supported.pointsOfInterest),
+    };
+  } catch {
+    return { pointsOfInterestSupported: false };
+  }
+};
+
 // 全屏二维码扫描层：只识别二维码，识别到有效兑换码后立刻停止相机并交给页面回填，
 // 不在扫描层内做任何提交。关闭 / 卸载时统一释放摄像头。
 const QrScannerOverlay = ({ onClose, onDetected }) => {
@@ -39,8 +84,14 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
   const controlsRef = useRef(null);
   const activeRef = useRef(true);
   const lastInvalidRef = useRef({ text: '', at: 0 });
+  const cameraCapabilitiesRef = useRef({});
+  const cameraFocusOptionsRef = useRef({});
+  const focusCueTimerRef = useRef(null);
+  const focusResumeTimerRef = useRef(null);
   const [error, setError] = useState('');
   const [hint, setHint] = useState('');
+  const [canTapFocus, setCanTapFocus] = useState(false);
+  const [focusCue, setFocusCue] = useState(null);
 
   const stopCamera = useCallback((controls) => {
     activeRef.current = false;
@@ -63,6 +114,10 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
     }
 
     let cancelled = false;
+    setCanTapFocus(false);
+    setFocusCue(null);
+    cameraCapabilitiesRef.current = {};
+    cameraFocusOptionsRef.current = {};
     const reader = new BrowserQRCodeReader(undefined, {
       delayBetweenScanAttempts: 250,
       delayBetweenScanSuccess: 500,
@@ -70,7 +125,7 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
 
     reader
       .decodeFromConstraints(
-        CAMERA_CONSTRAINTS,
+        buildScannerConstraints(window.innerWidth, window.innerHeight),
         videoRef.current,
         (result, _error, controls) => {
           if (cancelled || !activeRef.current || !result) return;
@@ -97,6 +152,21 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
           return;
         }
         controlsRef.current = controls;
+        const focusOptions = getFocusSupportOptions();
+        cameraFocusOptionsRef.current = focusOptions;
+        void tuneCameraControls(controls)
+          .then(({ capabilities }) => {
+            if (
+              cancelled ||
+              !activeRef.current ||
+              controlsRef.current !== controls
+            ) {
+              return;
+            }
+            cameraCapabilitiesRef.current = capabilities || {};
+            setCanTapFocus(canTapToFocus(capabilities || {}, focusOptions));
+          })
+          .catch(() => {});
       })
       .catch((err) => {
         if (cancelled || !activeRef.current) return;
@@ -106,6 +176,8 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
 
     return () => {
       cancelled = true;
+      clearTimeout(focusCueTimerRef.current);
+      clearTimeout(focusResumeTimerRef.current);
       stopCamera();
     };
   }, [onDetected, stopCamera]);
@@ -113,6 +185,46 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
   const handleClose = () => {
     stopCamera();
     onClose();
+  };
+
+  const handleFocusTap = async (event) => {
+    if (!canTapFocus) return;
+    if (event.target?.closest?.('button, a, input')) return;
+
+    const video = videoRef.current;
+    const controls = controlsRef.current;
+    if (!video || !controls?.streamVideoConstraintsApply) return;
+
+    const capabilities = cameraCapabilitiesRef.current;
+    const options = cameraFocusOptionsRef.current;
+    const constraint = buildTapFocusConstraint(capabilities, options);
+    if (!constraint) return;
+
+    setFocusCue(Date.now());
+    clearTimeout(focusCueTimerRef.current);
+    focusCueTimerRef.current = setTimeout(() => setFocusCue(null), 900);
+
+    clearTimeout(focusResumeTimerRef.current);
+    try {
+      await controls.streamVideoConstraintsApply(constraint, () => true);
+    } catch {
+      // 浏览器拒绝本次对焦约束时保持原状态，继续扫码。
+    }
+
+    const usesSingleShot = constraint.advanced.some(
+      (item) => item.focusMode === 'single-shot',
+    );
+    if (usesSingleShot && shouldRequestContinuousFocus(capabilities)) {
+      focusResumeTimerRef.current = setTimeout(() => {
+        if (!activeRef.current || controlsRef.current !== controls) return;
+        void Promise.resolve(
+          controls.streamVideoConstraintsApply(
+            { advanced: [{ focusMode: 'continuous' }] },
+            () => true,
+          ),
+        ).catch(() => {});
+      }, 2500);
+    }
   };
 
   return (
@@ -158,13 +270,16 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
             muted
             autoPlay
           />
-          <div className='m-scan-mask'>
+          <div className='m-scan-mask' onClick={handleFocusTap}>
             <div className='m-scan-frame'>
               <span className='m-scan-line' />
             </div>
             <div className='m-scan-instruction'>
               将兑换码二维码放入框内，即可自动识别
             </div>
+            {canTapFocus && (
+              <div className='m-scan-focus-tip'>轻点画面可手动对焦</div>
+            )}
             {hint && <div className='m-scan-hint'>{hint}</div>}
             <button
               type='button'
@@ -174,6 +289,7 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
               手动输入兑换码
             </button>
           </div>
+          {focusCue && <span key={focusCue} className='m-scan-focus-cue' />}
         </>
       )}
     </div>
