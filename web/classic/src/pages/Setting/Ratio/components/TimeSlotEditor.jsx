@@ -94,12 +94,6 @@ const applySlotDayPreset = (slot, preset) => ({
   exclude_cn_holidays: Boolean(preset.excludeCNHolidays),
 });
 
-const applySegmentDayPreset = (slot, preset, segmentIdx) => ({
-  segments: segmentsOf(slot).map((seg, i) =>
-    i === segmentIdx ? { ...seg, days: preset.days } : seg,
-  ),
-});
-
 const TimeSlotEditor = ({ value, onChange }) => {
   const { t } = useTranslation();
 
@@ -408,7 +402,7 @@ const TimeSlotEditor = ({ value, onChange }) => {
                           />
                           <Select
                             size='small'
-                            style={{ width: 280 }}
+                            style={{ width: 120 }}
                             value={dayPreset}
                             optionList={[
                               ...DAY_PRESETS.map((d) => ({
@@ -427,10 +421,7 @@ const TimeSlotEditor = ({ value, onChange }) => {
                             onChange={(v) => {
                               const p = DAY_PRESETS.find((d) => d.key === v);
                               if (p) {
-                                updateSlot(
-                                  slot.key,
-                                  applySegmentDayPreset(slot, p, idx),
-                                );
+                                updateSegment(slot.key, idx, { days: p.days });
                               }
                             }}
                           />
