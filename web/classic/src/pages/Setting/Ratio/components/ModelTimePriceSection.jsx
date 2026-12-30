@@ -42,10 +42,7 @@ const slotSummary = (win) => {
   const summary = segs
     .map((s) => describeDays(s.days) + ' ' + s.start + '-' + s.end)
     .join('、');
-  return (
-    summary +
-    (win.exclude_cn_holidays ? '（不含中国法定节假日）' : '')
-  );
+  return summary + (win.exclude_cn_holidays ? '（不含中国大陆节假日）' : '');
 };
 
 // 与后端 pickRuleFrom / matchedTimeRulesLocked 同口径的匹配：
@@ -290,7 +287,7 @@ const ModelTimePriceSection = ({
                         }) +
                         (windows[win.exclude_of] &&
                         windows[win.exclude_of].exclude_cn_holidays
-                          ? '（含中国法定节假日）'
+                          ? '（含中国大陆节假日）'
                           : '')
                       : slotSummary(win)}
                   </Text>

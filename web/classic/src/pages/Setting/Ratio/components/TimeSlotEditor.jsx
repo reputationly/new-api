@@ -2,7 +2,6 @@ import React, { useCallback, useMemo } from 'react';
 import {
   Button,
   Card,
-  Checkbox,
   Input,
   Select,
   Space,
@@ -17,7 +16,7 @@ const { Text } = Typography;
 // 时段（slot）编辑器：一个时段可以含**多个不连续区间**，也可以是「其余时间」（补集）。
 //
 // 这套形状是为了对上供应商的口径：官方只有两个时段——
-//   高峰时段 = 工作日 09-12 + 14-18（两段不连续）
+//   高峰时段 = 周一至周五 09-12 + 14-18（两段不连续）
 //   空闲时段 = 其余全部（补集）
 // 旧版「一个模板只能一段」迫使运营把空闲拆成夜间/午休/周末三条，既繁琐又容易漏。
 //
@@ -27,7 +26,13 @@ const { Text } = Typography;
 
 export const DAY_PRESETS = [
   { key: 'everyday', label: '每天', days: [] },
-  { key: 'weekday', label: '工作日', days: [1, 2, 3, 4, 5] },
+  { key: 'weekday', label: '周一至周五', days: [1, 2, 3, 4, 5] },
+  {
+    key: 'weekday_ex_cn_holidays',
+    label: '周一至周五（不含中国大陆节假日）',
+    days: [1, 2, 3, 4, 5],
+    excludeCNHolidays: true,
+  },
   { key: 'weekend', label: '周末', days: [0, 6] },
 ];
 
@@ -49,16 +54,22 @@ export const describeDays = (days) => {
   if (!Array.isArray(days) || days.length === 0) return '每天';
   const set = [...new Set(days)].sort((a, b) => a - b);
   const key = set.join(',');
-  if (key === '1,2,3,4,5') return '工作日';
+  if (key === '1,2,3,4,5') return '周一至周五';
   if (key === '0,6') return '周末';
   if (key === '0,1,2,3,4,5,6') return '每天';
   return set.map((d) => `周${WEEKDAY_LABELS[d] ?? d}`).join('、');
 };
 
-const matchDayPreset = (days) => {
+const describeDayLabel = (days, excludeCNHolidays = false) =>
+  `${describeDays(days)}${excludeCNHolidays ? '（不含中国大陆节假日）' : ''}`;
+
+const matchDayPreset = (days, excludeCNHolidays = false) => {
   const key = (Array.isArray(days) ? [...new Set(days)] : [])
     .sort((a, b) => a - b)
     .join(',');
+  if (excludeCNHolidays) {
+    return key === '1,2,3,4,5' ? 'weekday_ex_cn_holidays' : 'custom';
+  }
   if (key === '' || key === '0,1,2,3,4,5,6') return 'everyday';
   if (key === '1,2,3,4,5') return 'weekday';
   if (key === '0,6') return 'weekend';
@@ -74,6 +85,15 @@ const segmentsOf = (win) => {
   }
   return [];
 };
+
+export const applyDayPresetToSlot = (slot, preset, segmentIdx) => ({
+  segments: segmentsOf(slot).map((seg, i) =>
+    segmentIdx === undefined || i === segmentIdx
+      ? { ...seg, days: preset.days }
+      : seg,
+  ),
+  exclude_cn_holidays: Boolean(preset.excludeCNHolidays),
+});
 
 const TimeSlotEditor = ({ value, onChange }) => {
   const { t } = useTranslation();
@@ -222,11 +242,11 @@ const TimeSlotEditor = ({ value, onChange }) => {
                 </Space>
                 <Space>
                   {/* 顶层快捷开关：一次把本时段的**所有段**设成同一种生效日。
-                      官方口径的"工作日 09-12 + 14-18"就是这种形状，先选工作日再填两段，
+                      官方口径的"周一至周五 09-12 + 14-18"就是这种形状，先选生效日再填两段，
                       比每段各点一次省事，也不会出现两段生效日不一致的低级错。 */}
                   <Select
                     size='small'
-                    style={{ width: 110 }}
+                    style={{ width: 280 }}
                     placeholder={t('生效日')}
                     value={undefined}
                     disabled={isExclude}
@@ -237,12 +257,7 @@ const TimeSlotEditor = ({ value, onChange }) => {
                     onChange={(v) => {
                       const p = DAY_PRESETS.find((x) => x.key === v);
                       if (!p) return;
-                      updateSlot(slot.key, {
-                        segments: slot.segments.map((seg) => ({
-                          ...seg,
-                          days: p.days,
-                        })),
-                      });
+                      updateSlot(slot.key, applyDayPresetToSlot(slot, p));
                     }}
                   />
                   <Button
@@ -320,96 +335,95 @@ const TimeSlotEditor = ({ value, onChange }) => {
                 </Space>
 
                 {isExclude ? null : (
-                  <Space wrap>
-                    <Checkbox
-                      checked={Boolean(slot.exclude_cn_holidays)}
-                      onChange={(event) =>
-                        updateSlot(slot.key, {
-                          exclude_cn_holidays: event.target.checked,
-                        })
-                      }
-                    >
-                      {t('排除中国法定节假日')}
-                    </Checkbox>
-                    <Text size='small' type='tertiary'>
-                      {t(
-                        '勾选后，国务院公布的放假日期全天不按本时段计费；调休上班的周末仍按星期判断',
-                      )}
-                    </Text>
-                  </Space>
-                )}
-
-                {isExclude ? null : (
                   <div style={{ width: '100%' }}>
-                    {slot.segments.map((seg, idx) => (
-                      <Space key={idx} className='mb-1'>
-                        <Select
-                          size='small'
-                          style={{ width: 170 }}
-                          placeholder={t('预设')}
-                          value={undefined}
-                          optionList={RANGE_PRESETS.map((p) => ({
-                            value: p.key,
-                            label: p.label,
-                          }))}
-                          onChange={(v) => {
-                            const p = RANGE_PRESETS.find((x) => x.key === v);
-                            if (p) {
-                              updateSegment(slot.key, idx, {
-                                start: p.start,
-                                end: p.end,
-                              });
-                            }
-                          }}
-                        />
-                        <Input
-                          size='small'
-                          style={{ width: 72 }}
-                          value={seg.start}
-                          placeholder='09:00'
-                          onChange={(v) =>
-                            updateSegment(slot.key, idx, { start: v })
-                          }
-                        />
-                        <Text size='small'>→</Text>
-                        <Input
-                          size='small'
-                          style={{ width: 72 }}
-                          value={seg.end}
-                          placeholder='12:00'
-                          onChange={(v) =>
-                            updateSegment(slot.key, idx, { end: v })
-                          }
-                        />
-                        <Select
-                          size='small'
-                          style={{ width: 110 }}
-                          value={matchDayPreset(seg.days)}
-                          optionList={[
-                            ...DAY_PRESETS.map((d) => ({
-                              value: d.key,
-                              label: d.label,
-                            })),
-                            { value: 'custom', label: describeDays(seg.days) },
-                          ]}
-                          onChange={(v) => {
-                            const p = DAY_PRESETS.find((d) => d.key === v);
-                            if (p) {
-                              updateSegment(slot.key, idx, { days: p.days });
-                            }
-                          }}
-                        />
-                        {slot.segments.length > 1 ? (
-                          <Button
+                    {slot.segments.map((seg, idx) => {
+                      const dayPreset = matchDayPreset(
+                        seg.days,
+                        slot.exclude_cn_holidays,
+                      );
+                      return (
+                        <Space key={idx} className='mb-1' wrap>
+                          <Select
                             size='small'
-                            type='danger'
-                            theme='borderless'
-                            icon={<IconDelete />}
-                            onClick={() => removeSegment(slot.key, idx)}
+                            style={{ width: 170 }}
+                            placeholder={t('预设')}
+                            value={undefined}
+                            optionList={RANGE_PRESETS.map((p) => ({
+                              value: p.key,
+                              label: p.label,
+                            }))}
+                            onChange={(v) => {
+                              const p = RANGE_PRESETS.find((x) => x.key === v);
+                              if (p) {
+                                updateSegment(slot.key, idx, {
+                                  start: p.start,
+                                  end: p.end,
+                                });
+                              }
+                            }}
                           />
-                        ) : null}
-                      </Space>
-                    ))}
+                          <Input
+                            size='small'
+                            style={{ width: 72 }}
+                            value={seg.start}
+                            placeholder='09:00'
+                            onChange={(v) =>
+                              updateSegment(slot.key, idx, { start: v })
+                            }
+                          />
+                          <Text size='small'>→</Text>
+                          <Input
+                            size='small'
+                            style={{ width: 72 }}
+                            value={seg.end}
+                            placeholder='12:00'
+                            onChange={(v) =>
+                              updateSegment(slot.key, idx, { end: v })
+                            }
+                          />
+                          <Select
+                            size='small'
+                            style={{ width: 280 }}
+                            value={dayPreset}
+                            optionList={[
+                              ...DAY_PRESETS.map((d) => ({
+                                value: d.key,
+                                label: d.label,
+                              })),
+                              ...(dayPreset === 'custom'
+                                ? [
+                                    {
+                                      value: 'custom',
+                                      label: describeDayLabel(
+                                        seg.days,
+                                        slot.exclude_cn_holidays,
+                                      ),
+                                    },
+                                  ]
+                                : []),
+                            ]}
+                            onChange={(v) => {
+                              const p = DAY_PRESETS.find((d) => d.key === v);
+                              if (p) {
+                                updateSlot(
+                                  slot.key,
+                                  applyDayPresetToSlot(slot, p, idx),
+                                );
+                              }
+                            }}
+                          />
+                          {slot.segments.length > 1 ? (
+                            <Button
+                              size='small'
+                              type='danger'
+                              theme='borderless'
+                              icon={<IconDelete />}
+                              onClick={() => removeSegment(slot.key, idx)}
+                            />
+                          ) : null}
+                        </Space>
+                      );
+                    })}
                     <Button
                       size='small'
                       theme='borderless'

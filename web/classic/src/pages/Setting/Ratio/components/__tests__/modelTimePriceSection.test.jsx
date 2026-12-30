@@ -95,7 +95,7 @@ describe('ModelTimePriceSection', () => {
         onChange={() => {}}
       />,
     );
-    expect(screen.getByText(/不含中国法定节假日/)).toBeTruthy();
-    expect(screen.getByText(/以外.*含中国法定节假日/)).toBeTruthy();
+    expect(screen.getByText(/不含中国大陆节假日/)).toBeTruthy();
+    expect(screen.getByText(/以外.*含中国大陆节假日/)).toBeTruthy();
   });
 });
