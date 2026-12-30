@@ -4,11 +4,10 @@ import { CloseOutline, ScanCodeOutline } from 'antd-mobile-icons';
 
 import { isRedeemCode, normalizeRedeemCode } from '../utils/redeem';
 import {
-  buildCameraTuningConstraints,
-  buildScannerConstraints,
-  buildTapFocusConstraint,
-  canTapToFocus,
-  shouldRequestContinuousFocus,
+  SCANNER_VIDEO_CONSTRAINTS,
+  applyCameraSettings,
+  buildCameraSettings,
+  buildTapFocus,
 } from '../utils/scannerCamera';
 
 const INVALID_QR_HINT = '未识别到有效兑换码，请重试或手动输入';
@@ -30,51 +29,27 @@ function getCameraErrorMessage(err) {
   }
 }
 
-const tuneCameraControls = async (controls) => {
-  // ZXing 的 trackFilter 参数在两个方法里分别走 find / filter，使用同一谓词即可。
-  const matchVideoTrack = () => true;
-  let capabilities = {};
-  let settings = {};
+// 读取相机能力并应用扫码期间的设置，返回这份设置和点击对焦用的设置。
+// 浏览器不支持读取能力或拒绝约束时保持默认，不影响扫码主流程。
+const tuneCamera = async (controls) => {
+  let cameraSettings = {};
+  let tapFocus = null;
   try {
-    capabilities = controls.streamVideoCapabilitiesGet?.(matchVideoTrack) || {};
-  } catch {
-    // 浏览器不实现 getCapabilities 时继续尝试，applyConstraints 失败会被吞掉。
-  }
-  try {
-    settings = controls.streamVideoSettingsGet?.(matchVideoTrack) || {};
-  } catch {
-    // 拿不到当前设置时只尝试对焦，不动 zoom。
-  }
-
-  if (!controls?.streamVideoConstraintsApply) {
-    return { capabilities, settings };
-  }
-
-  for (const constraint of buildCameraTuningConstraints(
-    capabilities,
-    settings,
-  )) {
-    try {
-      await controls.streamVideoConstraintsApply(
-        { advanced: [constraint] },
-        matchVideoTrack,
-      );
-    } catch {
-      // 个别机型不支持某条约束时忽略，不能影响扫码主流程。
+    const allTracks = () => true;
+    const capabilities = controls.streamVideoCapabilitiesGet(allTracks);
+    const supported = navigator.mediaDevices.getSupportedConstraints();
+    cameraSettings = buildCameraSettings(
+      capabilities,
+      controls.streamVideoSettingsGet(allTracks),
+    );
+    tapFocus = buildTapFocus(capabilities, Boolean(supported.pointsOfInterest));
+    if (Object.keys(cameraSettings).length > 0) {
+      await applyCameraSettings(controls, cameraSettings);
     }
-  }
-  return { capabilities, settings };
-};
-
-const getFocusSupportOptions = () => {
-  try {
-    const supported = navigator.mediaDevices?.getSupportedConstraints?.() || {};
-    return {
-      pointsOfInterestSupported: Boolean(supported.pointsOfInterest),
-    };
   } catch {
-    return { pointsOfInterestSupported: false };
+    // 见函数说明
   }
+  return { cameraSettings, tapFocus };
 };
 
 // 全屏二维码扫描层：只识别二维码，识别到有效兑换码后立刻停止相机并交给页面回填，
@@ -84,8 +59,7 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
   const controlsRef = useRef(null);
   const activeRef = useRef(true);
   const lastInvalidRef = useRef({ text: '', at: 0 });
-  const cameraCapabilitiesRef = useRef({});
-  const cameraFocusOptionsRef = useRef({});
+  const cameraTuningRef = useRef({ cameraSettings: {}, tapFocus: null });
   const focusCueTimerRef = useRef(null);
   const focusResumeTimerRef = useRef(null);
   const [error, setError] = useState('');
@@ -116,8 +90,6 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
     let cancelled = false;
     setCanTapFocus(false);
     setFocusCue(null);
-    cameraCapabilitiesRef.current = {};
-    cameraFocusOptionsRef.current = {};
     const reader = new BrowserQRCodeReader(undefined, {
       delayBetweenScanAttempts: 250,
       delayBetweenScanSuccess: 500,
@@ -125,7 +97,7 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
 
     reader
       .decodeFromConstraints(
-        buildScannerConstraints(window.innerWidth, window.innerHeight),
+        { audio: false, video: SCANNER_VIDEO_CONSTRAINTS },
         videoRef.current,
         (result, _error, controls) => {
           if (cancelled || !activeRef.current || !result) return;
@@ -152,21 +124,11 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
           return;
         }
         controlsRef.current = controls;
-        const focusOptions = getFocusSupportOptions();
-        cameraFocusOptionsRef.current = focusOptions;
-        void tuneCameraControls(controls)
-          .then(({ capabilities }) => {
-            if (
-              cancelled ||
-              !activeRef.current ||
-              controlsRef.current !== controls
-            ) {
-              return;
-            }
-            cameraCapabilitiesRef.current = capabilities || {};
-            setCanTapFocus(canTapToFocus(capabilities || {}, focusOptions));
-          })
-          .catch(() => {});
+        tuneCamera(controls).then((tuning) => {
+          if (cancelled || controlsRef.current !== controls) return;
+          cameraTuningRef.current = tuning;
+          setCanTapFocus(Boolean(tuning.tapFocus));
+        });
       })
       .catch((err) => {
         if (cancelled || !activeRef.current) return;
@@ -191,14 +153,9 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
     if (!canTapFocus) return;
     if (event.target?.closest?.('button, a, input')) return;
 
-    const video = videoRef.current;
     const controls = controlsRef.current;
-    if (!video || !controls?.streamVideoConstraintsApply) return;
-
-    const capabilities = cameraCapabilitiesRef.current;
-    const options = cameraFocusOptionsRef.current;
-    const constraint = buildTapFocusConstraint(capabilities, options);
-    if (!constraint) return;
+    const { cameraSettings, tapFocus } = cameraTuningRef.current;
+    if (!controls || !tapFocus) return;
 
     setFocusCue(Date.now());
     clearTimeout(focusCueTimerRef.current);
@@ -206,25 +163,24 @@ const QrScannerOverlay = ({ onClose, onDetected }) => {
 
     clearTimeout(focusResumeTimerRef.current);
     try {
-      await controls.streamVideoConstraintsApply(constraint, () => true);
+      await applyCameraSettings(controls, { ...cameraSettings, ...tapFocus });
     } catch {
       // 浏览器拒绝本次对焦约束时保持原状态，继续扫码。
     }
 
-    const usesSingleShot = constraint.advanced.some(
-      (item) => item.focusMode === 'single-shot',
-    );
-    if (usesSingleShot && shouldRequestContinuousFocus(capabilities)) {
-      focusResumeTimerRef.current = setTimeout(() => {
-        if (!activeRef.current || controlsRef.current !== controls) return;
-        void Promise.resolve(
-          controls.streamVideoConstraintsApply(
-            { advanced: [{ focusMode: 'continuous' }] },
-            () => true,
-          ),
-        ).catch(() => {});
-      }, 2500);
+    if (
+      controlsRef.current !== controls ||
+      tapFocus.focusMode !== 'single-shot' ||
+      cameraSettings.focusMode !== 'continuous'
+    ) {
+      return;
     }
+    // 连续点击时，前一次点击可能在等待期间已经设过定时器，先清掉再重新计时。
+    clearTimeout(focusResumeTimerRef.current);
+    focusResumeTimerRef.current = setTimeout(() => {
+      if (controlsRef.current !== controls) return;
+      applyCameraSettings(controls, cameraSettings).catch(() => {});
+    }, 2500);
   };
 
   return (
