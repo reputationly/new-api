@@ -2,6 +2,7 @@ import React, { useCallback, useMemo } from 'react';
 import {
   Button,
   Card,
+  Checkbox,
   Input,
   Select,
   Space,
@@ -27,13 +28,21 @@ const { Text } = Typography;
 export const DAY_PRESETS = [
   { key: 'everyday', label: '每天', days: [] },
   { key: 'weekday', label: '周一至周五', days: [1, 2, 3, 4, 5] },
+  { key: 'weekend', label: '周末', days: [0, 6] },
+];
+
+// 卡片顶部的「生效日」快捷菜单作用于整个时段；其中节假日预设会同时打开
+// 时段级的 exclude_cn_holidays。每段下拉只使用 DAY_PRESETS，只管本段日期。
+const SLOT_DAY_PRESETS = [
+  DAY_PRESETS[0],
+  DAY_PRESETS[1],
   {
     key: 'weekday_ex_cn_holidays',
     label: '周一至周五（不含中国大陆节假日）',
     days: [1, 2, 3, 4, 5],
     excludeCNHolidays: true,
   },
-  { key: 'weekend', label: '周末', days: [0, 6] },
+  DAY_PRESETS[2],
 ];
 
 export const RANGE_PRESETS = [
@@ -60,16 +69,10 @@ export const describeDays = (days) => {
   return set.map((d) => `周${WEEKDAY_LABELS[d] ?? d}`).join('、');
 };
 
-const describeDayLabel = (days, excludeCNHolidays = false) =>
-  `${describeDays(days)}${excludeCNHolidays ? '（不含中国大陆节假日）' : ''}`;
-
-const matchDayPreset = (days, excludeCNHolidays = false) => {
+const matchDayPreset = (days) => {
   const key = (Array.isArray(days) ? [...new Set(days)] : [])
     .sort((a, b) => a - b)
     .join(',');
-  if (excludeCNHolidays) {
-    return key === '1,2,3,4,5' ? 'weekday_ex_cn_holidays' : 'custom';
-  }
   if (key === '' || key === '0,1,2,3,4,5,6') return 'everyday';
   if (key === '1,2,3,4,5') return 'weekday';
   if (key === '0,6') return 'weekend';
@@ -86,13 +89,15 @@ const segmentsOf = (win) => {
   return [];
 };
 
-export const applyDayPresetToSlot = (slot, preset, segmentIdx) => ({
-  segments: segmentsOf(slot).map((seg, i) =>
-    segmentIdx === undefined || i === segmentIdx
-      ? { ...seg, days: preset.days }
-      : seg,
-  ),
+const applySlotDayPreset = (slot, preset) => ({
+  segments: segmentsOf(slot).map((seg) => ({ ...seg, days: preset.days })),
   exclude_cn_holidays: Boolean(preset.excludeCNHolidays),
+});
+
+const applySegmentDayPreset = (slot, preset, segmentIdx) => ({
+  segments: segmentsOf(slot).map((seg, i) =>
+    i === segmentIdx ? { ...seg, days: preset.days } : seg,
+  ),
 });
 
 const TimeSlotEditor = ({ value, onChange }) => {
@@ -243,21 +248,24 @@ const TimeSlotEditor = ({ value, onChange }) => {
                 <Space>
                   {/* 顶层快捷开关：一次把本时段的**所有段**设成同一种生效日。
                       官方口径的"周一至周五 09-12 + 14-18"就是这种形状，先选生效日再填两段，
-                      比每段各点一次省事，也不会出现两段生效日不一致的低级错。 */}
+                      比每段各点一次省事，也不会出现两段生效日不一致的低级错。
+                      节假日预设是整档快捷项：按预设同时写入全部区间日期并设置
+                      该档的节假日排除状态（只有「不含中国大陆节假日」会打开它）；
+                      每段的下拉框只改本段日期，不改变这个开关。 */}
                   <Select
                     size='small'
                     style={{ width: 280 }}
                     placeholder={t('生效日')}
                     value={undefined}
                     disabled={isExclude}
-                    optionList={DAY_PRESETS.map((d) => ({
+                    optionList={SLOT_DAY_PRESETS.map((d) => ({
                       value: d.key,
                       label: d.label,
                     }))}
                     onChange={(v) => {
-                      const p = DAY_PRESETS.find((x) => x.key === v);
+                      const p = SLOT_DAY_PRESETS.find((x) => x.key === v);
                       if (!p) return;
-                      updateSlot(slot.key, applyDayPresetToSlot(slot, p));
+                      updateSlot(slot.key, applySlotDayPreset(slot, p));
                     }}
                   />
                   <Button
@@ -335,12 +343,29 @@ const TimeSlotEditor = ({ value, onChange }) => {
                 </Space>
 
                 {isExclude ? null : (
+                  <Space wrap>
+                    <Checkbox
+                      checked={Boolean(slot.exclude_cn_holidays)}
+                      onChange={(event) =>
+                        updateSlot(slot.key, {
+                          exclude_cn_holidays: event.target.checked,
+                        })
+                      }
+                    >
+                      {t('排除中国大陆节假日')}
+                    </Checkbox>
+                    <Text size='small' type='tertiary'>
+                      {t(
+                        '对本时段整体生效：国务院公布的放假日期全天不按本时段计费；调休上班的周末仍按星期判断',
+                      )}
+                    </Text>
+                  </Space>
+                )}
+
+                {isExclude ? null : (
                   <div style={{ width: '100%' }}>
                     {slot.segments.map((seg, idx) => {
-                      const dayPreset = matchDayPreset(
-                        seg.days,
-                        slot.exclude_cn_holidays,
-                      );
+                      const dayPreset = matchDayPreset(seg.days);
                       return (
                         <Space key={idx} className='mb-1' wrap>
                           <Select
@@ -394,10 +419,7 @@ const TimeSlotEditor = ({ value, onChange }) => {
                                 ? [
                                     {
                                       value: 'custom',
-                                      label: describeDayLabel(
-                                        seg.days,
-                                        slot.exclude_cn_holidays,
-                                      ),
+                                      label: describeDays(seg.days),
                                     },
                                   ]
                                 : []),
@@ -407,7 +429,7 @@ const TimeSlotEditor = ({ value, onChange }) => {
                               if (p) {
                                 updateSlot(
                                   slot.key,
-                                  applyDayPresetToSlot(slot, p, idx),
+                                  applySegmentDayPreset(slot, p, idx),
                                 );
                               }
                             }}

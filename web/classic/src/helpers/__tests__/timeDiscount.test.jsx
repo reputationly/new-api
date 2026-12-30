@@ -12,7 +12,7 @@ import {
 describe('formatWindowDays', () => {
   it('把预设还原成管理端配置时选的那个词', () => {
     expect(formatWindowDays([])).toBe('每天');
-    expect(formatWindowDays([1, 2, 3, 4, 5])).toBe('工作日');
+    expect(formatWindowDays([1, 2, 3, 4, 5])).toBe('周一至周五');
     expect(formatWindowDays([0, 6])).toBe('周末');
     expect(formatWindowDays([0, 1, 2, 3, 4, 5, 6])).toBe('每天');
   });
@@ -22,7 +22,7 @@ describe('formatWindowDays', () => {
   });
 
   it('顺序与重复不影响结果', () => {
-    expect(formatWindowDays([5, 1, 3, 2, 4, 1])).toBe('工作日');
+    expect(formatWindowDays([5, 1, 3, 2, 4, 1])).toBe('周一至周五');
   });
 });
 

@@ -52,8 +52,8 @@ describe('buildTimeWindowRows', () => {
     // 带档位名：角标说的是「上午工作时间等2个时段」，表里只有时间区间的话
     // 用户对不上号
     expect(rows.map((r) => r.range)).toEqual([
-      '上午工作时间 工作日 09:00-12:00',
-      '下午工作时间 工作日 14:00-18:00',
+      '上午工作时间 周一至周五 09:00-12:00',
+      '下午工作时间 周一至周五 14:00-18:00',
       '其余时段',
     ]);
     // 三行都是最终倍率对应的折扣，不是配置倍率
@@ -136,7 +136,7 @@ describe('buildTimeWindowRows', () => {
       ],
     });
     expect(rows.map((r) => r.range)).toEqual([
-      '高峰时段 工作日 09:00-18:00',
+      '高峰时段 周一至周五 09:00-18:00',
       '其余时段',
     ]);
     expect(rows[1].discount.text).toBe('3.5折');
@@ -167,8 +167,8 @@ describe('buildTimeWindowRows', () => {
     const entry = twoWindowEntry(null);
     delete entry.normal_ratio;
     expect(build(entry).map((r) => r.range)).toEqual([
-      '上午工作时间 工作日 09:00-12:00',
-      '下午工作时间 工作日 14:00-18:00',
+      '上午工作时间 周一至周五 09:00-12:00',
+      '下午工作时间 周一至周五 14:00-18:00',
     ]);
   });
 
@@ -191,7 +191,9 @@ describe('buildTimeWindowRows', () => {
         },
       ],
     });
-    expect(rows[0].range).toBe('工作日高峰 工作日 09:00-12:00、14:00-18:00');
+    expect(rows[0].range).toBe(
+      '工作日高峰 周一至周五 09:00-12:00、14:00-18:00',
+    );
   });
 
   it('段间天数不同时逐段标注，不能把周六的时段读成工作日的', () => {
@@ -262,7 +264,7 @@ describe('buildTimeWindowRows', () => {
       ],
     });
     expect(rows.map((r) => r.range)).toEqual([
-      '高峰时段 工作日 09:00-12:00、14:00-18:00',
+      '高峰时段 周一至周五 09:00-12:00、14:00-18:00',
       '空闲时段 除「高峰时段」以外',
     ]);
   });
@@ -294,7 +296,7 @@ describe('buildTimeWindowRows', () => {
       ],
     });
     expect(rows.map((r) => r.range)).toEqual([
-      '高峰时段 工作日 09:00-12:00、14:00-18:00（不含中国大陆节假日）',
+      '高峰时段 周一至周五 09:00-12:00、14:00-18:00（不含中国大陆节假日）',
       '空闲时段 除「高峰时段」以外（含中国大陆节假日）',
     ]);
   });

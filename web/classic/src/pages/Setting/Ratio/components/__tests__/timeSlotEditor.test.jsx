@@ -1,10 +1,7 @@
 import React, { useState } from 'react';
 import { describe, it, expect, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
-import TimeSlotEditor, {
-  DAY_PRESETS,
-  applyDayPresetToSlot,
-} from '../TimeSlotEditor';
+import TimeSlotEditor from '../TimeSlotEditor';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -27,20 +24,24 @@ const Harness = ({ onEmit }) => {
   );
 };
 
-const renderWithSegmentDays = (days, { excludeCNHolidays = false } = {}) =>
+const renderWindow = ({
+  segments,
+  excludeCNHolidays = false,
+  onChange = () => {},
+}) =>
   render(
     <TimeSlotEditor
       value={JSON.stringify({
         windows: {
           peak: {
             label: '高峰时段',
-            segments: [{ start: '09:00', end: '12:00', days }],
+            segments,
             exclude_cn_holidays: excludeCNHolidays || undefined,
           },
         },
         rules: {},
       })}
-      onChange={() => {}}
+      onChange={onChange}
     />,
   );
 
@@ -57,128 +58,75 @@ const openDaySelectOptions = async (...currentLabels) => {
   );
 };
 
-const findPreset = (key) => DAY_PRESETS.find((p) => p.key === key);
-
-describe('TimeSlotEditor 节假日预设', () => {
-  it('新建时段默认不排除节假日，页面不再有节假日复选框', () => {
+describe('TimeSlotEditor 节假日开关', () => {
+  it('新建时段默认不开启，点击复选框写入记录并保留说明文字', () => {
     const onEmit = vi.fn();
     render(<Harness onEmit={onEmit} />);
 
     fireEvent.click(screen.getByText('新建时段').closest('button'));
-    const cfg = JSON.parse(onEmit.mock.calls.at(-1)[0]);
+    let cfg = JSON.parse(onEmit.mock.calls.at(-1)[0]);
     expect(cfg.windows.slot1.exclude_cn_holidays).toBeUndefined();
-    expect(screen.queryByRole('checkbox')).toBeNull();
+    expect(screen.getByText(/调休上班的周末仍按星期判断/)).toBeTruthy();
+
+    const checkbox = screen.getByRole('checkbox', {
+      name: '排除中国大陆节假日',
+    });
+    expect(checkbox).not.toBeChecked();
+
+    fireEvent.click(checkbox);
+    cfg = JSON.parse(onEmit.mock.calls.at(-1)[0]);
+    expect(cfg.windows.slot1.exclude_cn_holidays).toBe(true);
   });
 
-  it('节假日预设给整个时段写入周一至周五，并开启排除标记', () => {
-    const slot = {
-      segments: [
-        { start: '09:00', end: '12:00', days: [] },
-        { start: '14:00', end: '18:00', days: [0, 6] },
-      ],
-      exclude_cn_holidays: false,
-    };
-    const applied = applyDayPresetToSlot(
-      slot,
-      findPreset('weekday_ex_cn_holidays'),
-    );
-    expect(applied.segments.map((s) => s.days)).toEqual([
-      [1, 2, 3, 4, 5],
-      [1, 2, 3, 4, 5],
-    ]);
-    expect(applied.exclude_cn_holidays).toBe(true);
+  it('节假日开关可作用于周末等非周一至周五的日期', () => {
+    const onChange = vi.fn();
+    renderWindow({
+      segments: [{ start: '09:00', end: '18:00', days: [0, 6] }],
+      onChange,
+    });
 
-    const plain = applyDayPresetToSlot(
-      { ...slot, exclude_cn_holidays: true },
-      findPreset('weekday'),
+    fireEvent.click(
+      screen.getByRole('checkbox', { name: '排除中国大陆节假日' }),
     );
-    expect(plain.segments.map((s) => s.days)).toEqual([
-      [1, 2, 3, 4, 5],
-      [1, 2, 3, 4, 5],
-    ]);
-    expect(plain.exclude_cn_holidays).toBe(false);
-  });
-
-  it('单段改选预设只改该段日期，节假日标记随整个时段更新', () => {
-    const slot = {
-      segments: [
-        { start: '09:00', end: '12:00', days: [1, 2, 3, 4, 5] },
-        { start: '14:00', end: '18:00', days: [1, 2, 3] },
-      ],
-      exclude_cn_holidays: true,
-    };
-    const applied = applyDayPresetToSlot(
-      slot,
-      findPreset('weekday_ex_cn_holidays'),
-      1,
-    );
-    expect(applied.segments.map((s) => s.days)).toEqual([
-      [1, 2, 3, 4, 5],
-      [1, 2, 3, 4, 5],
-    ]);
-    expect(applied.exclude_cn_holidays).toBe(true);
-
-    const cleared = applyDayPresetToSlot(slot, findPreset('weekend'), 0);
-    expect(cleared.segments.map((s) => s.days)).toEqual([
-      [0, 6],
-      [1, 2, 3],
-    ]);
-    expect(cleared.exclude_cn_holidays).toBe(false);
+    const cfg = JSON.parse(onChange.mock.calls.at(-1)[0]);
+    expect(cfg.windows.peak.segments[0].days).toEqual([0, 6]);
+    expect(cfg.windows.peak.exclude_cn_holidays).toBe(true);
   });
 });
 
 describe('TimeSlotEditor 生效日选项', () => {
-  it('周一到周五只有一个「周一至周五」选项，不再重复成两个工作日', async () => {
-    renderWithSegmentDays([1, 2, 3, 4, 5]);
+  it('每段生效日下拉只有日期预设，不再包含节假日变体', async () => {
+    renderWindow({
+      segments: [{ start: '09:00', end: '12:00', days: [1, 2, 3, 4, 5] }],
+    });
 
-    const options = await openDaySelectOptions('周一至周五', '工作日');
-    expect(options).toEqual([
-      '每天',
-      '周一至周五',
-      '周一至周五（不含中国大陆节假日）',
-      '周末',
-    ]);
-    expect(options.filter((o) => o === '周一至周五')).toHaveLength(1);
+    const options = await openDaySelectOptions('周一至周五');
+    expect(options).toEqual(['每天', '周一至周五', '周末']);
   });
 
-  it('已有节假日排除配置显示为节假日预设', async () => {
-    renderWithSegmentDays([1, 2, 3, 4, 5], { excludeCNHolidays: true });
+  it('旧配置的节假日排除显示为时段级勾选，日期仍显示为周一至周五', async () => {
+    renderWindow({
+      segments: [{ start: '09:00', end: '12:00', days: [1, 2, 3, 4, 5] }],
+      excludeCNHolidays: true,
+    });
 
-    const options =
-      await openDaySelectOptions('周一至周五（不含中国大陆节假日）');
-    expect(options).toEqual([
-      '每天',
-      '周一至周五',
-      '周一至周五（不含中国大陆节假日）',
-      '周末',
-    ]);
+    expect(
+      screen.getByRole('checkbox', { name: '排除中国大陆节假日' }),
+    ).toBeChecked();
+    const options = await openDaySelectOptions('周一至周五');
+    expect(options).toEqual(['每天', '周一至周五', '周末']);
   });
 
-  it('非预设的生效日仍保留自定义选项', async () => {
-    renderWithSegmentDays([1, 2, 3]);
+  it('旧的节假日排除与自定义日期并存时仍能显示，并保留自定义项', async () => {
+    renderWindow({
+      segments: [{ start: '09:00', end: '12:00', days: [1, 2, 3] }],
+      excludeCNHolidays: true,
+    });
 
+    expect(
+      screen.getByRole('checkbox', { name: '排除中国大陆节假日' }),
+    ).toBeChecked();
     const options = await openDaySelectOptions('周一、周二、周三');
-    expect(options).toEqual([
-      '每天',
-      '周一至周五',
-      '周一至周五（不含中国大陆节假日）',
-      '周末',
-      '周一、周二、周三',
-    ]);
-  });
-
-  it('历史的节假日排除配置与自定义日期并存时仍能显示', async () => {
-    renderWithSegmentDays([1, 2, 3], { excludeCNHolidays: true });
-
-    const options = await openDaySelectOptions(
-      '周一、周二、周三（不含中国大陆节假日）',
-    );
-    expect(options).toEqual([
-      '每天',
-      '周一至周五',
-      '周一至周五（不含中国大陆节假日）',
-      '周末',
-      '周一、周二、周三（不含中国大陆节假日）',
-    ]);
+    expect(options).toEqual(['每天', '周一至周五', '周末', '周一、周二、周三']);
   });
 });
