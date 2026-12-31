@@ -30,6 +30,14 @@ import {
   yesterdayString,
 } from './dateUtils';
 import VolcanoAccountsModal from './components/VolcanoAccountsModal';
+import ConsumptionChartCard from './components/ConsumptionChartCard';
+import ChartConfigModal from './components/ChartConfigModal';
+import {
+  loadChartViewPreference,
+  normalizeChartViewMode,
+  saveChartViewPreference,
+} from './chartConfig';
+import { buildChartRows } from './chartData';
 
 const { Text, Title } = Typography;
 // Semi DatePicker 底层用 date-fns 的 token：YYYY 会抛 RangeError，必须用 yyyy / dd。
@@ -92,6 +100,12 @@ function BossDashboard() {
   const [selectedChannelIds, setSelectedChannelIds] = useState([]);
   const [channelKeyword, setChannelKeyword] = useState('');
   const [volcanoAccountsVisible, setVolcanoAccountsVisible] = useState(false);
+  const [chartConfig, setChartConfig] = useState(null);
+  const [chartSourceOptions, setChartSourceOptions] = useState([]);
+  const [chartConfigLoading, setChartConfigLoading] = useState(true);
+  const [chartConfigError, setChartConfigError] = useState('');
+  const [chartConfigVisible, setChartConfigVisible] = useState(false);
+  const [chartViewMode, setChartViewMode] = useState(loadChartViewPreference);
 
   const loadOverview = useCallback(async (start, end) => {
     const seq = ++requestSeq.current;
@@ -118,6 +132,50 @@ function BossDashboard() {
     const yesterday = yesterdayString();
     loadOverview(yesterday, yesterday);
   }, [loadOverview]);
+
+  const loadChartConfig = useCallback(async () => {
+    setChartConfigLoading(true);
+    setChartConfigError('');
+    try {
+      const res = await API.get('/api/boss-dashboard/chart-config');
+      if (!res.data?.success) {
+        throw new Error(res.data?.message || t('加载图表配置失败'));
+      }
+      const payload = res.data.data || {};
+      setChartConfig({
+        title: payload.title || '',
+        series: Array.isArray(payload.series) ? payload.series : [],
+      });
+      setChartSourceOptions(
+        Array.isArray(payload.source_options) ? payload.source_options : [],
+      );
+    } catch (err) {
+      setChartConfigError(err?.message || t('加载图表配置失败'));
+    } finally {
+      setChartConfigLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    loadChartConfig();
+  }, [loadChartConfig]);
+
+  const handleChartViewChange = (viewMode) => {
+    const nextMode = normalizeChartViewMode(viewMode);
+    setChartViewMode(nextMode);
+    saveChartViewPreference(nextMode);
+  };
+
+  const handleChartConfigSaved = (saved) => {
+    setChartConfig({
+      title: saved.title || '',
+      series: Array.isArray(saved.series) ? saved.series : [],
+    });
+    setChartSourceOptions(
+      Array.isArray(saved.sourceOptions) ? saved.sourceOptions : [],
+    );
+    setChartConfigError('');
+  };
 
   const applyPreset = (days) => {
     const end = todayString();
@@ -409,6 +467,11 @@ function BossDashboard() {
           row.date === serverToday,
       })),
     [dailyRows, volcanoTodayDeferred, serverToday],
+  );
+
+  const chartRows = useMemo(
+    () => buildChartRows(dailyDataSource),
+    [dailyDataSource],
   );
 
   const volcanoColumns = useMemo(
@@ -955,6 +1018,46 @@ function BossDashboard() {
               loading={loading}
             />
           </Card>
+
+          {chartConfigError ? (
+            <Card
+              className='!rounded-xl'
+              title={t('近期token消耗')}
+              bodyStyle={{ padding: 16 }}
+            >
+              <Banner
+                type='danger'
+                closeIcon={null}
+                fullMode={false}
+                description={t('图表配置加载失败：{{message}}', {
+                  message: chartConfigError,
+                })}
+              />
+              <div className='mt-3'>
+                <Button
+                  size='small'
+                  loading={chartConfigLoading}
+                  onClick={loadChartConfig}
+                >
+                  {t('重试')}
+                </Button>
+              </div>
+            </Card>
+          ) : chartConfig ? (
+            <ConsumptionChartCard
+              title={chartConfig.title}
+              series={chartConfig.series}
+              sourceOptions={chartSourceOptions}
+              rows={chartRows}
+              viewMode={chartViewMode}
+              onChangeViewMode={handleChartViewChange}
+              onOpenConfig={() => setChartConfigVisible(true)}
+            />
+          ) : (
+            <Card className='!rounded-xl' bodyStyle={{ padding: 16 }}>
+              <Text type='tertiary'>{t('正在加载图表配置…')}</Text>
+            </Card>
+          )}
         </>
       )}
 
@@ -1074,6 +1177,14 @@ function BossDashboard() {
           </div>
         )}
       </Modal>
+
+      <ChartConfigModal
+        visible={chartConfigVisible}
+        onClose={() => setChartConfigVisible(false)}
+        onSaved={handleChartConfigSaved}
+        rows={chartRows}
+        viewMode={chartViewMode}
+      />
 
       <VolcanoAccountsModal
         visible={volcanoAccountsVisible}

@@ -582,6 +582,8 @@ func SetApiRouter(router *gin.Engine) {
 			bossDashboardRoute.GET("/overview", controller.GetBossDashboardOverview)
 			bossDashboardRoute.GET("/config", controller.GetBossDashboardConfig)
 			bossDashboardRoute.PUT("/config", controller.UpdateBossDashboardConfig)
+			bossDashboardRoute.GET("/chart-config", controller.GetBossDashboardChartConfig)
+			bossDashboardRoute.PUT("/chart-config", controller.UpdateBossDashboardChartConfig)
 		}
 		bossVolcanoRoute := apiRouter.Group("/boss-dashboard/volcano")
 		bossVolcanoRoute.Use(middleware.AdminAuth())

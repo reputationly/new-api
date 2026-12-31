@@ -70,10 +70,17 @@
 
 - 管理员看板页面：日期快捷范围 / 自定义日期、来源汇总、new-api 明细、硅基模型明细、
   火山账户明细、按日消耗、火山渠道名单配置、火山账户管理。
+- 按日消耗下方新增可配置图表：标题与四色显示名称 / 数据源 / 显隐均为全局配置；默认 2D/3D
+  视图切换按浏览器存储，3D 为默认值。3D 使用「日期为 X 轴、数值为 Y 轴、系列为深度轴」的
+  三维分类柱状图，深度顺序固定为超算二期 → 智算三期 → 转售 token → 全量，配置弹窗带实时预览。
+  图表直接复用 overview 的按日数据；硅基未同步、火山 T+1 的日期不画成零值。
 - `GET /api/boss-dashboard/overview?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD`
 - `GET /api/boss-dashboard/config`：返回已选渠道 ID 和渠道选项（只有 id/name/type/status/tag，不返回 Key）。
 - `PUT /api/boss-dashboard/config`：保存火山渠道名单（写到 option
   `boss_dashboard_setting.volcano_channel_ids`）。
+- `GET /api/boss-dashboard/chart-config`：返回图表标题、四色系列配置和统一的数据源枚举。
+- `PUT /api/boss-dashboard/chart-config`：校验并保存图表配置（写到 option
+  `boss_dashboard_setting.chart`）；数据源只接受 `maas`、`silicon`、`volcano`、`total`。
 - `POST /api/boss-dashboard/silicon/ingest`：同步器入库，按日期整日替换，不累加。
 - `GET /api/boss-dashboard/volcano/accounts`、`POST /api/boss-dashboard/volcano/accounts`、
   `PUT /api/boss-dashboard/volcano/accounts/:id`、`DELETE /api/boss-dashboard/volcano/accounts/:id`：

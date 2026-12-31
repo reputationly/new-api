@@ -38,6 +38,8 @@ func TestSetApiRouterRegistersSplitGroups(t *testing.T) {
 		"DELETE /api/platform/overview/keys/:id",
 		"GET /api/boss-dashboard/config",
 		"PUT /api/boss-dashboard/config",
+		"GET /api/boss-dashboard/chart-config",
+		"PUT /api/boss-dashboard/chart-config",
 		"POST /api/boss-dashboard/silicon/ingest",
 		"GET /api/boss-dashboard/volcano/accounts",
 		"POST /api/boss-dashboard/volcano/accounts",
