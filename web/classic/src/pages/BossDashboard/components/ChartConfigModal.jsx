@@ -27,7 +27,7 @@ import {
   toChartConfigPayload,
   validateChartDraft,
 } from '../chartConfig';
-import { formatChartDate } from '../chartData';
+import { buildChartYAxis, formatChartDate } from '../chartData';
 import ConsumptionChart from './ConsumptionChart';
 
 const { Text } = Typography;
@@ -93,13 +93,21 @@ export default function ChartConfigModal({
 
   const previewRows = rows.slice(-PREVIEW_DAY_COUNT);
   const titleLength = Array.from(String(draft.title || '')).length;
+  const previewUnit =
+    previewRows.length > 0
+      ? buildChartYAxis(
+          previewRows,
+          draft.series,
+          viewMode === '3d' ? 1.2 : 1.05,
+        ).unit.suffix
+      : '万';
   const previewRange =
     previewRows.length > 0
       ? `${formatChartDate(previewRows[0].date)}${
           previewRows.length > 1
             ? ` – ${formatChartDate(previewRows[previewRows.length - 1].date)}`
             : ''
-        } · ${t('单位：万 Token')}`
+        } · ${t('单位：{{unit}} Token', { unit: previewUnit })}`
       : '';
 
   const updateTitle = (value) => {

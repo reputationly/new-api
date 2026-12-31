@@ -21,3 +21,13 @@ export const yesterdayString = () => shiftDateString(todayString(), -1);
 
 export const daysAgoString = (days) =>
   shiftDateString(todayString(), -(days - 1));
+
+// 最近 N 天快捷范围不包含今天：以昨天为结束日，向前取连续 N 个自然日。
+export const recentRangeExcludingToday = (days, today = todayString()) => {
+  const count = Math.max(1, Math.trunc(Number(days) || 1));
+  const end = shiftDateString(today, -1);
+  return {
+    start: shiftDateString(end, -(count - 1)),
+    end,
+  };
+};

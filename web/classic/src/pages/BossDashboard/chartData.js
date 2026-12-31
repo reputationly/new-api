@@ -1,6 +1,10 @@
 import formatCompactNumber from './numberUtils';
 
-export const WAN = 10000;
+export const CHART_UNITS = {
+  WAN: { value: 1e4, suffix: '万' },
+  YI: { value: 1e8, suffix: '亿' },
+  WANYI: { value: 1e12, suffix: '万亿' },
+};
 
 const WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 
@@ -23,41 +27,101 @@ export function formatChartDateFull(date) {
   return `${year}年${month}月${day}日 ${getWeekday(date)}`;
 }
 
-export function formatWanValue(value) {
-  return (toNumber(value) / WAN).toFixed(2);
+export function selectChartUnit(maxRawValue) {
+  const max = Number.isFinite(maxRawValue) ? Math.max(0, maxRawValue) : 0;
+  if (max >= CHART_UNITS.WANYI.value) return CHART_UNITS.WANYI;
+  if (max >= CHART_UNITS.YI.value) return CHART_UNITS.YI;
+  return CHART_UNITS.WAN;
 }
 
-export function formatWanTick(value) {
+export function formatChartTick(value, unit = CHART_UNITS.WAN) {
   const n = toNumber(value);
   if (n === 0) return '0';
   const text = n.toFixed(4).replace(/\.?0+$/, '');
-  return `${text}万`;
+  return `${text}${unit.suffix}`;
 }
 
 export function formatTokenCompact(value) {
   return formatCompactNumber(toNumber(value));
 }
 
-// 后端按日数据已经覆盖所选日期。这里只改变顺序与每个数据源的缺失态：
-// 硅基未同步、火山 T+1 未产出时置为 null，图表不把它们画成零消耗。
+// 为表格行补上各来源的完整性与缺失原因。
+// 火山没有启用账户时属于“未配置”，不把缺数算进合计完整性；启用账户后，
+// 只有落在共同完整覆盖区间内的日期才算完整，今天按 T+1 处理。
+export function decorateDailyRowsWithCompleteness(dailyRows, context = {}) {
+  const {
+    serverToday = '',
+    volcanoTodayDeferred = false,
+    volcanoDataStartDate = '',
+    volcanoDataEndDate = '',
+    enabledVolcanoAccountCount = 0,
+  } = context;
+  const hasVolcanoAccounts = enabledVolcanoAccountCount > 0;
+
+  return (dailyRows || []).map((row) => {
+    const siliconMissing = row.siliconSynced === false;
+    const volcanoDeferred = Boolean(
+      volcanoTodayDeferred && serverToday && row.date === serverToday,
+    );
+    const volcanoOutsideCoverage = Boolean(
+      hasVolcanoAccounts &&
+        (!volcanoDataStartDate ||
+          !volcanoDataEndDate ||
+          row.date < volcanoDataStartDate ||
+          row.date > volcanoDataEndDate),
+    );
+    const volcanoMissing = volcanoDeferred || volcanoOutsideCoverage;
+    const totalMissing =
+      siliconMissing || (hasVolcanoAccounts && volcanoMissing);
+    return {
+      ...row,
+      totalTokens: row.newApiTokens + row.siliconTokens + row.volcanoTokens,
+      siliconMissing,
+      volcanoDeferred,
+      volcanoOutsideCoverage,
+      volcanoMissing,
+      volcanoMissingReason: volcanoDeferred
+        ? 't1'
+        : volcanoOutsideCoverage
+          ? 'unsynced'
+          : '',
+      totalMissing,
+    };
+  });
+}
+
+// 后端按日数据已经覆盖所选日期。图表消费的是表格行：
+// 缺失来源为 null；任一启用来源不完整时，“全量”也为 null，不画成偏低的全量柱。
 export function buildChartRows(dailyRows) {
   return [...(dailyRows || [])].reverse().map((row) => {
-    const siliconMissing = row.siliconSynced === false;
-    const volcanoMissing = row.volcanoDeferred === true;
+    const siliconMissing =
+      row.siliconMissing === true || row.siliconSynced === false;
+    const volcanoMissing =
+      row.volcanoMissing === true || row.volcanoDeferred === true;
+    const totalMissing = row.totalMissing === true;
     const totalTokens =
       row.totalTokens === undefined || row.totalTokens === null
         ? toNumber(row.newApiTokens) +
           toNumber(row.siliconTokens) +
           toNumber(row.volcanoTokens)
         : toNumber(row.totalTokens);
+    const volcanoReason =
+      row.volcanoMissingReason ||
+      (row.volcanoDeferred ? 't1' : volcanoMissing ? 'unsynced' : '');
     return {
       date: row.date,
       values: {
         maas: toNumber(row.newApiTokens),
         silicon: siliconMissing ? null : toNumber(row.siliconTokens),
         volcano: volcanoMissing ? null : toNumber(row.volcanoTokens),
-        total: totalTokens,
+        total: totalMissing ? null : totalTokens,
       },
+      missing: {
+        silicon: siliconMissing,
+        volcano: volcanoMissing,
+        total: totalMissing,
+      },
+      missingReasons: volcanoReason ? { volcano: volcanoReason } : {},
     };
   });
 }
@@ -80,10 +144,9 @@ export function getChartMaxValue(rows, seriesList) {
   return maxValue;
 }
 
-// 返回以「万」为单位的 Y 轴范围。3D 和 2D 共用同一组刻度。
-export function buildNiceYAxis(maxValueInWan, targetTicks = 5) {
-  const safeMax =
-    Number.isFinite(maxValueInWan) && maxValueInWan > 0 ? maxValueInWan : 1;
+// 返回所选显示单位下的 Y 轴范围。3D 和 2D 共用同一组刻度。
+export function buildNiceYAxis(maxValue, targetTicks = 5) {
+  const safeMax = Number.isFinite(maxValue) && maxValue > 0 ? maxValue : 1;
   const rawStep = safeMax / targetTicks;
   const magnitude = 10 ** Math.floor(Math.log10(rawStep));
   const normalized = rawStep / magnitude;
@@ -99,8 +162,12 @@ export function buildNiceYAxis(maxValueInWan, targetTicks = 5) {
 }
 
 export function buildChartYAxis(rows, seriesList, headroom = 1) {
-  const maxValue = getChartMaxValue(rows, seriesList) * headroom;
-  return buildNiceYAxis(maxValue / WAN);
+  const maxRawValue = getChartMaxValue(rows, seriesList) * headroom;
+  const unit = selectChartUnit(maxRawValue);
+  return {
+    ...buildNiceYAxis(maxRawValue / unit.value),
+    unit,
+  };
 }
 
 export function getChartCanvasWidth(viewMode, dayCount, preview = false) {

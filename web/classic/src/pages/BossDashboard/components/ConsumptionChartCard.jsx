@@ -3,7 +3,6 @@ import { Button, Card } from '@douyinfe/semi-ui';
 import { SlidersHorizontal } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { CHART_VIEW_3D, CHART_VIEW_MODES } from '../chartConfig';
-import { isChartScrollable } from '../chartData';
 import ConsumptionChart from './ConsumptionChart';
 
 export default function ConsumptionChartCard({
@@ -16,7 +15,9 @@ export default function ConsumptionChartCard({
   onOpenConfig,
 }) {
   const { t } = useTranslation();
-  const scrollable = isChartScrollable(viewMode, rows.length);
+  const hasIncompleteTotals = rows.some(
+    (row) => row.missing?.total === true || row.totalMissing === true,
+  );
 
   return (
     <Card className='!rounded-xl' bodyStyle={{ padding: 0 }}>
@@ -27,7 +28,6 @@ export default function ConsumptionChartCard({
           </h2>
           <p className='mb-0 mt-0.5 text-xs text-semi-color-text-3'>
             {t('随页面日期筛选 · 悬停查看每日数值')}
-            {scrollable ? ` · ${t('左右滑动查看全部日期')}` : ''}
           </p>
         </div>
 
@@ -77,12 +77,21 @@ export default function ConsumptionChartCard({
         />
       </div>
 
-      <div className='px-5 pb-3 text-right text-[11px] leading-5 text-semi-color-text-3 sm:px-6'>
-        {viewMode === CHART_VIEW_3D
-          ? t(
-              '3D 视角用于增强层次感，精确数值请以柱顶标签、悬浮提示和上方表格为准',
-            )
-          : t('精确数值请以悬浮提示和上方表格为准')}
+      <div className='flex flex-wrap items-start justify-between gap-2 px-5 pb-3 text-[11px] leading-5 text-semi-color-text-3 sm:px-6'>
+        {hasIncompleteTotals && (
+          <span style={{ color: 'var(--semi-color-warning)' }}>
+            {t(
+              '部分日期数据不完整：缺数系列与「全量」不绘制，详见上方按日表格。',
+            )}
+          </span>
+        )}
+        <span className='ml-auto text-right'>
+          {viewMode === CHART_VIEW_3D
+            ? t(
+                '3D 视角用于增强层次感，精确数值请以柱顶标签、悬浮提示和上方表格为准',
+              )
+            : t('精确数值请以悬浮提示和上方表格为准')}
+        </span>
       </div>
     </Card>
   );

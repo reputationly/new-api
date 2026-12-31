@@ -25,6 +25,7 @@ import formatCompactNumber from './numberUtils';
 import {
   BEIJING_TIME_ZONE,
   DATE_FORMAT,
+  recentRangeExcludingToday,
   shiftDateString,
   todayString,
   yesterdayString,
@@ -37,7 +38,7 @@ import {
   normalizeChartViewMode,
   saveChartViewPreference,
 } from './chartConfig';
-import { buildChartRows } from './chartData';
+import { buildChartRows, decorateDailyRowsWithCompleteness } from './chartData';
 
 const { Text, Title } = Typography;
 // Semi DatePicker 底层用 date-fns 的 token：YYYY 会抛 RangeError，必须用 yyyy / dd。
@@ -178,8 +179,7 @@ function BossDashboard() {
   };
 
   const applyPreset = (days) => {
-    const end = todayString();
-    const start = shiftDateString(end, -(days - 1));
+    const { start, end } = recentRangeExcludingToday(days);
     setStartDate(start);
     setEndDate(end);
     setActiveRange(days);
@@ -436,21 +436,34 @@ function BossDashboard() {
         title: t('火山引擎 Token'),
         dataIndex: 'volcanoTokens',
         width: 150,
-        render: (value, row) =>
-          row.volcanoDeferred ? '—' : formatCompact(value),
+        render: (value, row) => {
+          if (row.volcanoMissing) {
+            return row.volcanoMissingReason === 't1' ? '—' : t('未同步');
+          }
+          return formatCompact(value);
+        },
       },
       {
         title: t('火山引擎调用'),
         dataIndex: 'volcanoRequests',
         width: 120,
-        render: (value, row) =>
-          row.volcanoDeferred ? '—' : formatNumber(value),
+        render: (value, row) => {
+          if (row.volcanoMissing) {
+            return row.volcanoMissingReason === 't1' ? '—' : t('未同步');
+          }
+          return formatNumber(value);
+        },
       },
       {
         title: t('合计 Token'),
         dataIndex: 'totalTokens',
         width: 150,
-        render: (value) => formatCompact(value),
+        render: (value, row) =>
+          row.totalMissing ? (
+            <Text type='tertiary'>{t('数据不完整')}</Text>
+          ) : (
+            formatCompact(value)
+          ),
       },
     ],
     [t],
@@ -458,15 +471,21 @@ function BossDashboard() {
 
   const dailyDataSource = useMemo(
     () =>
-      dailyRows.map((row) => ({
-        ...row,
-        totalTokens: row.newApiTokens + row.siliconTokens + row.volcanoTokens,
-        volcanoDeferred:
-          volcanoTodayDeferred &&
-          Boolean(serverToday) &&
-          row.date === serverToday,
-      })),
-    [dailyRows, volcanoTodayDeferred, serverToday],
+      decorateDailyRowsWithCompleteness(dailyRows, {
+        serverToday,
+        volcanoTodayDeferred,
+        volcanoDataStartDate,
+        volcanoDataEndDate,
+        enabledVolcanoAccountCount,
+      }),
+    [
+      dailyRows,
+      volcanoTodayDeferred,
+      serverToday,
+      volcanoDataStartDate,
+      volcanoDataEndDate,
+      enabledVolcanoAccountCount,
+    ],
   );
 
   const chartRows = useMemo(
@@ -589,21 +608,21 @@ function BossDashboard() {
               aria-pressed={activeRange === 7}
               onClick={() => applyPreset(7)}
             >
-              {t('近 7 天')}
+              {t('近 7 天（不包含今天）')}
             </Button>
             <Button
               type={activeRange === 30 ? 'primary' : 'tertiary'}
               aria-pressed={activeRange === 30}
               onClick={() => applyPreset(30)}
             >
-              {t('近 30 天')}
+              {t('近 30 天（不包含今天）')}
             </Button>
             <Button
               type={activeRange === 92 ? 'primary' : 'tertiary'}
               aria-pressed={activeRange === 92}
               onClick={() => applyPreset(92)}
             >
-              {t('近 92 天')}
+              {t('近 92 天（不包含今天）')}
             </Button>
             <DatePicker
               type='date'

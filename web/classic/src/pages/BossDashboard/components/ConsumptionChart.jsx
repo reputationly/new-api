@@ -16,14 +16,12 @@ import {
   buildChartYAxis,
   formatChartDate,
   formatChartDateFull,
+  formatChartTick,
   formatTokenCompact,
-  formatWanTick,
-  formatWanValue,
   getChartCanvasHeight,
   getChartCanvasWidth,
   getEnabledSeries,
   isChartScrollable,
-  WAN,
 } from '../chartData';
 
 const CHART_TEXT_SECONDARY = 'var(--semi-color-text-2)';
@@ -31,6 +29,41 @@ const CHART_TEXT_PRIMARY = 'var(--semi-color-text-1)';
 const CHART_BORDER = 'var(--semi-color-border)';
 const CHART_FILL = 'var(--semi-color-fill-0)';
 const CHART_BG = 'var(--semi-color-bg-2)';
+const STICKY_AXIS_WIDTH = 56;
+const THREE_D_X_AXIS_TILT = 10.75;
+
+const THREE_D_MAIN_SCENE = {
+  left: 40,
+  right: 136,
+  top: 16,
+  bottom: 54,
+  depthPitchX: 22,
+  depthPitchY: 27,
+  barWidthRatio: 0.32,
+  rowFrontZ: 0.36,
+  rowThicknessZ: 0.58,
+  yFontSize: 11,
+  xFontSize: 12,
+  yLabelGap: 22,
+};
+
+const THREE_D_PREVIEW_SCENE = {
+  left: 30,
+  right: 6,
+  top: 14,
+  bottom: 28,
+  depthPitchX: 5.2,
+  depthPitchY: 6.3,
+  barWidthRatio: 0.34,
+  rowFrontZ: 0.36,
+  rowThicknessZ: 0.58,
+  yFontSize: 7.2,
+  xFontSize: 8.2,
+  yLabelGap: 5.5,
+};
+
+const TWO_D_MAIN_SCENE = { left: 46, right: 18, top: 18, bottom: 34 };
+const TWO_D_PREVIEW_SCENE = { left: 30, right: 6, top: 12, bottom: 24 };
 
 function hexToRgb(hex) {
   const value = String(hex || '').replace('#', '');
@@ -87,15 +120,69 @@ function getColorMeta(series) {
   return CHART_COLOR_META_BY_KEY[series?.color] || { hex: '#9ca3af' };
 }
 
-function getMissingLabel(source, t) {
+function getMissingLabel(source, reason, t) {
   if (source === 'silicon') return t('未同步');
-  if (source === 'volcano') return t('T+1 暂无数据');
+  if (source === 'volcano') {
+    return reason === 't1' ? t('T+1 暂无数据') : t('未同步');
+  }
+  if (source === 'total') return t('数据不完整');
   return t('暂无数据');
 }
 
 function valueHeight(value, axis, plotHeight) {
   if (value === null || value === undefined) return 0;
-  return Math.max(0, ((Number(value) || 0) / WAN / axis.max) * plotHeight);
+  return Math.max(
+    0,
+    ((Number(value) || 0) / axis.unit.value / axis.max) * plotHeight,
+  );
+}
+
+function getYAxisClearThreshold(viewMode, seriesCount) {
+  if (viewMode === CHART_VIEW_3D) {
+    return (
+      THREE_D_MAIN_SCENE.left +
+      Math.max(1, seriesCount) * THREE_D_MAIN_SCENE.depthPitchX -
+      THREE_D_MAIN_SCENE.yLabelGap
+    );
+  }
+  return TWO_D_MAIN_SCENE.left + 2;
+}
+
+// 横向滚动后，原始 Y 轴会移出视口。这个函数给出固定在视口左侧的刻度位置。
+export function getStickyYAxisTicks({
+  viewMode,
+  dayCount,
+  seriesCount,
+  axis,
+  height,
+  scrollLeft = 0,
+}) {
+  if (viewMode !== CHART_VIEW_3D) {
+    const baselineY = height - TWO_D_MAIN_SCENE.bottom;
+    const plotHeight = baselineY - TWO_D_MAIN_SCENE.top;
+    return axis.ticks.map((tick) => ({
+      tick,
+      y: baselineY - (tick / axis.max) * plotHeight,
+    }));
+  }
+
+  const rowCount = Math.max(1, seriesCount);
+  const floorBaseWidth = Math.max(7, dayCount) * 128;
+  const totalDepthY = rowCount * THREE_D_MAIN_SCENE.depthPitchY;
+  const frontBaseY = height - THREE_D_MAIN_SCENE.bottom;
+  const backBottomLeftY = frontBaseY - totalDepthY;
+  const plotHeight = backBottomLeftY - THREE_D_MAIN_SCENE.top;
+  const backLeftX =
+    THREE_D_MAIN_SCENE.left + rowCount * THREE_D_MAIN_SCENE.depthPitchX;
+  const xAxisSlope = -THREE_D_X_AXIS_TILT / floorBaseWidth;
+  const xBase = Math.min(
+    floorBaseWidth,
+    Math.max(0, scrollLeft + STICKY_AXIS_WIDTH - backLeftX),
+  );
+  return axis.ticks.map((tick) => ({
+    tick,
+    y: backBottomLeftY + xBase * xAxisSlope - (tick / axis.max) * plotHeight,
+  }));
 }
 
 function ChartLegend({ series, sourceOptions, preview, t }) {
@@ -141,37 +228,7 @@ function ThreeDChart({
   svgId,
   t,
 }) {
-  const scene = preview
-    ? {
-        left: 30,
-        right: 6,
-        top: 14,
-        bottom: 28,
-        depthPitchX: 5.2,
-        depthPitchY: 6.3,
-        xAxisSlope: -0.008,
-        barWidthRatio: 0.34,
-        rowFrontZ: 0.36,
-        rowThicknessZ: 0.58,
-        yFontSize: 7.2,
-        xFontSize: 8.2,
-        yLabelGap: 5.5,
-      }
-    : {
-        left: 40,
-        right: 136,
-        top: 16,
-        bottom: 54,
-        depthPitchX: 22,
-        depthPitchY: 27,
-        xAxisSlope: -0.012,
-        barWidthRatio: 0.32,
-        rowFrontZ: 0.36,
-        rowThicknessZ: 0.58,
-        yFontSize: 11,
-        xFontSize: 12,
-        yLabelGap: 22,
-      };
+  const scene = preview ? THREE_D_PREVIEW_SCENE : THREE_D_MAIN_SCENE;
 
   const dayCount = rows.length;
   const rowCount = Math.max(1, series.length);
@@ -180,6 +237,9 @@ function ThreeDChart({
   const floorBaseWidth = preview
     ? width - scene.left - scene.right - totalDepthX
     : Math.max(7, dayCount) * 128;
+  // 长日期范围不能继续按固定斜率无限抬高，否则最近日期柱顶会被画布裁掉。
+  // 7 天布局保持原斜率 -0.012，总抬升量固定为 10.75px。
+  const xAxisSlope = preview ? -0.008 : -THREE_D_X_AXIS_TILT / floorBaseWidth;
   const xPitch = preview ? floorBaseWidth / Math.max(1, dayCount) : 128;
   const contentOffset = preview ? 0 : (floorBaseWidth - dayCount * xPitch) / 2;
   const frontBaseY = height - scene.bottom;
@@ -188,8 +248,8 @@ function ThreeDChart({
   const backLeftX = scene.left + totalDepthX;
   const backRightX = backLeftX + floorBaseWidth;
   const backBottomRightY =
-    frontBaseY + floorBaseWidth * scene.xAxisSlope - totalDepthY;
-  const frontRightY = frontBaseY + floorBaseWidth * scene.xAxisSlope;
+    frontBaseY + floorBaseWidth * xAxisSlope - totalDepthY;
+  const frontRightY = frontBaseY + floorBaseWidth * xAxisSlope;
   const barWidth = xPitch * scene.barWidthRatio;
   const rowThicknessX = scene.rowThicknessZ * scene.depthPitchX;
   const rowThicknessY = scene.rowThicknessZ * scene.depthPitchY;
@@ -202,7 +262,7 @@ function ThreeDChart({
 
   const project = (xBase, z, heightPx = 0) => ({
     x: scene.left + xBase + z * scene.depthPitchX,
-    y: frontBaseY + xBase * scene.xAxisSlope - z * scene.depthPitchY - heightPx,
+    y: frontBaseY + xBase * xAxisSlope - z * scene.depthPitchY - heightPx,
   });
 
   // 先画后排，再画前排，前排柱体才能正确遮挡后排。
@@ -224,9 +284,7 @@ function ThreeDChart({
         scene.left + xCenterBase - barWidth / 2 + zFront * scene.depthPitchX;
       const xRight = xLeft + barWidth;
       const baseY =
-        frontBaseY +
-        xCenterBase * scene.xAxisSlope -
-        zFront * scene.depthPitchY;
+        frontBaseY + xCenterBase * xAxisSlope - zFront * scene.depthPitchY;
       const topY = baseY - barHeight;
       const backTopLeft = project(xCenterBase - barWidth / 2, zBack, barHeight);
       const backTopRight = project(
@@ -285,6 +343,7 @@ function ThreeDChart({
           <text
             key={`label-3d-${item.color}-${day.date}`}
             data-chart-day={dayIndex}
+            data-chart-value-label='3d'
             x={xLeft + barWidth / 2 + rowThicknessX / 2}
             y={backTopLeft.y - 5}
             textAnchor='middle'
@@ -298,7 +357,7 @@ function ThreeDChart({
             strokeLinejoin='round'
             style={{ fill: CHART_TEXT_PRIMARY }}
           >
-            {formatWanValue(rawValue)}
+            {formatTokenCompact(rawValue)}
           </text>,
         );
       }
@@ -333,9 +392,10 @@ function ThreeDChart({
       </defs>
 
       <polygon
+        data-chart-backwall='true'
         points={toPoints([
           [backLeftX, scene.top],
-          [backRightX, scene.top + floorBaseWidth * scene.xAxisSlope],
+          [backRightX, scene.top + floorBaseWidth * xAxisSlope],
           [backRightX, backBottomRightY],
           [backLeftX, backBottomLeftY],
         ])}
@@ -344,6 +404,7 @@ function ThreeDChart({
         strokeWidth={1}
       />
       <polygon
+        data-chart-floor='true'
         points={toPoints([
           [scene.left, frontBaseY],
           [scene.left + floorBaseWidth, frontRightY],
@@ -357,7 +418,7 @@ function ThreeDChart({
 
       {axis.ticks.map((tick) => {
         const yLeft = backBottomLeftY - (tick / axis.max) * plotHeight;
-        const yRight = yLeft + floorBaseWidth * scene.xAxisSlope;
+        const yRight = yLeft + floorBaseWidth * xAxisSlope;
         return (
           <g key={`tick-${tick}`}>
             <line
@@ -365,7 +426,7 @@ function ThreeDChart({
               y1={yLeft}
               x2={backRightX}
               y2={yRight}
-              stroke={tick === 0 ? CHART_BORDER : CHART_BORDER}
+              stroke={CHART_BORDER}
               strokeOpacity={tick === 0 ? 1 : 0.7}
               strokeWidth={1}
               pointerEvents='none'
@@ -378,7 +439,7 @@ function ThreeDChart({
               fontFamily='inherit'
               style={{ fill: CHART_TEXT_SECONDARY }}
             >
-              {formatWanTick(tick)}
+              {formatChartTick(tick, axis.unit)}
             </text>
           </g>
         );
@@ -418,7 +479,7 @@ function ThreeDChart({
             scene.left + floorBaseWidth + 12 + zCenter * scene.depthPitchX;
           const labelY =
             frontBaseY +
-            floorBaseWidth * scene.xAxisSlope -
+            floorBaseWidth * xAxisSlope -
             zCenter * scene.depthPitchY +
             4;
           return (
@@ -449,9 +510,7 @@ function ThreeDChart({
 }
 
 function TwoDChart({ rows, series, axis, width, height, preview, t }) {
-  const scene = preview
-    ? { left: 30, right: 6, top: 12, bottom: 24 }
-    : { left: 46, right: 18, top: 18, bottom: 34 };
+  const scene = preview ? TWO_D_PREVIEW_SCENE : TWO_D_MAIN_SCENE;
   const dayCount = rows.length;
   const plotLeft = scene.left;
   const plotRight = width - scene.right;
@@ -515,7 +574,7 @@ function TwoDChart({ rows, series, axis, width, height, preview, t }) {
               fontFamily='inherit'
               style={{ fill: CHART_TEXT_SECONDARY }}
             >
-              {formatWanTick(tick)}
+              {formatChartTick(tick, axis.unit)}
             </text>
           </g>
         );
@@ -551,6 +610,7 @@ function TwoDChart({ rows, series, axis, width, height, preview, t }) {
                   {showValueLabels && (
                     <text
                       data-chart-day={dayIndex}
+                      data-chart-value-label='2d'
                       x={x + barWidth / 2}
                       y={y - 5}
                       textAnchor='middle'
@@ -564,7 +624,7 @@ function TwoDChart({ rows, series, axis, width, height, preview, t }) {
                       strokeLinejoin='round'
                       style={{ fill: CHART_TEXT_PRIMARY }}
                     >
-                      {formatWanValue(rawValue)}
+                      {formatTokenCompact(rawValue)}
                     </text>
                   )}
                 </g>
@@ -598,9 +658,12 @@ export default function ConsumptionChart({
   const { t } = useTranslation();
   const interactive = !preview;
   const [tooltip, setTooltip] = useState(null);
+  const [overflow, setOverflow] = useState(false);
+  const [scrollLeft, setScrollLeft] = useState(0);
   const wrapRef = useRef(null);
   const tooltipRef = useRef(null);
   const scrollerRef = useRef(null);
+  const previousOverflowRef = useRef(false);
   const svgId = useId().replace(/[^a-zA-Z0-9_-]/g, '') || 'chart';
   const visibleSeries = useMemo(() => getEnabledSeries(series), [series]);
   const allSeries = useMemo(() => series || [], [series]);
@@ -611,14 +674,44 @@ export default function ConsumptionChart({
   );
   const width = getChartCanvasWidth(viewMode, rows.length, preview);
   const height = getChartCanvasHeight(viewMode, preview);
-  const scrollable = !preview && isChartScrollable(viewMode, rows.length);
+  const needsScrollableWidth =
+    !preview && isChartScrollable(viewMode, rows.length);
 
   useEffect(() => {
     setTooltip(null);
-    if (!scrollable || !scrollerRef.current) return;
-    // 日期很多时默认停在最近日期，用户向左滑可看更早数据。
-    scrollerRef.current.scrollLeft = scrollerRef.current.scrollWidth;
-  }, [rows, viewMode, scrollable, preview]);
+    const el = scrollerRef.current;
+    if (!el || preview) {
+      setOverflow(false);
+      setScrollLeft(0);
+      previousOverflowRef.current = false;
+      return;
+    }
+    const hasOverflow = el.scrollWidth > el.clientWidth + 1;
+    setOverflow(hasOverflow);
+    // 日期很多且实际发生溢出时，默认停在最近日期。
+    if (hasOverflow) {
+      el.scrollLeft = el.scrollWidth;
+    }
+    setScrollLeft(el.scrollLeft);
+    previousOverflowRef.current = hasOverflow;
+  }, [rows, viewMode, preview]);
+
+  useEffect(() => {
+    if (preview || typeof ResizeObserver === 'undefined') return undefined;
+    const el = scrollerRef.current;
+    if (!el) return undefined;
+    const observer = new ResizeObserver(() => {
+      const hasOverflow = el.scrollWidth > el.clientWidth + 1;
+      setOverflow(hasOverflow);
+      if (hasOverflow && !previousOverflowRef.current) {
+        el.scrollLeft = el.scrollWidth;
+      }
+      setScrollLeft(el.scrollLeft);
+      previousOverflowRef.current = hasOverflow;
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [preview, viewMode, rows.length]);
 
   useLayoutEffect(() => {
     if (!tooltip || preview || !tooltipRef.current || !wrapRef.current) return;
@@ -689,6 +782,14 @@ export default function ConsumptionChart({
     });
   };
 
+  const handleScroll = () => {
+    if (!interactive) return;
+    setTooltip(null);
+    if (scrollerRef.current) {
+      setScrollLeft(scrollerRef.current.scrollLeft);
+    }
+  };
+
   const hasRows = rows.length > 0;
   const hasVisibleSeries = visibleSeries.length > 0;
   const emptyMessage = !hasVisibleSeries
@@ -697,6 +798,27 @@ export default function ConsumptionChart({
   const emptyMinHeight = preview ? 120 : viewMode === CHART_VIEW_3D ? 260 : 210;
 
   const tooltipDay = tooltip ? rows[tooltip.dayIndex] : null;
+  const showScrollHint = interactive && overflow;
+  const showStickyAxis =
+    interactive &&
+    overflow &&
+    scrollLeft >= getYAxisClearThreshold(viewMode, allSeries.length);
+  const stickyTicks = showStickyAxis
+    ? getStickyYAxisTicks({
+        viewMode,
+        dayCount: rows.length,
+        seriesCount: allSeries.length,
+        axis,
+        height,
+        scrollLeft,
+      })
+    : [];
+  const stickyBackgroundHeight =
+    height -
+    (viewMode === CHART_VIEW_3D
+      ? THREE_D_MAIN_SCENE.bottom
+      : TWO_D_MAIN_SCENE.bottom) +
+    14;
 
   return (
     <div className={`flex flex-col ${preview ? 'gap-2' : 'gap-3'}`}>
@@ -706,19 +828,25 @@ export default function ConsumptionChart({
         preview={preview}
         t={t}
       />
+      {showScrollHint && (
+        <div className='-mt-1 text-right text-[11px] leading-4 text-semi-color-text-3'>
+          {t('左右滑动查看全部日期')}
+        </div>
+      )}
 
       <div ref={wrapRef} className='relative'>
         {hasRows && hasVisibleSeries ? (
           <div
             ref={scrollerRef}
-            className={scrollable ? 'overflow-x-auto pb-1' : ''}
+            className={interactive ? 'overflow-x-auto pb-1' : ''}
             onMouseMove={interactive ? handleMouseMove : undefined}
             onMouseLeave={interactive ? () => setTooltip(null) : undefined}
-            onScroll={interactive ? () => setTooltip(null) : undefined}
+            onScroll={interactive ? handleScroll : undefined}
           >
             <div
               style={{
-                width: scrollable ? `${width}px` : '100%',
+                width: '100%',
+                minWidth: needsScrollableWidth ? `${width}px` : undefined,
               }}
             >
               {viewMode === CHART_VIEW_3D ? (
@@ -755,6 +883,34 @@ export default function ConsumptionChart({
           </div>
         )}
 
+        {showStickyAxis && (
+          <div
+            aria-hidden='true'
+            data-chart-sticky-axis='true'
+            className='pointer-events-none absolute left-0 top-0 z-10'
+            style={{ width: STICKY_AXIS_WIDTH, height }}
+          >
+            <div
+              className='absolute left-0 top-0'
+              style={{
+                width: STICKY_AXIS_WIDTH,
+                height: stickyBackgroundHeight,
+                background:
+                  'linear-gradient(to right, var(--semi-color-bg-2) 0%, var(--semi-color-bg-2) 84%, transparent 100%)',
+              }}
+            />
+            {stickyTicks.map(({ tick, y }) => (
+              <span
+                key={`sticky-tick-${tick}`}
+                className='absolute left-0 w-[46px] text-right text-[11px] leading-none text-semi-color-text-3'
+                style={{ top: `${y}px`, transform: 'translateY(-50%)' }}
+              >
+                {formatChartTick(tick, axis.unit)}
+              </span>
+            ))}
+          </div>
+        )}
+
         {!preview && tooltip && tooltipDay && (
           <div
             ref={tooltipRef}
@@ -784,7 +940,11 @@ export default function ConsumptionChart({
                   </span>
                   <span className='font-medium text-semi-color-text-0'>
                     {missing
-                      ? getMissingLabel(item.source, t)
+                      ? getMissingLabel(
+                          item.source,
+                          tooltipDay.missingReasons?.[item.source],
+                          t,
+                        )
                       : formatTokenCompact(rawValue)}
                   </span>
                 </div>

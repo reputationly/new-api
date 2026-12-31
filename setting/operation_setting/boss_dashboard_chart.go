@@ -71,15 +71,6 @@ func IsBossDashboardChartSource(value string) bool {
 	return false
 }
 
-func BossDashboardChartSourceLabel(value string) string {
-	for _, option := range bossDashboardChartSourceOptions {
-		if option.Value == value {
-			return option.Label
-		}
-	}
-	return ""
-}
-
 func cloneBossDashboardChartSeries(in []BossDashboardChartSeries) []BossDashboardChartSeries {
 	out := make([]BossDashboardChartSeries, len(in))
 	copy(out, in)
