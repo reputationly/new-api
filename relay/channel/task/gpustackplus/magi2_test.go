@@ -152,23 +152,27 @@ func TestBuildMagi2RejectsUnsupportedTaskTypes(t *testing.T) {
 
 func TestMagi2SizeResolution(t *testing.T) {
 	cases := []struct {
-		name string
-		req  relaycommon.TaskSubmitReq
-		want string
-		err  bool
+		name     string
+		req      relaycommon.TaskSubmitReq
+		taskType string
+		want     string
+		err      bool
 	}{
-		{"default", relaycommon.TaskSubmitReq{}, "1280x720", false},
-		{"720p 9:16", relaycommon.TaskSubmitReq{Metadata: map[string]any{"resolution": "720p", "ratio": "9:16"}}, "720x1280", false},
-		{"540p 21:9", relaycommon.TaskSubmitReq{Metadata: map[string]any{"resolution": "540p", "ratio": "21:9"}}, "1120x480", false},
-		{"exact size", relaycommon.TaskSubmitReq{Size: "960x960"}, "960x960", false},
-		{"tier token + ratio", relaycommon.TaskSubmitReq{Size: "720P", Metadata: map[string]any{"ratio": "1:1"}}, "960x960", false},
-		{"resolution 1080p", relaycommon.TaskSubmitReq{Metadata: map[string]any{"resolution": "1080p"}}, "", true},
-		{"ratio adaptive", relaycommon.TaskSubmitReq{Metadata: map[string]any{"ratio": "adaptive"}}, "", true},
-		{"size 1920x1080", relaycommon.TaskSubmitReq{Size: "1920x1080"}, "", true},
+		{"default", relaycommon.TaskSubmitReq{}, "", "1280x720", false},
+		{"720p 9:16", relaycommon.TaskSubmitReq{Metadata: map[string]any{"resolution": "720p", "ratio": "9:16"}}, "", "720x1280", false},
+		{"540p 21:9", relaycommon.TaskSubmitReq{Metadata: map[string]any{"resolution": "540p", "ratio": "21:9"}}, "", "1120x480", false},
+		{"exact size", relaycommon.TaskSubmitReq{Size: "960x960"}, "", "960x960", false},
+		{"tier token + ratio", relaycommon.TaskSubmitReq{Size: "720P", Metadata: map[string]any{"ratio": "1:1"}}, "", "960x960", false},
+		{"i2v source aspect portrait", relaycommon.TaskSubmitReq{Size: "720P", Metadata: map[string]any{"source_aspect_ratio": 720.0 / 1280.0}}, "i2v", "720x1280", false},
+		{"i2v source aspect square", relaycommon.TaskSubmitReq{Size: "720P", Metadata: map[string]any{"source_aspect_ratio": 1.02}}, "i2v", "960x960", false},
+		{"i2v source aspect ignored for non-i2v", relaycommon.TaskSubmitReq{Size: "720P", Metadata: map[string]any{"source_aspect_ratio": 720.0 / 1280.0}}, "t2v", "1280x720", false},
+		{"resolution 1080p", relaycommon.TaskSubmitReq{Metadata: map[string]any{"resolution": "1080p"}}, "", "", true},
+		{"ratio adaptive", relaycommon.TaskSubmitReq{Metadata: map[string]any{"ratio": "adaptive"}}, "", "", true},
+		{"size 1920x1080", relaycommon.TaskSubmitReq{Size: "1920x1080"}, "", "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := resolveMagi2Size(&tc.req)
+			got, err := resolveMagi2Size(&tc.req, tc.taskType)
 			if tc.err {
 				require.Error(t, err)
 				return

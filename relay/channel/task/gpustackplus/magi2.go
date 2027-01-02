@@ -43,7 +43,7 @@ func buildMagi2RequestBody(
 	if err != nil {
 		return nil, localBadRequest(err)
 	}
-	size, err := resolveMagi2Size(req)
+	size, err := resolveMagi2Size(req, taskType)
 	if err != nil {
 		return nil, localBadRequest(err)
 	}
@@ -120,11 +120,21 @@ func inferMagi2TaskType(req *relaycommon.TaskSubmitReq) (string, error) {
 // 对客官方协议用 resolution + ratio；OpenAI 风格 /v1/videos 也可直接给精确像素或
 // 档位词。引擎只接受 540p/720p × 六档比例对应的固定画布，不能把 720P 这样的档位词
 // 或官方 1080p 原样发给引擎。
-func resolveMagi2Size(req *relaycommon.TaskSubmitReq) (string, error) {
+func resolveMagi2Size(req *relaycommon.TaskSubmitReq, taskType string) (string, error) {
 	resolutionStr := strings.TrimSpace(metadataString(req.Metadata, "resolution"))
 	ratioStr := strings.TrimSpace(metadataString(req.Metadata, "ratio"))
 	if ratioStr == "" {
 		ratioStr = strings.TrimSpace(metadataString(req.Metadata, "aspect_ratio"))
+	}
+	// 体验区关键帧（task_type=i2v）的“跟随上传素材”：前端会下发输入图的
+	// source_aspect_ratio；这里吸附到引擎支持的六档比例，避免竖图被缺省成 16:9。
+	// 显式选了比例时前端会下发 metadata.ratio，上面的分支已经拿到，不会走这里。
+	if ratioStr == "" && taskType == "i2v" {
+		if aspect, ok := magi2MetadataFloat(req.Metadata, "source_aspect_ratio"); ok {
+			if ratio, ok := common.Magi2NearestRatio(aspect); ok {
+				ratioStr = ratio
+			}
+		}
 	}
 	sizeStr := strings.TrimSpace(req.Size)
 
@@ -355,6 +365,30 @@ func magi2MetadataInt(md map[string]any, key string) (value int64, present bool,
 	default:
 		return 0, true, fmt.Errorf("%s must be an integer", key)
 	}
+}
+
+// magi2MetadataFloat 读取浮点 metadata。source_aspect_ratio 由体验区前端按图片
+// 真实宽高比计算后下发（number），兼容字符串形态，避免 JSON 解码类型差异导致丢失。
+func magi2MetadataFloat(md map[string]any, key string) (float64, bool) {
+	if md == nil {
+		return 0, false
+	}
+	switch v := md[key].(type) {
+	case float64:
+		return v, true
+	case float32:
+		return float64(v), true
+	case int:
+		return float64(v), true
+	case int64:
+		return float64(v), true
+	case string:
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err == nil {
+			return f, true
+		}
+	}
+	return 0, false
 }
 
 func magi2NonEmpty(v any) bool {

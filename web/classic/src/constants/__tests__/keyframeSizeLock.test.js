@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   VIDEO_ENGINE_LTX25,
   VIDEO_ENGINE_MINIMAX_H3,
+  VIDEO_ENGINE_MAGI2,
   VIDEO_ENGINES_GATEWAY_CANVAS,
   getTabFieldLock,
   tabHasField,
@@ -64,6 +65,12 @@ describe('关键帧 sizes 锁定', () => {
   // 两边判据分叉的后果是静默的：管理端显示解锁、体验区仍按锁定值发。
   it('引擎族比较前 lower+trim，与后端同口径', () => {
     expect(getTabFieldLock('video', 'flf2v', 'sizes', '  LTX-2.5 ')).toBeNull();
+  });
+
+  it('MAGI-2 也豁免这把锁，关键帧按模型配置的 720P 档位发', () => {
+    expect(
+      getTabFieldLock('video', 'flf2v', 'sizes', VIDEO_ENGINE_MAGI2),
+    ).toBeNull();
   });
 
   // 锁定值只有在 sizes 仍是该 tab 的字段时才有用：字段被摘掉的话 sendsSize 变 false，
@@ -155,12 +162,9 @@ describe('1080P 超分档基于锁定的 768P 起步', () => {
   };
 
   it('起步档命中锁定值时产出 1080P 超分档', () => {
-    const choices = buildVideoSizeChoices(
-      cfgWithRule,
-      'h3',
-      lockedSizes,
-      ['seedvr2'],
-    );
+    const choices = buildVideoSizeChoices(cfgWithRule, 'h3', lockedSizes, [
+      'seedvr2',
+    ]);
     expect(choices.map((c) => c.value)).toEqual(['768P', '1080P']);
     const up = choices.find((c) => c.value === '1080P');
     expect(up.isUpscale).toBe(true);
@@ -179,12 +183,9 @@ describe('1080P 超分档基于锁定的 768P 起步', () => {
         },
       },
     };
-    const choices = buildVideoSizeChoices(
-      badRule,
-      'h3',
-      lockedSizes,
-      ['seedvr2'],
-    );
+    const choices = buildVideoSizeChoices(badRule, 'h3', lockedSizes, [
+      'seedvr2',
+    ]);
     expect(choices.map((c) => c.value)).toEqual(['768P']);
   });
 

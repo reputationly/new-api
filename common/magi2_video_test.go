@@ -1,6 +1,9 @@
 package common
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestMagi2SizeTableMatchesEngine(t *testing.T) {
 	want := map[string]map[string]string{
@@ -39,6 +42,33 @@ func TestMagi2RatioAndResolutionNormalization(t *testing.T) {
 	}
 	if _, ok := NormalizeMagi2Ratio("adaptive"); ok {
 		t.Fatal("adaptive must be rejected")
+	}
+}
+
+func TestMagi2NearestRatio(t *testing.T) {
+	cases := []struct {
+		name   string
+		aspect float64
+		want   string
+	}{
+		{"landscape", 1280.0 / 720.0, "16:9"},
+		{"portrait", 720.0 / 1280.0, "9:16"},
+		{"almost square", 1.05, "1:1"},
+		{"four three", 1.33, "4:3"},
+		{"three four", 0.75, "3:4"},
+		{"ultrawide", 2.3, "21:9"},
+		{"slightly portrait", 0.58, "9:16"},
+	}
+	for _, tc := range cases {
+		got, ok := Magi2NearestRatio(tc.aspect)
+		if !ok || got != tc.want {
+			t.Fatalf("Magi2NearestRatio(%v) = %q,%v; want %q", tc.aspect, got, ok, tc.want)
+		}
+	}
+	for _, bad := range []float64{0, -1, math.NaN(), math.Inf(1)} {
+		if _, ok := Magi2NearestRatio(bad); ok {
+			t.Fatalf("Magi2NearestRatio(%v) should fail", bad)
+		}
 	}
 }
 

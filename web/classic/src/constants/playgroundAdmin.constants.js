@@ -174,7 +174,12 @@ export const VIDEO_ENGINE_MAGI2 = 'magi-2';
 //
 // ⚠️ 判据必须是这张显式名单，不能写成「非 H3」：那样每接入一个新的自建引擎都会被默认
 // 归进这一类，而这一类的错是「画幅静默不对」。名单外的引擎维持原行为。
-export const VIDEO_ENGINES_GATEWAY_CANVAS = [VIDEO_ENGINE_LTX25];
+// MAGI-2 同样由网关按 resolution/ratio 合成精确画布（common/magi2_video.go 的尺寸表），
+// 关键帧首帧也必须走“下发比例”这条路，否则比例会被静默丢弃或缺省成 16:9。
+export const VIDEO_ENGINES_GATEWAY_CANVAS = [
+  VIDEO_ENGINE_LTX25,
+  VIDEO_ENGINE_MAGI2,
+];
 
 export const VIDEO_ENGINE_OPTIONS_INLINE = [
   {
@@ -472,7 +477,9 @@ export const PLAYGROUND_CATEGORIES = [
             // 覆盖后居中裁剪去适配画布），不是按图推画布。锁不解，它的关键帧会拿到
             // '768P' 这个档位词发给引擎——而清档位词的 h3DropResolutionToken 是 H3 专属的
             // （minimax_h3.go），LTX 这条路上没有，引擎收到非 WIDTHxHEIGHT 的 size 直接报错。
-            exemptEngines: [VIDEO_ENGINE_LTX25],
+            // MAGI-2 同样必须豁免：它认网关下发的精确 size，关键帧首帧也要按所选比例
+            // 合成画布；比例由 VIDEO_ENGINES_GATEWAY_CANVAS 那条路下发。
+            exemptEngines: [VIDEO_ENGINE_LTX25, VIDEO_ENGINE_MAGI2],
           },
         },
         promptOptimize: true,

@@ -2,6 +2,7 @@ package common
 
 import (
 	"fmt"
+	"math"
 	"strings"
 )
 
@@ -51,6 +52,15 @@ var magi2SizesByResolution = map[string]map[string]string{
 var magi2ResolutionList = []string{"540p", "720p"}
 var magi2RatioList = []string{"16:9", "9:16", "4:3", "3:4", "1:1", "21:9"}
 
+var magi2RatioAspects = map[string]float64{
+	"16:9": 16.0 / 9.0,
+	"9:16": 9.0 / 16.0,
+	"4:3":  4.0 / 3.0,
+	"3:4":  3.0 / 4.0,
+	"1:1":  1,
+	"21:9": 21.0 / 9.0,
+}
+
 // Magi2SupportedResolutions 返回错误提示用的稳定顺序列表。
 func Magi2SupportedResolutions() []string {
 	return append([]string(nil), magi2ResolutionList...)
@@ -81,6 +91,28 @@ func NormalizeMagi2Ratio(raw string) (string, bool) {
 		return v, true
 	}
 	return "", false
+}
+
+// Magi2NearestRatio 把输入图/视频的宽高比（width/height）吸附到引擎支持的六档比例。
+// 用于体验区关键帧的「跟随上传素材」：前端把 source_aspect_ratio 下发到 metadata，
+// 这里按对数距离选最接近的一档，避免竖图在无比例参数时被默认成 16:9。
+func Magi2NearestRatio(sourceAspect float64) (string, bool) {
+	if math.IsNaN(sourceAspect) || math.IsInf(sourceAspect, 0) || sourceAspect <= 0 {
+		return "", false
+	}
+	best := ""
+	bestDist := math.Inf(1)
+	for _, ratio := range magi2RatioList {
+		target := magi2RatioAspects[ratio]
+		if target <= 0 {
+			continue
+		}
+		dist := math.Abs(math.Log(sourceAspect / target))
+		if dist < bestDist {
+			best, bestDist = ratio, dist
+		}
+	}
+	return best, best != ""
 }
 
 // Magi2SizeFor 把分辨率档位 + 宽高比换成引擎接受的精确像素。
