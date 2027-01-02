@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   getDefaultStepsForVideoModel,
+  videoModelSupportsSteps,
   VIDEO_STEPS_MODES,
   parseVideoModelConfig,
   aspectRatioToShape,
@@ -36,6 +37,30 @@ describe('getDefaultStepsForVideoModel', () => {
     });
     const norm = parseVideoModelConfig(raw);
     expect(getDefaultStepsForVideoModel(norm, 'video-h3-turbo8')).toBe(8);
+  });
+});
+
+describe('videoModelSupportsSteps', () => {
+  const cfg = {
+    models: {
+      'magi-2-lite': { engine: 'magi-2' },
+      'video-h3': { engine: 'minimax-h3' },
+      'legacy-wan': {},
+    },
+  };
+
+  it('固定步数引擎 MAGI-2 不展示、不下发采样步数', () => {
+    expect(videoModelSupportsSteps(cfg, 'magi-2-lite', 'text2video')).toBe(
+      false,
+    );
+    expect(videoModelSupportsSteps(cfg, 'magi-2-lite', 'r2va')).toBe(false);
+  });
+
+  it('其他引擎继续按玩法和步数能力判断', () => {
+    expect(videoModelSupportsSteps(cfg, 'video-h3', 'text2video')).toBe(true);
+    expect(videoModelSupportsSteps(cfg, 'video-h3', 'r2va')).toBe(true);
+    expect(videoModelSupportsSteps(cfg, 'video-h3', 'image2video')).toBe(false);
+    expect(videoModelSupportsSteps(cfg, 'legacy-wan', 'text2video')).toBe(true);
   });
 });
 

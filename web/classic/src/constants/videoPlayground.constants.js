@@ -2,6 +2,7 @@
 
 import {
   VIDEO_ENGINE_MINIMAX_H3,
+  VIDEO_ENGINE_MAGI2,
   normalizeModelNote,
   normalizeModelOptimizePrompt,
   tabScopedValue,
@@ -1080,6 +1081,15 @@ export const getDefaultStepsForVideoModel = (config, model) => {
   const v = config?.models?.[model]?.defaultSteps;
   return typeof v === 'number' && v > 0 ? v : null;
 };
+
+// 体验区是否展示并下发采样步数。
+//
+// 除玩法白名单外还要排除**固定步数引擎**：MAGI-2 镜像内部固定 8 步并自带
+// 12.5→25fps 插帧，适配器不读 num_inference_steps。若仍画出“采样步数”输入框，
+// 用户会以为能调画质/耗时，实际输入被静默丢弃。故这类引擎既不展示也不下发。
+export const videoModelSupportsSteps = (config, model, mode) =>
+  VIDEO_STEPS_MODES.includes(mode) &&
+  getEngineForVideoModel(config, model) !== VIDEO_ENGINE_MAGI2;
 
 // 超分倍率:配在**超分模型自己那一行**的模型级字段里(见 playgroundAdmin 的
 // PLAYGROUND_MODEL_LEVEL_FIELDS.srRatio),未配回落到 VIDEO_SR_RATIO_UNCAPPED。

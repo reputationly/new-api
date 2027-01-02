@@ -70,7 +70,7 @@ import {
   getMaxAudioSecForModel,
   getEngineForVideoModel,
   getDefaultStepsForVideoModel,
-  VIDEO_STEPS_MODES,
+  videoModelSupportsSteps,
   getMaxRefImagesForModel,
   getMaxRefVideosForModel,
   getRefVideoMaxMBForModel,
@@ -353,7 +353,6 @@ export const useVideoGeneration = ({
   // 不走 tabHasField:那个读的是运营在每个 tab 上配的字段(sizes/aspectRatios 之类),
   // 而步数是**模型级**的(defaultSteps 与 engine 同层,管理页上就没有 tab 维度),
   // 借它判会得出「运营没配过这个 tab 的 sizes,步数框也跟着消失」这种毫无关系的联动。
-  const sendsSteps = VIDEO_STEPS_MODES.includes(mode);
   const taskType = modeMeta(mode).taskType; // s2v/sr 显式下发;vace(Bernini)按输入分流(见 isVACE 提交块),其余靠模型名推断
   const pageCapability = modeMeta(mode).capability;
   const storageKey = storageKeyFor(mode);
@@ -570,6 +569,10 @@ export const useVideoGeneration = ({
   // handleInputChange 的依赖必须保持为空(它被下游当稳定引用用),所以走 ref 读配置。
   const videoConfigRef = useRef(videoConfig);
   videoConfigRef.current = videoConfig;
+  // 采样步数闸:玩法白名单 + 引擎能力。固定步数引擎(MAGI-2)内部固定 8 步并自带
+  // 12.5→25fps 插帧,不展示步数框、也不下发 num_inference_steps,避免误导用户。
+  // 步数为模型级(defaultSteps 与 engine 同层),不用 tabHasField。
+  const sendsSteps = videoModelSupportsSteps(videoConfig, inputs.model, mode);
 
   // 关键帧 tab 的三态(判据见 keyframeModeOf:先读运营声明,再退回名字):
   //   'flf2v' 尾帧必填 | 'i2v' 尾帧不可传 | 'auto' 两槽都可选、至少填一个
