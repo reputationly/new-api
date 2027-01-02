@@ -224,7 +224,13 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 			fmt.Errorf("媒体存储未启用，暂无法对外提供成品 URL，请联系管理员"),
 			"media_storage_disabled", http.StatusServiceUnavailable)
 	}
-	if taskErr := relaycommon.ValidateBasicTaskRequest(c, info, taskActionOf(c)); taskErr != nil {
+	var validateOpts []relaycommon.TaskValidateOption
+	// MAGI-2 官方协议允许“只有首帧/参考素材、不写提示词”的请求；其他自建模型保持原校验。
+	// 公开名在渠道映射前已知，video 引擎族按公开名读取（与后续配置查找同源）。
+	if common.IsMagi2Engine(info.OriginModelName, info.UpstreamModelName) {
+		validateOpts = append(validateOpts, relaycommon.PromptOptionalWithMedia())
+	}
+	if taskErr := relaycommon.ValidateBasicTaskRequest(c, info, taskActionOf(c), validateOpts...); taskErr != nil {
 		return taskErr
 	}
 	// 若超管为该模型配置了时长白名单(系统设置→视频模型配置),按配置校验;未配置则
@@ -319,6 +325,11 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	resolvedTaskType, err := taskTypeOfRequest(&req, modelName, req.Model, info.OriginModelName)
 	if err != nil {
 		return nil, err
+	}
+	// MAGI-2 的协议字段翻译/能力门全部收在 magi2.go；这里必须在通用 H3/Wan 整形
+	// （target_video_length 等）之前分流，避免把 wan 的帧数约定发给 MAGI-2。
+	if common.VideoEngineFamilyForModel(req.Model, info.OriginModelName, modelName) == common.VideoEngineMagi2 {
+		return buildMagi2RequestBody(c, info, &req, resolvedTaskType, modelName)
 	}
 	allowedDurations, _ := common.VideoDurationsAllowedForModel(
 		resolvedTaskType, req.Model, info.OriginModelName)
@@ -1030,6 +1041,11 @@ func taskTypeOfRequest(req *relaycommon.TaskSubmitReq, inferName string, configN
 	// 否则两处会按不同的 task_type 判。
 	if v, ok := req.Metadata["image_mode"].(string); ok && strings.TrimSpace(v) != "" {
 		return taskTypeFromImageMode(v, req)
+	}
+	// MAGI-2：未显式声明 task_type 时按输入形态推导。官方协议总是显式带 task_type，
+	// 这里主要服务直接打 /v1/videos 的调用方；三个玩法互斥且形态不重叠。
+	if common.IsMagi2Engine(append([]string{inferName}, configNames...)...) {
+		return inferMagi2TaskType(req)
 	}
 	// 2/4. 体验区配置声明的候选集。
 	cands := common.PlaygroundTaskTypeCandidates(configNames...)

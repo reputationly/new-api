@@ -743,6 +743,7 @@ export const normalizeList = (list) =>
 export {
   VIDEO_ENGINE_MINIMAX_H3,
   VIDEO_ENGINE_SENSENOVA_REALITA,
+  VIDEO_ENGINE_MAGI2,
 } from './playgroundAdmin.constants';
 
 // 归一：后端比较前会 lower + trim，这里做同样处理，避免运营输入 " MiniMax-H3 "

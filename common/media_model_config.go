@@ -720,6 +720,11 @@ const VideoEngineSenseNovaRealita = "sensenova-realita"
 // 整形逻辑见 relay/channel/task/gpustackplus/ltx25.go。
 const VideoEngineLTX25 = "ltx-2.5"
 
+// MAGI-2（vLLM-Omni Magi2VideoPipeline）。官方协议形状走 Ark v3 兼容层，字段整形与
+// 自建能力门在 GPUStackPlus 适配器的 magi2.go。取值必须与前端
+// playgroundAdmin.constants.js 的 VIDEO_ENGINE_MAGI2 一致。
+const VideoEngineMagi2 = "magi-2"
+
 // VideoEngineFamilyForModel 返回该模型声明的引擎族(VideoModelConfig.models[name].engine),
 // 未声明返回空串。
 //

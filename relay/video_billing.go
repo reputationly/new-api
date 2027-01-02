@@ -52,6 +52,16 @@ func videoBillingSeconds(c *gin.Context, req *relaycommon.TaskSubmitReq, seconds
 		}
 		return 0
 	}
+	// 自建 MAGI-2 走 GPUStackPlus 渠道：与官方 magi-2 一样只按请求时长计费，绝不从
+	// 参考视频探测时长（参考视频长度与产出时长无关）。duration/seconds 都省略时，适配器
+	// 会按官方默认生成 5 秒，计费必须与产物一致。
+	if GetTaskPlatform(c) == constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeGPUStackPlus)) &&
+		req != nil && common.IsMagi2Engine(req.Model, common.GetContextKeyString(c, constant.ContextKeyOriginalModel)) {
+		if s := req.EffectiveDuration(); s > 0 {
+			return s
+		}
+		return common.Magi2DefaultDurationSec
+	}
 	if GetTaskPlatform(c) != constant.TaskPlatform(strconv.Itoa(constant.ChannelTypeGPUStackPlus)) {
 		return 0
 	}

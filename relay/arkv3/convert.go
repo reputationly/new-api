@@ -95,7 +95,8 @@ func ConvertCreateRequest(raw []byte) (map[string]any, *Snapshot, *APIError) {
 		return nil, nil, badRequest("content is required")
 	}
 
-	parsed, apiErr := parseContent(req.Content)
+	magi2 := common.IsMagi2Engine(modelName)
+	parsed, apiErr := parseContent(req.Content, magi2)
 	if apiErr != nil {
 		return nil, nil, apiErr
 	}
@@ -108,6 +109,17 @@ func ConvertCreateRequest(raw []byte) (map[string]any, *Snapshot, *APIError) {
 	}
 	if apiErr = validateScalars(&req); apiErr != nil {
 		return nil, nil, apiErr
+	}
+	// magi-2-lite 这类声明 engine=magi-2 的模型只有自建引擎这一条路：在官方兼容层
+	// 就把自建能力边界和默认值说清楚。官方渠道的 magi-2 不声明该 engine，不受影响。
+	if magi2 {
+		if apiErr := applyMagi2CreateRules(&req, taskType); apiErr != nil {
+			return nil, nil, apiErr
+		}
+		resolution = normalizeResolution(req.Resolution)
+		if ratio, apiErr = normalizeRatio(req.Ratio); apiErr != nil {
+			return nil, nil, apiErr
+		}
 	}
 
 	metadata := map[string]any{
@@ -227,9 +239,14 @@ func (p *parsedContent) resolveTaskType() (string, []string) {
 	}
 }
 
-func parseContent(items []ContentItem) (*parsedContent, *APIError) {
+func parseContent(items []ContentItem, magi2 bool) (*parsedContent, *APIError) {
 	out := &parsedContent{}
 	textCount := 0
+	if magi2 && len(items) > common.Magi2MaxContentItems {
+		return nil, badRequest(fmt.Sprintf(
+			"at most %d content items are allowed for magi-2, got %d",
+			common.Magi2MaxContentItems, len(items)))
+	}
 
 	for i, item := range items {
 		switch strings.ToLower(strings.TrimSpace(item.Type)) {
@@ -301,14 +318,25 @@ func parseContent(items []ContentItem) (*parsedContent, *APIError) {
 	if out.hasFrames() && out.hasReferences() {
 		return nil, badRequest("frame roles (first_frame / last_frame) and reference roles (reference_image / reference_video / reference_audio) are mutually exclusive")
 	}
-	if len(out.refImages) > maxReferenceImages {
-		return nil, badRequest(fmt.Sprintf("at most %d reference_image items are allowed, got %d", maxReferenceImages, len(out.refImages)))
+	maxImages := maxReferenceImages
+	maxVideos := maxReferenceVideos
+	if magi2 {
+		maxImages = common.Magi2MaxReferenceImages
+		maxVideos = common.Magi2MaxReferenceVideos
 	}
-	if len(out.refVideos) > maxReferenceVideos {
-		return nil, badRequest(fmt.Sprintf("at most %d reference_video items are allowed, got %d", maxReferenceVideos, len(out.refVideos)))
+	if len(out.refImages) > maxImages {
+		return nil, badRequest(fmt.Sprintf("at most %d reference_image items are allowed, got %d", maxImages, len(out.refImages)))
 	}
-	// 官方：不能单独输入音频。
-	if len(out.refAudios) > 0 && len(out.refImages) == 0 && len(out.refVideos) == 0 {
+	if len(out.refVideos) > maxVideos {
+		return nil, badRequest(fmt.Sprintf("at most %d reference_video items are allowed, got %d", maxVideos, len(out.refVideos)))
+	}
+	if magi2 && len(out.refAudios) > common.Magi2MaxReferenceAudios {
+		return nil, badRequest(fmt.Sprintf(
+			"at most %d reference_audio items are allowed, got %d",
+			common.Magi2MaxReferenceAudios, len(out.refAudios)))
+	}
+	// 官方：不能单独输入音频；MAGI-2 是例外（官方兼容协议允许纯音频参考）。
+	if !magi2 && len(out.refAudios) > 0 && len(out.refImages) == 0 && len(out.refVideos) == 0 {
 		return nil, badRequest("reference_audio requires at least one reference_image or reference_video")
 	}
 	return out, nil

@@ -160,6 +160,10 @@ export const VIDEO_ENGINE_SENSENOVA_REALITA = 'sensenova-realita';
 // 每个带时长的请求 500（整数秒 × 24 恒 ≡ 0 mod 8，取不到 8k+1 需要的余数 1）。
 export const VIDEO_ENGINE_LTX25 = 'ltx-2.5';
 
+// MAGI-2（vLLM-Omni Magi2VideoPipeline）：官方 Ark 兼容协议形状，自建能力由
+// relay/channel/task/gpustackplus/magi2.go 整形；取值与后端 common.VideoEngineMagi2 一致。
+export const VIDEO_ENGINE_MAGI2 = 'magi-2';
+
 // 「画布由网关按比例合成」的引擎族。这些引擎**只认请求里的 width/height**，画布必须
 // 由请求给出，网关据比例 + 档位词合成精确像素（后端 ltx25ApplyCanvas）。
 //
@@ -179,6 +183,7 @@ export const VIDEO_ENGINE_OPTIONS_INLINE = [
   },
   { value: VIDEO_ENGINE_MINIMAX_H3, label: 'MiniMax H3（vLLM-Omni）' },
   { value: VIDEO_ENGINE_LTX25, label: 'LTX-2.5（vLLM-Omni，音视频同步生成）' },
+  { value: VIDEO_ENGINE_MAGI2, label: 'MAGI-2（vLLM-Omni，音视频生成）' },
   {
     value: VIDEO_ENGINE_SENSENOVA_REALITA,
     label: 'SenseNova Realita（vLLM-Omni，数字人）',
